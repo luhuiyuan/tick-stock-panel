@@ -29,7 +29,7 @@
   <a href="https://modelflare.dev/sign-up?partner=CFYSN0AM2APC" target="_blank" rel="noopener noreferrer">
     <img src="docs/sponsors/modelflare_banner_zh.png?v=1" alt="Modelflare — 低成本接入 GPT、Claude、Gemini、Grok 及 40+ 图片/视频模型" width="100%">
   </a><br>
-  <strong>感谢 <a href="https://modelflare.dev/sign-up?partner=CFYSN0AM2APC">Modelflare</a> 赞助本项目！</strong> 由美国 Havenbyte LLC 运营，满血稳定不掺水，低成本接入 GPT、Claude、Gemini、Grok 及 40+ 图片/视频模型。指定 OpenAI 分组提供 65% / 75% / 85% 每日缓存命中率保障。单笔充值 US$20 解锁 GPT 0.015x，US$50 解锁 Claude 0.03x。支持大陆正规商务合作。<strong><a href="https://modelflare.dev/sign-up?partner=CFYSN0AM2APC">专属链接注册&nbsp;→</a></strong>
+  <strong>感谢 <a href="https://modelflare.dev/sign-up?partner=CFYSN0AM2APC">Modelflare</a> 赞助本项目！</strong> 由美国 Havenbyte LLC 运营，满血稳定不掺水，低成本接入 GPT、Claude、Gemini、Grok 及 40+ 图片/视频模型。指定 OpenAI 分组提供 65% / 75% / 85% 每日缓存命中率保障。单笔充值 US$20 解锁 GPT 0.015x，US$50 解锁 Claude 0.1x。支持大陆正规商务合作。<strong><a href="https://modelflare.dev/sign-up?partner=CFYSN0AM2APC">专属链接注册&nbsp;→</a></strong>
 </p>
 
 <p align="center">
@@ -37,6 +37,15 @@
     <img src="docs/sponsors/runninghub-banner-v8.svg?v=2" alt="RunningHub API — 一个 API Key 直连 400+ 主流大模型" width="100%">
   </a><br>
   <strong>本项目由赞助商 <a href="https://www.runninghub.ai/zh-cn/call-api?source=github&amp;inviteCode=edt5wh7c">RunningHub</a> 提供支持</strong> · 一个 API Key 直连 400+ 主流大模型 · <strong><a href="https://www.runninghub.ai/zh-cn/call-api?source=github&amp;inviteCode=edt5wh7c">立即免费测试&nbsp;→</a></strong>
+</p>
+
+<p id="x6-ai" align="center">
+  <a href="https://console.x6.ai/register?code=tuSkEebA" target="_blank" rel="noopener noreferrer">
+    <img src="docs/sponsors/x6-ai-banner-zh.png" alt="x6.ai · 一个 Key 直连 100+ 模型 · ¥33 包月" width="100%">
+  </a><br>
+  <strong>合作伙伴 x6.ai</strong> · 一个 Key 直连 Claude、GPT、Gemini、Grok 及国产主流模型等 100+ 模型，缓存命中率保底 91%。<br>
+  专用客户端一键下载登录，免配置。会员 US$5/月起，支持支付宝、Visa 和万事达卡。<br>
+  <strong><a href="https://console.x6.ai/register?code=tuSkEebA">专属链接注册，领 8 折、9 折优惠券&nbsp;→</a></strong>
 </p>
 
 ---
@@ -148,10 +157,10 @@
 
 ## 快速开始
 
-Docker 可直接运行工作台。行情、策略和用户配置保存在当前目录的 `data/`。
+Docker 可直接运行工作台。首次启动前，在当前目录的 `.env` 中设置自己的 `AUTH_PASSWORD`（至少 6 位）。行情、策略和用户配置保存在 `data/`。
 
 ```bash
-docker run -d --name tsp -p 3018:3018 \
+docker run -d --name tsp -p 127.0.0.1:3018:3018 --env-file .env \
   -e DATA_DIR=/app/data -v "${PWD}/data:/app/data" \
   ghcr.io/shy3130/tick-stock-panel:latest
 ```
@@ -168,7 +177,7 @@ docker run -d --name tsp -p 3018:3018 \
 | 启动方式 | 操作 |
 | :--- | :--- |
 | 桌面版 | 从 [Releases](https://github.com/shy3130/tick-stock-panel/releases/latest) 下载对应平台的安装包 |
-| Docker Compose | 在项目目录执行 `docker compose up --build`，按部署指南配置数据挂载 |
+| Docker Compose | 在 `.env` 中预置 `AUTH_PASSWORD`，执行 `docker compose up --build`，按部署指南配置数据挂载 |
 | 源码运行 | 安装 Python 3.11+、Node.js 20+、uv 和 pnpm，再运行 `./dev.sh` 或 `.\dev.ps1` |
 
 [部署、升级与低配环境](./docs/deployment.md)　 [配置说明](./docs/configuration.md)　 [访问密码](./docs/deploy-password.md)
@@ -179,6 +188,17 @@ docker run -d --name tsp -p 3018:3018 \
 <summary>交给本机 AI 助手部署</summary>
 
 > 请克隆 https://github.com/shy3130/tick-stock-panel，优先通过 Docker 镜像部署。需要从源码运行时，按项目部署指南启动。为数据目录设置持久化，启动后告诉我访问地址及首次配置入口。
+
+</details>
+
+<details>
+<summary>源码拉取更新冲突处理</summary>
+
+源码部署执行 `git pull` 若提示分支分叉或合并冲突，可在项目目录运行以下命令同步最新主分支（`data/` 已在 `.gitignore` 中，不会影响本地行情、策略与配置；如有本地修改的源码请先备份）：
+
+```bash
+git fetch origin && git reset --hard origin/main
+```
 
 </details>
 
