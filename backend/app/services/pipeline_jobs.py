@@ -126,6 +126,19 @@ class JobStore:
         summaries.sort(key=lambda j: j.get("started_at") or "", reverse=True)
         self._summary_snapshot = self._active_id, tuple(summaries)
 
+    def refresh_snapshot(self) -> None:
+        """Rebuild the persisted-jobs summary from disk.
+
+        只读实例 (recover=False) 的快照在进程启动时构建一次，之后写实例
+        完成的新 job 不会出现在它的 list_recent 里；读侧在 list_recent 前
+        调用本方法即可看到最新落盘的 job。加锁防与 _publish_summary 交错。
+        """
+        with self._lock:
+            self._summary_snapshot = (
+                self._active_id,
+                tuple(_summary(j) for j in self._job_files_sorted()[:self._max_jobs]),
+            )
+
     # ===== persistence =====
 
     def _write_file(self, job: dict[str, Any], *, required: bool = False) -> None:

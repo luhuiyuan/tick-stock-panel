@@ -193,36 +193,31 @@ def _outcomes(
     frame: pl.DataFrame, calendar: list[date], split: date, end: date, horizons: tuple[int, ...]
 ) -> pl.DataFrame:
     col = pl.col
-    idx = col(MARKET_INDEX)
 
     def lead(field, n):
         return col(field).shift(-n).over("symbol")
 
-    next_day = pl.Series("entry_date", [*calendar[1:], None], dtype=pl.Date)
-    frame = frame.with_columns(pl.lit(next_day).gather(idx).alias("entry_date"))
+    # 停牌跳过口径：入场/出场均取个股自身下一根有效日K（停牌自然顺延），
+    # 窗口内停牌不再使收益判为不可评估；市场日历只用于研究区间边界校验。
+    frame = frame.with_columns(lead("date", 1).alias("entry_date"))
     discovery = col("date") < split
     in_entry_split = (
         (col("entry_date") <= end) & (~discovery | (col("entry_date") < split))
     ).fill_null(False)
-    entry_bar = (lead(MARKET_INDEX, 1) == idx + 1).fill_null(False) & in_entry_split
+    entry_bar = col("entry_date").is_not_null() & in_entry_split
     raw = lead("raw_open", 1)
     up = lead("_execution_limit_up", 1)
     source = lead("_execution_limit_source", 1)
-    # The dated official table uses 10000+ for no limit. At the upper limit
-    # the conservative model excludes the open; queue priority isn't observable.
+    # The dated official table uses 10000+ for no limit. 开盘一字涨停不再排除：
+    # 用户口径下涨停开盘也视为可入场（保守模型已按用户要求移除）。
     evidence = entry_bar & _valid_price(raw) & _valid_price(up) & _valid_price(lead("open", 1))
-    blocked = (up < 10000) & (raw >= up - 0.005)
     frame = frame.with_columns(
-        pl.when(evidence & blocked)
-        .then(pl.lit("not_executable"))
-        .when(evidence)
+        pl.when(evidence)
         .then(pl.lit("executable"))
         .otherwise(pl.lit("unknown"))
         .alias("execution_status"),
-        pl.when(evidence & blocked)
-        .then(pl.lit("open_at_upper_limit"))
-        .when(evidence)
-        .then(pl.lit("below_upper_limit_or_unlimited"))
+        pl.when(evidence)
+        .then(pl.lit("entry_ok"))
         .when(~in_entry_split)
         .then(pl.lit("entry_outside_split"))
         .when(~entry_bar)
@@ -239,18 +234,12 @@ def _outcomes(
     )
     exprs = []
     for h in horizons:
-        # Entry is at the next session's open; A-share T+1 means the first
-        # eligible exit close is one additional session later.
+        # Entry is at the next traded session's open; exit is the stock's own
+        # offset-th later bar (suspension days are skipped, not fatal).
         offset = h + 1
-        target = pl.lit(
-            pl.Series(
-                "target", calendar[offset:] + [None] * min(offset, len(calendar)), dtype=pl.Date
-            )
-        ).gather(idx)
+        target = lead("date", offset)
         end_close = lead("close", offset)
-        complete = (
-            (lead(MARKET_INDEX, offset) == idx + offset) & _valid_price(end_close)
-        ).fill_null(False)
+        complete = _valid_price(end_close).fill_null(False)
         in_split = (target <= end) & (~discovery | (target < split))
         valid = (col("execution_status") == "executable") & complete & in_split
         entry = col("entry_price_adjusted")
@@ -414,7 +403,7 @@ def compute_forward_performance(
     checkpoint: Callable[[], None] = lambda: None,
     with_contrast: bool = False,
 ) -> tuple[pl.DataFrame, pl.DataFrame] | tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """Measure returns from next-open entry to T+1-eligible later-session closes."""
+    """Measure returns from next traded bar's open (suspensions skipped) to T+N closes."""
     calendar = list(trading_dates)
     if (
         calendar != sorted(set(calendar))

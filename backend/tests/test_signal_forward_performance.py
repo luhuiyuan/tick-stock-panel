@@ -85,14 +85,16 @@ def test_market_windows_adjustment_and_split():
     ]
 
 
-def test_missing_entry_session_does_not_slide_and_missing_middle_blocks_horizon():
+def test_missing_entry_session_slides_and_middle_gap_skips():
+    """停牌跳过口径: 入场顺延到个股下一根成交日; 窗口内缺口跳过, 不再阻断评估。"""
     frame = bars().filter(~((pl.col("symbol") == "A") & pl.col("date").is_in([DAYS[2], DAYS[9]])))
-    first, second, _ = run(frame)[0].to_dicts()
-    assert first["entry_date"] == DAYS[2]
-    assert first["execution_reason"] == "missing_next_session_bar"
-    assert first["return_1d"] is None
+    first, second, _ = run(frame, split=20)[0].to_dicts()
+    assert first["entry_date"] == DAYS[3]
+    assert first["execution_status"] == "executable"
+    assert first["return_1d"] == pytest.approx(0.04)
+    assert second["entry_date"] == DAYS[7]
     assert second["return_1d"] == pytest.approx(0.08)
-    assert second["return_5d"] is None
+    assert second["return_5d"] == pytest.approx(0.13)
 
 
 def test_discovery_exit_cannot_cross_split_after_t1_shift():
@@ -116,9 +118,10 @@ def test_unknown_not_a_false_and_open_requires_dated_evidence():
     )
     events, _ = run(f)
     assert events["signal_date"].to_list() == [DAYS[i] for i in (1, 5, 11)]
-    assert events["execution_status"].to_list() == ["unknown", "not_executable", "unknown"]
+    # 开盘一字涨停不再判为不可评估 (用户口径), 但缺证据仍是 unknown
+    assert events["execution_status"].to_list() == ["unknown", "executable", "unknown"]
     assert events["execution_reason"][-1] == "entry_outside_split"
-    assert events["return_1d"].null_count() == 3
+    assert events["return_1d"].null_count() == 2
 
 
 def test_missing_dated_limit_falls_back_to_rule_after_warmup():

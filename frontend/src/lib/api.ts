@@ -4361,6 +4361,8 @@ export const api = {
   signalForwardEvents: (runId: string, signalId: string, split: string, symbol = '', offset = 0) => request<{total:number;rows:SignalForwardEvent[]}>(`/api/signal-forward-performance/${runId}/events?${new URLSearchParams({signal_id:signalId,split,symbol,offset:String(offset)})}`),
   signalForwardDefaultConfig: () => request<{symbols:string[];signal_ids:string[];date_from:string;date_to:string;split_date:string;all_symbols:boolean}>('/api/signal-forward-performance/default-config'),
   signalForwardSymbols: () => request<{symbols:ForwardSymbol[]}>('/api/signal-forward-performance/symbols', { quiet: true }),
+  signalForwardStocks: (p: {signal_id:string; horizon:number; sort?:string; order?:string; page:number; page_size?:number}) =>
+    request<SignalForwardStocksPage>(`/api/signal-forward-performance/latest/stocks?signal_id=${p.signal_id}&horizon=${p.horizon}&sort=${p.sort ?? 'mean_return'}&order=${p.order ?? 'desc'}&page=${p.page}&page_size=${p.page_size ?? 12}`, { quiet: true }),
   signalForwardStart: (config: {symbols:string[];signal_ids:string[];date_from:string;date_to:string;split_date:string}) =>
     request<ForwardStartResult>('/api/signal-forward-performance/start', {method:'POST', body:JSON.stringify(config)}),
   signalForwardStatus: (job: string) => request<SignalForwardJob>(`/api/signal-forward-performance/status/${job}`, { quiet: true }),
@@ -7034,9 +7036,14 @@ export interface LimitPriceStatus {
 }
 
 export type SignalForwardSummary = {
-  signal_id: string; signal_name: string; signal_type: string; split: 'discovery' | 'validation'; horizon: number
-  first_trigger_count: number; executable_count: number; unknown_execution_count: number; evaluable_count: number
-  median_return: number | null; positive_return_rate: number | null; mean_max_adverse: number | null; mean_excess_return: number | null
+  signal_id: string; signal_name: string; signal_type: string; split: 'discovery' | 'validation' | 'all'; horizon: number
+  first_trigger_count: number; unique_symbol_count?: number; executable_count: number; executable_rate?: number
+  not_executable_count?: number; unknown_execution_count: number; evaluable_count: number
+  mean_return: number | null; median_return: number | null; positive_return_rate: number | null
+  p10_return?: number | null; p25_return?: number | null; p75_return?: number | null; p90_return?: number | null
+  benchmark_evaluable_count?: number
+  mean_excess_return: number | null; median_excess_return?: number | null; positive_excess_rate?: number | null
+  mean_max_adverse: number | null; median_max_adverse?: number | null; p90_adverse_loss?: number | null
 }
 export type SignalForwardEvent = {
   signal_id: string; symbol: string; signal_date: string; entry_date: string | null; entry_limit_source: string | null
@@ -7063,3 +7070,12 @@ export type SignalForwardJob = {
 }
 export type ForwardSymbol = {symbol:string; name:string}
 export type ForwardStartResult = {job_id:string; created:boolean}
+/** 个股在某信号下的聚合表现(按股票维度, 供分页卡片) */
+export type SignalForwardStock = {
+  symbol:string; name:string; trigger_count:number; hit_count:number
+  mean_return:number|null; best_return:number|null; worst_return:number|null
+  win_rate:number|null; last_signal_date:string; first_signal_date:string
+}
+export type SignalForwardStocksPage = {
+  total:number; page:number; page_size:number; rows:SignalForwardStock[]
+}

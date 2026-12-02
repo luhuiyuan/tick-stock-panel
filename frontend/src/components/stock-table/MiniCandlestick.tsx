@@ -2,11 +2,23 @@
  *
  * React.memo: rows 引用由上游收敛 (Watchlist 的 klineData 出口 reuseUnchangedSeries,
  * 见 lib/series-identity) — 实时行情 tick 中数据未变的行跳过整棵 SVG 重渲染。
- * 调用方传 rows 时必须用共享空数组常量 (EMPTY_ROWS), 不要 `?? []` 新建引用。 */
+ * 调用方传 rows 时必须用共享空数组常量 (EMPTY_ROWS), 不要 `?? []` 新建引用。
+ *
+ * markers: 可选触发点标记 (如信号命中日)。不传时行为与旧版完全一致。
+ * 每个标记按 date 匹配蜡烛, 画在该蜡烛下影线下方 (▲ 尖朝上指向蜡烛); markerColor 自定义颜色。
+ * tooltip: 可选, 悬浮蜡烛显示日期/收盘/涨跌幅 (放大图场景用; 列表迷你图默认关闭, 避免逐柱命中区开销)。 */
 import { memo } from 'react'
 import type { KlineRow } from '@/lib/api'
 
-export const MiniCandlestick = memo(function MiniCandlestick({ rows, width = 100, height = 80, volume = false }: { rows: KlineRow[]; width?: number; height?: number; volume?: boolean }) {
+export interface MiniChartMarker {
+  date: string
+  label?: string
+  color?: string
+}
+
+const MARKER_DEFAULT = '#E3A008'
+
+export const MiniCandlestick = memo(function MiniCandlestick({ rows, width = 100, height = 80, volume = false, markers, markerColor = MARKER_DEFAULT, tooltip = false }: { rows: KlineRow[]; width?: number; height?: number; volume?: boolean; markers?: MiniChartMarker[]; markerColor?: string; tooltip?: boolean }) {
   // 空数据：返回等尺寸占位（不画内容），保证 kline 加载前后单元格尺寸一致、不闪烁
   if (!rows || rows.length === 0) {
     return <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="block" aria-label="加载中" />
@@ -48,6 +60,7 @@ export const MiniCandlestick = memo(function MiniCandlestick({ rows, width = 100
   const rects: React.ReactNode[] = []
   const wicks: React.ReactNode[] = []
   const volRects: React.ReactNode[] = []
+  const hitRects: React.ReactNode[] = []
 
   let vmax = 0
   if (volActive) {
@@ -111,6 +124,51 @@ export const MiniCandlestick = memo(function MiniCandlestick({ rows, width = 100
         />
       )
     }
+
+    // 逐柱悬浮提示 (放大图场景): 透明命中区盖整列, 显示日期/收盘/涨跌幅
+    if (tooltip) {
+      const prevClose = i > 0 ? rows[i - 1].close : null
+      const pct = prevClose ? ((r.close - prevClose) / prevClose) * 100 : null
+      const tip = `${r.date} · 收 ${r.close}${pct != null ? ` (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)` : ''}`
+      hitRects.push(
+        <rect key={`h${i}`} x={i * barW} y={0} width={barW} height={height} fill="transparent">
+          <title>{tip}</title>
+        </rect>,
+      )
+    }
+  }
+
+  // 触发点标记: 按 date 映射到蜡烛下标; 未落在窗口内的忽略
+  const markerEls: React.ReactNode[] = []
+  if (markers && markers.length > 0) {
+    const byDate = new Map<string, string[]>()
+    for (const m of markers) {
+      const list = byDate.get(m.date) ?? []
+      list.push(m.label ?? '')
+      byDate.set(m.date, list)
+    }
+    rows.forEach((r, i) => {
+      const labels = byDate.get(r.date)
+      if (!labels) return
+      const x = i * barW + barW / 2
+      const tip = `${r.date}${labels.filter(Boolean).length ? ' · ' + labels.filter(Boolean).join(' / ') : ''}`
+      // 画在该蜡烛下影线下方, ▲ 尖朝上指向蜡烛; 钳到价格区内, 避免压到量带
+      const my = Math.min(yScale(r.low) + 5, priceBottom - 7)
+      markerEls.push(
+        <g key={`m${i}`}>
+          {/* 命中区放大方便点选/悬浮 */}
+          <rect x={x - barW / 2} y={0} width={barW} height={height} fill="transparent">
+            <title>{tip}</title>
+          </rect>
+          <polygon
+            points={`${x},${my} ${x - 4},${my + 6} ${x + 4},${my + 6}`}
+            fill={markerColor}
+          >
+            <title>{tip}</title>
+          </polygon>
+        </g>,
+      )
+    })
   }
 
   return (
@@ -118,6 +176,8 @@ export const MiniCandlestick = memo(function MiniCandlestick({ rows, width = 100
       {wicks}
       {rects}
       {volRects}
+      {hitRects}
+      {markerEls}
       {volActive && (
         <line
           x1={0} y1={volTopCandidate - 1} x2={W} y2={volTopCandidate - 1}

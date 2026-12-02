@@ -40,6 +40,8 @@ ID = re.compile(r"[a-f0-9]{10}")
 TABLES = ("events", "summary", "monthly", "contrast")
 # 股票池上限：放开到全市场（约 5000+ 只），保留一个大额上限防止误配。
 MAX_SYMBOLS = 6000
+# 单次研究的信号数上限：覆盖系统全部自定义信号（约 320 条），留足余量。
+MAX_SIGNALS = 400
 
 
 @dataclass(frozen=True)
@@ -55,12 +57,12 @@ class ForwardConfig:
             not 1 <= len(self.symbols) <= MAX_SYMBOLS
             or len(set(self.symbols)) != len(self.symbols)
             or any(not re.fullmatch(r"\d{6}\.(?:SH|SZ|BJ)", s) for s in self.symbols)
-            or not 1 <= len(self.signal_ids) <= 12
+            or not 1 <= len(self.signal_ids) <= MAX_SIGNALS
             or len(set(self.signal_ids)) != len(self.signal_ids)
             or any(not custom_signals.ID_RE.fullmatch(s) for s in self.signal_ids)
             or not self.date_from < self.split_date <= self.date_to
         ):
-            raise ValueError(f"无效配置（最多 {MAX_SYMBOLS} 只 A 股、12 条日线信号）")
+            raise ValueError(f"无效配置（最多 {MAX_SYMBOLS} 只 A 股、{MAX_SIGNALS} 条日线信号）")
         object.__setattr__(self, "symbols", tuple(sorted(self.symbols)))
         object.__setattr__(self, "signal_ids", tuple(sorted(self.signal_ids)))
 
@@ -280,6 +282,13 @@ class ForwardPerformanceJobs:
             raise ValueError("无效研究任务 ID")
         record = self.store.get(job)
         return dict(record) if record else None
+
+    def list_recent(self, limit: int = 20) -> list[dict[str, Any]]:
+        """读侧包装：只读实例的快照不会随写实例更新（两个进程内实例各自持有
+        JobStore），读取前从磁盘重建，保证 /start 新完成的 run 立即可见。"""
+        if self._read_only:
+            self.store.refresh_snapshot()
+        return self.store.list_recent(limit)
 
     def result(self, job: str, *, check_current: bool = True) -> dict | None:
         record = self.status(job)
