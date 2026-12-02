@@ -57,6 +57,25 @@ _RULES: list[tuple[str, str, str]] = [
     ("POST", "/api/backtest/factor/run", "run:backtest"),
     ("POST", "/api/backtest/factor/batch", "run:backtest"),
     ("POST", "/api/backtest/strategy/run", "run:backtest"),
+    # write:definition — 策略/信号/因子定义写入 + 回测候选池标注
+    # (策略 .py 会被引擎加载执行; 仅开放保存/删除, 发布/归档等状态流转仍走面板会话)
+    # 策略
+    ("POST", "/api/strategies/code/save", "write:definition"),
+    ("POST", "/api/strategies/ai/save", "write:definition"),
+    ("POST", "/api/strategies/composite/save", "write:definition"),
+    ("POST", "/api/strategies/bundle/apply", "write:definition"),
+    ("DELETE", "/api/strategies/", "write:definition"),
+    # 信号 (根路径保存 + 删除; AI 生成/归档/回放不在此列)
+    ("POST", "/api/custom-signals", "write:definition"),
+    ("DELETE", "/api/custom-signals/", "write:definition"),
+    # 因子
+    ("POST", "/api/factors/custom", "write:definition"),
+    ("POST", "/api/factors/composite", "write:definition"),
+    ("DELETE", "/api/factors/custom/", "write:definition"),
+    # 回测候选池标注
+    ("POST", "/api/backtest/candidates", "write:definition"),
+    ("PATCH", "/api/backtest/candidates/", "write:definition"),
+    ("DELETE", "/api/backtest/candidates/", "write:definition"),
     # paper:trade — 模拟盘全部 (读+写一体, 单一 scope 简化心智)
     ("*", "/api/paper", "paper:trade"),
     # events — 换取 SSE 短期票据: 任意有效 Token 即可 (票据只继承已有 scope,
@@ -180,6 +199,9 @@ def required_scope(method: str, path: str) -> str | None:
             # read:ext 域内的拉取 Key 状态子路径属管理面 (脱敏也不外露)
             if scope == "read:ext" and path.endswith(("/api-key", "/config/export")):
                 return None
+            # 策略配置删除 (/config/{id}) 属配置面, 不随定义写前缀放行
+            if scope == "write:definition" and "/config/" in path:
+                return None
             return scope
     if path.startswith("/api/ext-data/"):
         for m, suffix, scope in _SUFFIX_RULES:
@@ -240,6 +262,7 @@ def evaluate(data_dir: Path, method: str, path: str, plaintext: str) -> dict:
     return {
         "status": None,
         "detail": "",
+        "record": record,
         "headers": {
             "X-RateLimit-Limit": str(limit),
             "X-RateLimit-Remaining": str(remaining),

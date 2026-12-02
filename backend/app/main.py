@@ -737,6 +737,8 @@ async def auth_middleware(request: Request, call_next):
                 status_code=verdict["status"], content={"detail": verdict["detail"]},
                 headers=verdict["headers"],
             )
+        # 透出已校验的 Token 记录, 供端点内依赖复核具体 scope (如 write:definition)
+        request.state.api_token_record = verdict.get("record")
         response = await call_next(request)
         for k, v in verdict["headers"].items():
             response.headers[k] = v

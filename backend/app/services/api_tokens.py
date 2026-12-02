@@ -32,6 +32,7 @@ SCOPES = (
     "read:analysis",
     "run:backtest",
     "paper:trade",
+    "write:definition",
 )
 
 TOKEN_PREFIX = "tsp_"

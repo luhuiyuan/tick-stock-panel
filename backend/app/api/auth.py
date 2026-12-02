@@ -102,6 +102,26 @@ def require_management(request: Request) -> None:
         raise HTTPException(403, "请先设置访问密码并登录，或通过本机访问此管理功能")
 
 
+# 定义写入所需 scope (与 services/api_tokens.SCOPES 同步)
+_DEFINITION_WRITE_SCOPE = "write:definition"
+
+
+def require_definition_write(request: Request) -> None:
+    """策略/信号/因子定义写 + 候选池标注门禁。
+
+    两条通道二选一:
+      1. 经网关校验通过、携带 ``write:definition`` scope 的 API Token;
+      2. 面板管理会话 (同源 + 登录), 与 require_management 一致。
+
+    Token 通道的网络门禁 / scope 校验 / 限流已由中间件与 api_gateway 完成,
+    这里仅复核 scope; 其余高危端点仍用 require_management, 不接受 Token。
+    """
+    record = getattr(request.state, "api_token_record", None)
+    if record and _DEFINITION_WRITE_SCOPE in record.get("scopes", []):
+        return
+    require_management(request)
+
+
 def _check_login_rate_limit(ip: str) -> None:
     """登录失败限流检查, 触发则抛 429。锁定过期后重置计数(重新给 5 次机会)。"""
     with _fail_lock:
