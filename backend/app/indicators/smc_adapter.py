@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import polars as pl
 
@@ -54,12 +55,17 @@ def compute_smc_structure(
     min_swing_atr: float = 0.0,
     price_tolerance: float = 0.0,
     break_buffer_atr: float = 0.0,
+    with_trend_history: bool = True,
+    with_events: bool = True,
 ) -> dict[str, Any]:
     """Run upstream Swing/BOS/CHoCH and map it to project semantics.
 
     The upstream implementation uses a symmetric look-ahead window. A swing is
     only exposed when its effective confirmation bar exists; the final
     incomplete window and the upstream endpoint correction are ignored.
+
+    ``with_events=False`` skips BOS/CHoCH entirely (批量预计算只需要
+    swing_points 时使用，可省掉最贵的 vendor 调用)；默认行为不变。
     """
     if df.is_empty() or "date" not in df.columns:
         return {"swing_points": [], "events": [], "trend": "unknown", "trend_history": []}
@@ -76,15 +82,20 @@ def compute_smc_structure(
 
     ohlc = _as_pandas(frame)
     raw_swings = smc.swing_highs_lows(ohlc, swing_length=window)
+    # numpy 数组一次到位，循环里不再逐行走 pandas 索引（此前是每股上万次 iloc）。
+    highlow_arr = raw_swings["HighLow"].astype(float).to_numpy()
+    level_arr = raw_swings["Level"].astype(float).to_numpy()
+    row_total = len(dates)
 
     swings: list[dict[str, Any]] = []
-    swing_frame = pd.DataFrame({"HighLow": float("nan"), "Level": float("nan")}, index=ohlc.index)
-    for index, value in raw_swings["HighLow"].items():
-        kind_value = _finite(value)
-        level = _finite(raw_swings["Level"].iloc[index])
+    sf_high = np.full(row_total, np.nan)
+    sf_level = np.full(row_total, np.nan)
+    for index in range(row_total):
+        kind_value = _finite(highlow_arr[index])
+        level = _finite(level_arr[index])
         # The upstream function adjusts the first/last detected point to force
         # alternation. Those points are not confirmed by a complete window.
-        if index < window or index + window >= len(dates) or kind_value is None or level is None:
+        if index < window or index + window >= row_total or kind_value is None or level is None:
             continue
         kind = "high" if kind_value == 1 else "low"
         previous_opposite = next(
@@ -98,8 +109,8 @@ def compute_smc_structure(
             < origin_atr * max(0.0, min_swing_atr)
         ):
             continue
-        swing_frame.loc[index, "HighLow"] = kind_value
-        swing_frame.loc[index, "Level"] = level
+        sf_high[index] = kind_value
+        sf_level[index] = level
         swings.append({
             "type": kind,
             "price": round(level, 2),
@@ -108,7 +119,8 @@ def compute_smc_structure(
         })
 
     events: list[dict[str, Any]] = []
-    if swings:
+    if swings and with_events:
+        swing_frame = pd.DataFrame({"HighLow": sf_high, "Level": sf_level}, index=ohlc.index)
         raw_events = smc.bos_choch(ohlc, swing_frame, close_break=True)
         for index in raw_events.index:
             bos = _finite(raw_events.at[index, "BOS"])
@@ -151,13 +163,18 @@ def compute_smc_structure(
     events = sorted(deduped.values(), key=lambda item: item["date"])
 
     trend = _trend_from_swings(swings, price_tolerance)
-    trend_history = [
-        {"date": dates[index], "trend": _trend_from_swings(
-            [point for point in swings if point["confirmed_date"] <= dates[index]],
-            price_tolerance,
-        )}
-        for index in range(len(dates))
-    ]
+    # trend_history 逐日重算趋势是 O(n²)，仅供单标的交互展示；批量波段
+    # 预计算只需要 swing_points，跳过它把每股成本降到 O(n)。
+    trend_history = (
+        [
+            {"date": dates[index], "trend": _trend_from_swings(
+                [point for point in swings if point["confirmed_date"] <= dates[index]],
+                price_tolerance,
+            )}
+            for index in range(len(dates))
+        ]
+        if with_trend_history else []
+    )
     return {
         "swing_points": swings,
         "events": events,

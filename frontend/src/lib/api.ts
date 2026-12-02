@@ -4367,6 +4367,12 @@ export const api = {
     request<ForwardStartResult>('/api/signal-forward-performance/start', {method:'POST', body:JSON.stringify(config)}),
   signalForwardStatus: (job: string) => request<SignalForwardJob>(`/api/signal-forward-performance/status/${job}`, { quiet: true }),
 
+  // 过滤规则验证(波段级): L0 波段为分母, 统计每条规则放走的机会/躲掉的下跌
+  filterReviewRebuild: () => request<{job_id:string; created:boolean}>('/api/filter-review/rebuild', { method:'POST', body:'{}' }),
+  filterReviewStatus: (job = '') => request<{job:(SignalForwardJob & {message?:string})|null; meta:WaveRebuildMeta}>(`/api/filter-review/status${job?`?job=${job}`:''}`, { quiet: true }),
+  filterReviewSummary: (p:{date_from:string; date_to:string; n_days:number}) =>
+    request<WaveFilterSummary>(`/api/filter-review/summary?date_from=${p.date_from}&date_to=${p.date_to}&n_days=${p.n_days}`, { quiet: true }),
+
   surgeCoverage: () => request<{signals: CoverageEntry[]; job: {status: string; progress: number; error?: string} | null}>('/api/surge-research/coverage'),
   calculateSurgeCoverage: (signal?:string) => request<{job_id:string}>(`/api/surge-research/coverage/calculate${signal?'?'+new URLSearchParams({signal_id:signal}):''}`,  {method:'POST',body:'{}'}),
   surgeCoverageEvents: (signal_id:string, version:string, category:string, offset:number) => request<{rows: CoverageEvent[]}>(`/api/surge-research/coverage/events?${new URLSearchParams({signal_id, version, category,offset:String(offset)})}`),
@@ -7079,3 +7085,20 @@ export type SignalForwardStock = {
 export type SignalForwardStocksPage = {
   total:number; page:number; page_size:number; rows:SignalForwardStock[]
 }
+/** 内置过滤规则(波段级判定: 启动前连续 N 日站稳) */
+export type WaveFilterRule = { id:string; name:string; description:string }
+/** 一条规则 × 一个方向(UP=涨波段/DOWN=跌波段)的统计 */
+export type WaveRuleStat = {
+  rule_id:string; rule_name:string; state:'UP'|'DOWN'
+  total:number
+  kept_count:number; kept_share:number|null; kept_mean_return:number|null
+  released_count:number; released_share:number|null; released_mean_return:number|null
+  released_best_return:number|null; released_worst_return:number|null
+  released_buckets:Record<string,number>
+}
+export type WaveFilterSummary = {
+  computed:boolean; total:number; as_of:string
+  n_days:number; date_from:string; date_to:string
+  rules:WaveFilterRule[]; rows:WaveRuleStat[]
+}
+export type WaveRebuildMeta = { computed:boolean; total:number; as_of:string }

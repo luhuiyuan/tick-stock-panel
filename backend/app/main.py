@@ -14,6 +14,7 @@ from app import __version__
 from app.api import (
     abnormal,
     auction,
+    filter_review,
     alerts,
     analysis,
     backtest,
@@ -792,6 +793,7 @@ app.include_router(daban_research.router)
 app.include_router(rise_research.router)
 app.include_router(surge_research.router)
 app.include_router(signal_forward_performance.router)
+app.include_router(filter_review.router)
 app.include_router(limit_price.router)
 app.include_router(intraday.router)
 app.include_router(indices.router)
