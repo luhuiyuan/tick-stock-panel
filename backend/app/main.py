@@ -63,6 +63,7 @@ from app.api import (
     strategy_combo,
     strategy_review,
     strategy_pool,
+    strategy_profile,
     task_registry,
     watchlist,
 )
@@ -835,6 +836,7 @@ app.include_router(phase_lab.router)
 app.include_router(turning_point_review.router)
 app.include_router(stock_emotion.router)
 app.include_router(strategy_pool.router)
+app.include_router(strategy_profile.router)
 app.include_router(signals.router)
 app.include_router(monitor_rules.router)
 app.include_router(config_backup.router)

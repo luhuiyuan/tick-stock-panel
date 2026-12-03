@@ -33,6 +33,7 @@ from app.services.backtest_job_store import (
     BacktestJobStore,
 )
 from app.services.engine_jobs.daily_snapshot import DailySnapshotRef
+from app.services import strategy_profile
 from app.services.workload import admit_request, workload
 
 logger = logging.getLogger(__name__)
@@ -284,6 +285,14 @@ def _request_key(kind: str, config_snapshot: dict[str, Any]) -> str:
 
 # ── scheduler ───────────────────────────────────────────────────────────
 
+def _persist_profile(data: dict[str, Any]) -> None:
+    """任务终态回写策略档案; 档案写入失败不影响回测主流程。"""
+    try:
+        strategy_profile.record_job(data)
+    except Exception:  # noqa: BLE001
+        logger.exception("write strategy profile failed for job %s", data.get("id"))
+
+
 def _run_job(job: dict[str, Any], store: BacktestJobStore) -> None:
     from app.backtest.worker import make_worker_task, run_worker_task
     from app.services.heavy_job_limiter import (
@@ -338,6 +347,7 @@ def _run_job(job: dict[str, Any], store: BacktestJobStore) -> None:
                 data["error"] = str(error)
                 data["finished_at"] = _now()
                 data["duration_ms"] = int((time.monotonic() - started) * 1000)
+            _persist_profile(data)
         else:
             result = _json_safe(result)
             result_path = store.write_result(job_id, result)
@@ -347,6 +357,7 @@ def _run_job(job: dict[str, Any], store: BacktestJobStore) -> None:
                 data["metrics"] = _extract_metrics(result)
                 data["finished_at"] = _now()
                 data["duration_ms"] = int((time.monotonic() - started) * 1000)
+            _persist_profile(data)
             workload.record("backtest.task", "completed")
     except HeavyJobCancelledError:
         with store.transaction(job_id) as data:
@@ -371,6 +382,7 @@ def _run_job(job: dict[str, Any], store: BacktestJobStore) -> None:
                 data["error"] = str(exc)
                 data["finished_at"] = _now()
                 data["duration_ms"] = int((time.monotonic() - started) * 1000)
+            _persist_profile(data)
             workload.record("backtest.task", "failed")
     finally:
         with _cancel_lock:

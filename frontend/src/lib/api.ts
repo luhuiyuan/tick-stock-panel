@@ -1173,6 +1173,64 @@ export interface StrategyPoolSnapshot {
   meta: Record<string, StrategyLibraryMeta>
 }
 
+/** 单次回测档案记录 (指标摘要, 全量明细在 backtest-jobs 结果库) */
+export interface StrategyProfileRun {
+  job_id: string
+  kind: string
+  status: 'success' | 'error'
+  created_at: string | null
+  finished_at: string | null
+  duration_ms: number | null
+  window: { start: string | null; end: string | null }
+  scope: { mode: string | null; symbols: string[] | null }
+  metrics: Record<string, number>
+  data_revisions: Record<string, unknown>
+  error: string | null
+}
+
+/** 档案派生摘要 (由 runs 重算, 不含人工评级) */
+export interface StrategyProfileSummary {
+  n_runs: number
+  n_success: number
+  n_trades_total: number
+  last: Record<string, number> | null
+  last_job_id: string | null
+  last_status: 'success' | 'error' | null
+  best_sharpe: { job_id: string; sharpe: number } | null
+  best_return: { job_id: string; total_return: number } | null
+  first_at: string | null
+  last_at: string | null
+  sample_sufficient: boolean
+}
+
+/** 策略档案列表项: 引擎信息 + 档案摘要 join */
+export interface StrategyProfileItem {
+  strategy_id: string
+  name: string
+  description: string
+  source?: string
+  timeframes: string[]
+  execution_available: boolean
+  execution_unavailable_reason?: string | null
+  archived: boolean
+  group: string | null
+  has_profile: boolean
+  summary: StrategyProfileSummary
+  note: string
+  tags: string[]
+}
+
+/** 策略档案详情 (含完整历史轨迹) */
+export interface StrategyProfileDetail extends StrategyProfileItem {
+  profile: {
+    updated_at: string | null
+    runs: StrategyProfileRun[]
+    summary: StrategyProfileSummary
+    note: string
+    tags: string[]
+  } | null
+}
+
 export interface StrategyBuildResult {
   code: string
   meta: Record<string, any>
@@ -5914,6 +5972,16 @@ export const api = {
   /** 删除分组定义; 组内策略保留转未分组 */
   strategyPoolDeleteGroup: (groupId: string) =>
     request<StrategyPoolSnapshot>(`/api/strategy-pool/groups/${encodeURIComponent(groupId)}`, { method: 'DELETE' }),
+
+  // ===== Strategy Profile (策略表现档案) =====
+  strategyProfiles: (signal?: AbortSignal) =>
+    request<{ items: StrategyProfileItem[] }>('/api/strategy-profiles', { signal }),
+
+  strategyProfile: (strategyId: string, signal?: AbortSignal) =>
+    request<StrategyProfileDetail>(`/api/strategy-profiles/${encodeURIComponent(strategyId)}`, { signal }),
+
+  strategyProfileRebuild: () =>
+    request<{ rebuilt: number; runs: number }>('/api/strategy-profiles/rebuild', { method: 'POST' }),
 
   // ===== Custom Signals (自定义信号) =====
   customSignalsList: () =>

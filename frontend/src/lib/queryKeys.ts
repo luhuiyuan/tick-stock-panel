@@ -92,6 +92,8 @@ export const QK = {
   screenerStrategies:   (assetType: string = 'stock', timeframe: '1d' | '1m' | 'all' = '1d') => ['screener-strategies', assetType, timeframe] as const,
   /** 策略池 v2 (后端权威: 条目/分组/档案库), 排序是本地视图偏好不进 key */
   strategyPool:         ['strategy-pool'] as const,
+  strategyProfiles:     ['strategy-profiles'] as const,
+  strategyProfile:      (id: string) => ['strategy-profile', id] as const,
   strategyList:         (assetType: string = 'all', timeframe = '1d', includeResearch = false) =>
                           ['strategies', assetType, timeframe, includeResearch] as const,
   screenerCachedPrefix,

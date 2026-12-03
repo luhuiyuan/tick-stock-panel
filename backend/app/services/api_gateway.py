@@ -46,6 +46,7 @@ _RULES: list[tuple[str, str, str]] = [
     ("GET", "/api/screener/limit-ladder", "read:analysis"),
     ("GET", "/api/backtest/status", "read:analysis"),
     ("GET", "/api/backtest/candidates", "read:analysis"),
+    ("GET", "/api/strategy-profiles", "read:analysis"),
     ("GET", "/api/backtest/factor/columns", "read:analysis"),
     ("GET", "/api/regime", "read:analysis"),
     ("GET", "/api/alerts", "read:analysis"),

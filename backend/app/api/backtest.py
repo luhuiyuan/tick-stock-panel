@@ -424,6 +424,27 @@ def _guard_snapshot_request(snapshot, start, end, asset_type, price_basis, minut
         raise HTTPException(400, "日线快照缺少分钟K，请选择日线成交方式")
 
 
+def _persist_sync(cfg, result, *, error: str | None = None, duration_ms: int | None = None) -> None:
+    """同步回测终态回写策略档案; 档案写入失败不影响回测响应。"""
+    try:
+        from app.services import strategy_profile
+
+        strategy_profile.record_sync(
+            cfg.strategy_id,
+            config={
+                "start": cfg.start.isoformat(),
+                "end": cfg.end.isoformat(),
+                "symbols": cfg.symbols,
+                "mode": cfg.mode,
+            },
+            result=result,
+            error=error,
+            duration_ms=duration_ms,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("write strategy profile failed (sync run %s)", getattr(cfg, "strategy_id", "?"))
+
+
 @router.post("/strategy/run")
 def strategy_run(req: StrategyBacktestRequest, request: Request):
     """策略回测 — 复用 StrategyDef 体系做全周期回测。"""
@@ -485,12 +506,18 @@ def strategy_run(req: StrategyBacktestRequest, request: Request):
     admit_request(request, COOKIE_NAME)
     with shared_heavy_job_limiter.slot("normal"):
         workload.record("backtest.task", "executed")
+        import time
+
+        started = time.monotonic()
         try:
             result = run_worker_task(task)
         except BacktestWorkerError as exc:
+            _persist_sync(cfg, None, error=str(exc))
             if exc.code == "SNAPSHOT_UNAVAILABLE":
                 raise HTTPException(409, str(exc)) from exc
             raise
+        duration_ms = int((time.monotonic() - started) * 1000)
+        _persist_sync(cfg, result, duration_ms=duration_ms)
         return _stamp_daily_data(result, {} if req.snapshot else None)
 
 

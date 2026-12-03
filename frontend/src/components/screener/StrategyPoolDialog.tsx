@@ -3,10 +3,12 @@ import { Reorder, useDragControls } from 'framer-motion'
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, FolderPlus, GripVertical, Layers, Loader2, Plus, Search, Trash2, X } from 'lucide-react'
 import { Modal } from '@/components/Modal'
 import { toast } from '@/components/Toast'
-import { api, type StrategyDetail, type StrategyPoolGroup } from '@/lib/api'
+import { api, type StrategyDetail, type StrategyPoolGroup, type StrategyProfileSummary } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import { storage } from '@/lib/storage'
 import type { StrategyPool } from '@/lib/useStrategyPool'
+import { useStrategyProfiles } from '@/lib/useStrategyProfiles'
+import { StrategyProfileDrawer } from './StrategyProfileDrawer'
 import './StrategyPoolDialog.css'
 
 interface Props {
@@ -25,12 +27,27 @@ const TABS: { id: SourceTab; label: string }[] = [{ id: 'all', label: '全部' }
 
 /** 策略池排序 (视图偏好, 本地持久化); default = 后端目录顺序 */
 type LibrarySort = 'default' | 'added_desc' | 'added_asc' | 'name_asc' | 'name_desc'
+  | 'sharpe_desc' | 'return_desc' | 'dd_asc' | 'trades_desc'
 const SORT_OPTIONS: { id: LibrarySort; label: string }[] = [
   { id: 'default', label: '默认排序' },
   { id: 'added_desc', label: '加入时间 新→旧' },
   { id: 'added_asc', label: '加入时间 旧→新' },
   { id: 'name_asc', label: '名称 A→Z' },
   { id: 'name_desc', label: '名称 Z→A' },
+  { id: 'sharpe_desc', label: 'Sharpe 高→低' },
+  { id: 'return_desc', label: '收益 高→低' },
+  { id: 'dd_asc', label: '回撤 小→大' },
+  { id: 'trades_desc', label: '样本 多→少' },
+]
+
+/** 档案状态筛选 */
+type ProfileFilter = 'all' | 'none' | 'record' | 'thin' | 'error'
+const PROFILE_FILTERS: { id: ProfileFilter; label: string }[] = [
+  { id: 'all', label: '全部状态' },
+  { id: 'none', label: '未回测' },
+  { id: 'record', label: '有记录' },
+  { id: 'thin', label: '样本不足' },
+  { id: 'error', label: '最近报错' },
 ]
 
 function loadLibrarySort(): LibrarySort {
@@ -42,6 +59,30 @@ function loadLibrarySort(): LibrarySort {
 function fmtTime(iso: string | null | undefined): string {
   if (!iso) return ''
   return iso.length >= 16 ? `${iso.slice(5, 10)} ${iso.slice(11, 16)}` : iso
+}
+
+const fmtPct = (v: number | null | undefined): string =>
+  v == null ? '—' : `${v >= 0 ? '+' : ''}${(v * 100).toFixed(1)}%`
+const fmtNum = (v: number | null | undefined, digits = 2): string =>
+  v == null ? '—' : v.toFixed(digits)
+
+/** 行内档案摘要: 最近一次回测关键指标 + 样本/次数/状态; 未回测占位, 不打分。 */
+function ProfileSummary({ summary, onOpen }: { summary?: StrategyProfileSummary; onOpen?: () => void }) {
+  if (!summary || summary.n_runs === 0) {
+    return <span className="text-[10px] text-muted/70">未回测</span>
+  }
+  const last = summary.last
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] tabular-nums text-secondary" onClick={onOpen}>
+      <span>收益 {fmtPct(last?.total_return)}</span>
+      <span>Sharpe {fmtNum(last?.sharpe)}</span>
+      <span>回撤 {fmtPct(last?.max_drawdown)}</span>
+      <span>样本 {summary.n_trades_total} 笔</span>
+      <span>共 {summary.n_runs} 次</span>
+      {!summary.sample_sufficient && <span className="text-warning">样本不足</span>}
+      {summary.last_status === 'error' && <span className="text-danger">最近报错</span>}
+    </div>
+  )
 }
 
 // ── 已选策略行 (纯顺序管理: 拖拽/上下移/移出; 分组与归档在左侧库管理) ──
@@ -191,6 +232,7 @@ function GroupsManagerModal({ groups, active, onClose, onCreate, onRename, onReo
 
 export function StrategyPoolDialog({ pool, onAdded, onClose }: Props) {
   const { pool: poolIds, groups, groupNames, metaMap, archivedIds } = pool
+  const { byId: profileById } = useStrategyProfiles()
   const [allStrategies, setAllStrategies] = useState<StrategyDetail[]>([])
   const [loading, setLoading] = useState(true)
   const [loaded, setLoaded] = useState(false)
@@ -208,6 +250,8 @@ export function StrategyPoolDialog({ pool, onAdded, onClose }: Props) {
   const [mobilePane, setMobilePane] = useState<'library' | 'selected' | 'archive'>('library')
   const [showGroups, setShowGroups] = useState(false)
   const [clearedPool, setClearedPool] = useState<string[] | null>(null)
+  const [profileFilter, setProfileFilter] = useState<ProfileFilter>('all')
+  const [detailId, setDetailId] = useState<string | null>(null)
 
   const changeSort = (mode: LibrarySort) => {
     setSort(mode)
@@ -244,18 +288,32 @@ export function StrategyPoolDialog({ pool, onAdded, onClose }: Props) {
     || (filter === 'none' ? !metaMap.get(strategy.id)?.group : metaMap.get(strategy.id)?.group === filter)
   // 列表与分组批量操作共用筛选结果, 分组之间的数量不受当前选中分组限制。
   const matchingStrategies = useMemo(() => publicStrategies.filter(matches), [publicStrategies, activeTab, timeframe, query])
+  const profileStateOf = (id: string): 'none' | 'record' | 'thin' | 'error' => {
+    const p = profileById.get(id)?.summary
+    if (!p || p.n_runs === 0) return 'none'
+    if (p.last_status === 'error') return 'error'
+    if (!p.sample_sufficient) return 'thin'
+    return 'record'
+  }
+  const matchesProfile = (id: string) => profileFilter === 'all' || profileStateOf(id) === profileFilter
   const visible = useMemo(() => {
-    const list = matchingStrategies.filter(strategy => matchesGroup(strategy, groupFilter))
+    const list = matchingStrategies.filter(strategy => matchesGroup(strategy, groupFilter) && matchesProfile(strategy.id))
     if (sort === 'default') return list
     const nameOf = (s: StrategyDetail) => s.name
     const addedOf = (s: StrategyDetail) => metaMap.get(s.id)?.added_at ?? ''
+    const profOf = (s: StrategyDetail) => profileById.get(s.id)?.summary
+    const num = (v: number | undefined | null) => v ?? Number.NEGATIVE_INFINITY
     const sorted = [...list]
     if (sort === 'added_desc') sorted.sort((a, b) => addedOf(b).localeCompare(addedOf(a)))
     else if (sort === 'added_asc') sorted.sort((a, b) => addedOf(a).localeCompare(addedOf(b)))
     else if (sort === 'name_asc') sorted.sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'zh-Hans-CN'))
-    else sorted.sort((a, b) => nameOf(b).localeCompare(nameOf(a), 'zh-Hans-CN'))
+    else if (sort === 'name_desc') sorted.sort((a, b) => nameOf(b).localeCompare(nameOf(a), 'zh-Hans-CN'))
+    else if (sort === 'sharpe_desc') sorted.sort((a, b) => num(profOf(b)?.last?.sharpe) - num(profOf(a)?.last?.sharpe))
+    else if (sort === 'return_desc') sorted.sort((a, b) => num(profOf(b)?.last?.total_return) - num(profOf(a)?.last?.total_return))
+    else if (sort === 'dd_asc') sorted.sort((a, b) => num(profOf(b)?.last?.max_drawdown) - num(profOf(a)?.last?.max_drawdown))
+    else if (sort === 'trades_desc') sorted.sort((a, b) => (profOf(b)?.n_trades_total ?? 0) - (profOf(a)?.n_trades_total ?? 0))
     return sorted
-  }, [matchingStrategies, groupFilter, sort, metaMap])
+  }, [matchingStrategies, groupFilter, profileFilter, sort, metaMap, profileById])
   const drafts = allStrategies.filter(strategy => strategy.research_only && strategy.source === 'ai'
     && !archivedSet.has(strategy.id) && matches(strategy) && matchesGroup(strategy, groupFilter))
 
@@ -360,6 +418,9 @@ export function StrategyPoolDialog({ pool, onAdded, onClose }: Props) {
                 <select aria-label="策略池排序" value={sort} onChange={event => changeSort(event.target.value as LibrarySort)} className="h-8 rounded-input border border-border bg-base px-2 text-xs text-secondary focus:border-accent focus:outline-none">
                   {SORT_OPTIONS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
                 </select>
+                <select aria-label="档案状态筛选" value={profileFilter} onChange={event => setProfileFilter(event.target.value as ProfileFilter)} className="h-8 rounded-input border border-border bg-base px-2 text-xs text-secondary focus:border-accent focus:outline-none">
+                  {PROFILE_FILTERS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+                </select>
               </div>
               {/* 来源分类: 切换时重置下级分组筛选 */}
               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1" aria-label="策略来源分类">
@@ -415,6 +476,9 @@ export function StrategyPoolDialog({ pool, onAdded, onClose }: Props) {
                       </div>
                       <p className="mt-0.5 truncate text-[10px] leading-4 text-muted" title={`${strategy.id}${meta?.added_at ? ` · 加入于 ${fmtTime(meta.added_at)}` : ''}`}>{strategy.id}{meta?.added_at && <span className="ml-2">加入于 {fmtTime(meta.added_at)}</span>}</p>
                       {strategy.description && <p className="mt-0.5 truncate text-[11px] leading-4 text-secondary" title={strategy.description}>{strategy.description}</p>}
+                      <div className="mt-1 cursor-pointer" title="查看策略档案（历次回测轨迹）" onClick={() => setDetailId(strategy.id)}>
+                        <ProfileSummary summary={profileById.get(strategy.id)?.summary} />
+                      </div>
                     </div>
                   </label>
                   <div className="strategy-library-row-actions ml-6 flex shrink-0 items-center justify-end gap-1.5">
@@ -491,5 +555,6 @@ export function StrategyPoolDialog({ pool, onAdded, onClose }: Props) {
     </Modal>
     {showGroups && <GroupsManagerModal groups={groups} active onClose={() => setShowGroups(false)}
       onCreate={pool.createGroup} onRename={pool.renameGroup} onReorder={pool.reorderGroups} onDelete={pool.deleteGroup} />}
+    {detailId && <StrategyProfileDrawer strategyId={detailId} strategy={stratMap.get(detailId)} onClose={() => setDetailId(null)} />}
   </>
 }
