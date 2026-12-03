@@ -65,3 +65,48 @@ def test_gf_000610_source_formulas_accept_target_history_frame():
         result = strategy.filter_history_fn(panel, {})
         assert isinstance(result, pl.DataFrame), strategy_id
         assert "symbol" in result.columns and "date" in result.columns
+
+
+def test_crash_day_dip_detects_each_crash_day_in_full_range():
+    """filter_history 必须在整段区间逐日判定, 而非只看最后一天。
+
+    回归: 旧实现用 df["date"].max() + tail()/last(), 回测整段传入时只有末日
+    被判定, 区间中间的大跌日全被漏掉 ("在指定区间内未产生买入信号")。
+    """
+    engine = StrategyEngine(strategy_dirs=[CUSTOM_DIR])
+    strategy = engine.get("lab_crash_day_dip")
+
+    start = date(2026, 1, 1)
+    crash_day = start + timedelta(days=25)  # 区间中间的大跌日, 且过了预热窗口
+    rows = []
+    for s in range(3):
+        for i in range(40):
+            d = start + timedelta(days=i)
+            # 暴跌日三只分别 -6% / -10% / -14%, 中位数 -10%;
+            # rel_extra=2% 时只有 -14% 满足 <= -12%。
+            chg = [-0.06, -0.10, -0.14][s] if d == crash_day else 0.001
+            rows.append({
+                "symbol": f"{s:06d}.SZ",
+                "date": d,
+                "close": 100.0 + i,
+                "high": 101.0 + i,
+                "low": 99.0 + i,
+                "amount": 2e8,
+                "change_pct": chg,
+            })
+    panel = pl.DataFrame(rows)
+    params = {
+        "crash_median": -3.0,
+        "drop_min": 6.0,
+        "rel_extra": 2.0,
+        "prior_trend_min": 0.0,
+        "avg_amount_min": 1.0,
+    }
+
+    result = strategy.filter_history_fn(panel, params)
+
+    hit_dates = sorted(set(result["date"].to_list())) if not result.is_empty() else []
+    assert crash_day in hit_dates, f"区间中间的大跌日 {crash_day} 未被识别: {hit_dates}"
+    # 只有跌幅深于中位数 2pp 的那只 (-14%) 命中
+    assert result.height == 1
+    assert result["symbol"][0] == "000002.SZ"

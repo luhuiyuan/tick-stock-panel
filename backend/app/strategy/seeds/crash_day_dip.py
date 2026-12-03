@@ -89,8 +89,9 @@ EXECUTION_BACKEND = "python_history_legacy"
 # 21 行窗口: 近20个交易日的 change_pct (前19日趋势 + 末日大跌)
 LOOKBACK_DAYS = 21
 
-# change_pct 为引擎计算列, 需显式声明 (symbol/date/OHLCV/amount 为基础列)
-REQUIRED_FEATURES = {"change_pct"}
+# change_pct 为引擎计算列, amount 为成交额基础列; 二者都需显式声明,
+# 否则回测的窄面板只加载 OHLCV+volume, filter_history 取 amount 会缺列。
+REQUIRED_FEATURES = {"change_pct", "amount"}
 
 BASIC_FILTER = {
     "price_min": 3,
@@ -112,10 +113,18 @@ ALERTS = []
 
 
 def filter_history(df: pl.DataFrame, params: dict) -> pl.DataFrame:
-    """历史窗口过滤: 返回满足条件的股票 (含所有历史行, 引擎再按 as_of 裁剪)。
+    """历史窗口过滤: 返回全区间内所有命中行 (含 symbol/date), 引擎按 as_of 裁剪。
+
+    大盘暴跌是横截面条件 (当日全市场涨幅中位数), 必须在每个交易日分别判定。
+    旧实现只看窗口最后一天 (df["date"].max()) 并用 tail()/last() 取整个窗口的
+    末日统计, 这在"扫描器只传单日窗口"时成立, 但回测会把整段区间一次性传入,
+    于是区间内的大跌日被全部漏掉, 只有末日被判定。这里改为向量化逐日计算:
+    每一天先算全市场涨幅中位数, 再按 symbol 滚动窗口算个股条件, 返回所有命中行。
 
     条件 1-5 在此检查; BASIC_FILTER (价格/ST/新股/板块) 由引擎在 as_of 日检查。
     """
+    if df.is_empty():
+        return df
     df = df.sort(["symbol", "date"])
 
     # 从参数提取阈值 (用户输入为百分比/亿元, 转为小数/元)
@@ -125,50 +134,37 @@ def filter_history(df: pl.DataFrame, params: dict) -> pl.DataFrame:
     prior_trend_min = float(params.get("prior_trend_min", 0.0)) / 100.0
     avg_amt_min = float(params.get("avg_amount_min", 1.0)) * 1e8
 
-    # 条件 1: as_of 日全市场涨幅中位数 (fail-closed, 非大跌日条件恒不成立)
-    as_of_date = df["date"].max()
-    market_median = (
-        df.filter(pl.col("date") == as_of_date)
-        .get_column("change_pct")
-        .median()
+    # 条件 1: 每个交易日全市场涨幅中位数 (横截面, fail-closed: 非大跌日恒不成立)
+    market = df.group_by("date").agg(
+        pl.col("change_pct").median().alias("_market_median")
     )
-    if market_median is None or market_median > crash_median:
-        return df.clear()
+    df = df.join(market, on="date", how="left").sort(["symbol", "date"])
 
-    # 按 symbol 分组, 取近 N 个交易日的统计量
-    stats = (
-        df.group_by("symbol", maintain_order=True)
-        .agg(
-            # 条件 2/3: 最新一日涨幅 (大盘大跌日的个股跌幅)
-            pl.col("change_pct").last().alias("_last_change"),
-            # 条件 4: 近20日累计涨幅 - 末日涨幅 = 前期19日累计涨幅
-            pl.col("change_pct").tail(20).sum().alias("_sum_change_20d"),
-            # 条件 5: 近10日平均成交额
-            pl.col("amount").tail(10).mean().alias("_avg_amount_10d"),
-            # 评分用: 收盘价距近20日最高价的折价
-            pl.col("close").last().alias("_last_close"),
-            pl.col("high").tail(20).max().alias("_high_20d"),
-            # 数据完整性: 确保有足够交易日
-            pl.col("date").count().alias("_day_count"),
-        )
-        .with_columns(
-            (pl.col("_sum_change_20d") - pl.col("_last_change")).alias("_prior_trend"),
-            (1 - pl.col("_last_close") / pl.col("_high_20d")).alias("_drawdown_pct"),
-            # 评分用: 错杀深度 = 个股跌幅相对大盘中位数的超出幅度
-            (market_median - pl.col("_last_change")).alias("_rel_drop"),
-        )
-        .filter(
-            (pl.col("_day_count") >= 21)
-            # 条件 2: 个股当日超跌
-            & (pl.col("_last_change") <= -drop_min)
-            # 条件 3: 跌得显著比大盘更深 (错杀)
-            & (pl.col("_last_change") <= market_median - rel_extra)
-            # 条件 4: 大跌前处于强势, 非趋势下跌
-            & (pl.col("_prior_trend") >= prior_trend_min)
-            # 条件 5: 流动性
-            & (pl.col("_avg_amount_10d") > avg_amt_min)
-        )
+    # 按 symbol 计算"截至当日"的滚动窗口 (含当日), 逐日判定而非只看末日
+    df = df.with_columns(
+        pl.col("change_pct").rolling_sum(window_size=20).over("symbol").alias("_sum_change_20d"),
+        pl.col("amount").rolling_mean(window_size=10).over("symbol").alias("_avg_amount_10d"),
+        pl.col("high").rolling_max(window_size=20).over("symbol").alias("_high_20d"),
+        pl.col("date").cum_count().over("symbol").alias("_day_count"),
+    ).with_columns(
+        # 条件 4: 前期19日累计涨幅 = 近20日和 - 当日涨幅
+        (pl.col("_sum_change_20d") - pl.col("change_pct")).alias("_prior_trend"),
+        (1 - pl.col("close") / pl.col("_high_20d")).alias("_drawdown_pct"),
+        # 评分用: 错杀深度 = 个股跌幅相对当日大盘中位数的超出幅度
+        (pl.col("_market_median") - pl.col("change_pct")).alias("_rel_drop"),
     )
 
-    # 返回通过筛选的股票的全部历史行 (引擎会按 as_of 裁剪到目标日)
-    return df.join(stats, on="symbol", how="inner")
+    matched = df.filter(
+        (pl.col("_day_count") >= 20)
+        # 条件 1: 当日全市场大跌
+        & (pl.col("_market_median") <= crash_median)
+        # 条件 2: 个股当日超跌
+        & (pl.col("change_pct") <= -drop_min)
+        # 条件 3: 跌得显著比大盘更深 (错杀)
+        & (pl.col("change_pct") <= pl.col("_market_median") - rel_extra)
+        # 条件 4: 大跌前处于强势, 非趋势下跌
+        & (pl.col("_prior_trend") >= prior_trend_min)
+        # 条件 5: 流动性
+        & (pl.col("_avg_amount_10d") > avg_amt_min)
+    )
+    return matched
