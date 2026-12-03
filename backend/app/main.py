@@ -18,6 +18,7 @@ from app.api import (
     alerts,
     analysis,
     backtest,
+    backtest_jobs,
     chart_indicators,
     config_backup,
     daban_research,
@@ -563,9 +564,17 @@ async def _application_lifespan(app: FastAPI):
     except Exception:  # noqa: BLE001 — optional engine service failure must not disable the host
         app.state.engine_job_manager = None
         logger.error("独立引擎任务服务启动失败，已有功能继续运行", exc_info=False)
+    # 统一异步回测队列: 单 owner 线程驱动 (flock 保证多实例只有一个调度者)
+    from app.api.backtest_jobs import start_owner as _start_backtest_owner
+    try:
+        _start_backtest_owner()
+    except Exception:  # noqa: BLE001 — queue failure must not disable the host
+        logger.error("回测任务队列启动失败，已有功能继续运行", exc_info=True)
     try:
         yield
     finally:
+        from app.api.backtest_jobs import shutdown_owner as _shutdown_backtest_owner
+        _shutdown_backtest_owner()
         engine_manager = getattr(app.state, "engine_job_manager", None)
         if engine_manager and not engine_manager.shutdown():
             logger.warning("独立引擎任务进程尚未退出，保留执行锁")
@@ -785,6 +794,7 @@ app.include_router(chart_indicators.router)
 app.include_router(watchlist.router)
 app.include_router(screener.router)
 app.include_router(backtest.router)
+app.include_router(backtest_jobs.router)
 app.include_router(factors.router)
 app.include_router(definitions.router)
 app.include_router(mining.router)

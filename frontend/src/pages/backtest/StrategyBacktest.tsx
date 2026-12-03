@@ -30,7 +30,7 @@ import { toNavItems } from '@/lib/listNav'
 import { cnSignal, chanStrategyUnsupportedReason, isChanSignal, isLegacyCzscSignal } from '@/lib/signals'
 import { useCustomSignalNames } from '@/lib/useCustomSignalNames'
 import { SignalPicker } from '@/components/screener/SignalPicker'
-import { startBacktest, stopBacktest, tryReconnect, useBacktestTask } from '@/lib/backtestTask'
+import { startBacktest, stopBacktest, tryReconnect, loadJobResult, useBacktestTask } from '@/lib/backtestTask'
 import { useDataStatus, useCapabilities } from '@/lib/useSharedQueries'
 import { EmptyState } from '@/components/EmptyState'
 import { WarmupBadge } from '@/components/WarmupBadge'
@@ -1243,9 +1243,14 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     }
   }
 
-  // 刷新页面后: 从 localStorage 恢复未完成的回测任务
+  // 刷新页面后: 从 localStorage 恢复未完成的回测任务; 任务池带 job_id 时加载历史结果快照
   useEffect(() => {
-    tryReconnect()
+    const jobId = new URLSearchParams(window.location.search).get('job_id')
+    if (jobId) {
+      void loadJobResult(jobId)
+    } else {
+      tryReconnect()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 

@@ -6,8 +6,12 @@ import { StrategyGuardian } from './StrategyGuardian'
 
 type Mode = 'sensitivity' | 'walkforward' | 'guardian'
 
+const VALID_MODES: Mode[] = ['sensitivity', 'walkforward', 'guardian']
+
 export function RobustnessValidation() {
-  const [mode, setMode] = useState<Mode>('sensitivity')
+  // 任务池「查看结果」跳转时带 vmode, 定位到对应子模式
+  const initial = new URLSearchParams(window.location.search).get('vmode') as Mode | null
+  const [mode, setMode] = useState<Mode>(initial && VALID_MODES.includes(initial) ? initial : 'sensitivity')
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       <div className="flex shrink-0 items-center border-b border-border/70 px-1 pb-2">

@@ -1,0 +1,112 @@
+/** Client for the unified async backtest job queue (strategy / robust / walkforward). */
+import type { StrategyBacktestResult } from './api'
+
+export type BacktestJobKind = 'strategy' | 'robust_optimize' | 'walkforward'
+export type BacktestJobStatus =
+  | 'queued' | 'running' | 'cancelling'
+  | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
+
+export interface BacktestJobSummary {
+  job_id: string
+  kind: BacktestJobKind
+  status: BacktestJobStatus
+  strategy_id: string | null
+  start: string | null
+  end: string | null
+  mode: string | null
+  objective: string | null
+  created_at: string | null
+  started_at: string | null
+  finished_at: string | null
+  duration_ms: number | null
+  error: string | null
+  metrics: Record<string, any> | null
+  progress_count: number
+  has_result: boolean
+}
+
+export interface BacktestJobDetail extends BacktestJobSummary {
+  progress: Record<string, any>[]
+}
+
+export interface ListJobsParams {
+  kind?: BacktestJobKind
+  status?: string
+  strategy?: string
+  date_from?: string
+  date_to?: string
+  limit?: number
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(path, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+  })
+  if (!resp.ok) {
+    let detail = `请求失败 (${resp.status})`
+    try {
+      const data = await resp.json()
+      detail = data?.detail ?? detail
+    } catch { /* ignore */ }
+    throw new Error(detail)
+  }
+  return resp.json() as Promise<T>
+}
+
+export const backtestJobs = {
+  submit(kind: BacktestJobKind, config: Record<string, any>, force = false): Promise<{ job_id: string; status: string; reused: boolean }> {
+    return req('/api/backtest-jobs/submit', {
+      method: 'POST',
+      body: JSON.stringify({ kind, config, force }),
+    })
+  },
+  list(params: ListJobsParams = {}): Promise<{ jobs: BacktestJobSummary[]; total: number }> {
+    const sp = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v != null && v !== '') sp.set(k, String(v))
+    })
+    const qs = sp.toString()
+    return req(`/api/backtest-jobs/list${qs ? '?' + qs : ''}`)
+  },
+  get(jobId: string): Promise<BacktestJobDetail> {
+    return req(`/api/backtest-jobs/${encodeURIComponent(jobId)}`)
+  },
+  async result(jobId: string): Promise<StrategyBacktestResult | Record<string, any>> {
+    const resp = await fetch(`/api/backtest-jobs/${encodeURIComponent(jobId)}/result`)
+    if (!resp.ok) {
+      let detail = `读取结果失败 (${resp.status})`
+      try {
+        const data = await resp.json()
+        detail = data?.detail ?? detail
+      } catch { /* ignore */ }
+      throw new Error(detail)
+    }
+    return resp.json()
+  },
+  cancel(jobId: string): Promise<{ ok: boolean; message?: string }> {
+    return req(`/api/backtest-jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' })
+  },
+  retry(jobId: string): Promise<{ job_id: string; status: string }> {
+    return req(`/api/backtest-jobs/${encodeURIComponent(jobId)}/retry`, { method: 'POST' })
+  },
+  delete(jobId: string): Promise<{ ok: boolean }> {
+    return req(`/api/backtest-jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' })
+  },
+}
+
+export const JOB_KIND_LABEL: Record<BacktestJobKind, string> = {
+  strategy: '策略回测',
+  robust_optimize: '稳健优化',
+  walkforward: '滚动检验',
+}
+
+export const JOB_STATUS_LABEL: Record<string, string> = {
+  queued: '排队中',
+  running: '运行中',
+  cancelling: '取消中',
+  succeeded: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  interrupted: '已中断',
+}

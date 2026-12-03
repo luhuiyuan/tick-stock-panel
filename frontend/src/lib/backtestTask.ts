@@ -2,19 +2,15 @@ import { useSyncExternalStore } from 'react'
 import type { BacktestPriceBasis, StrategyBacktestResult } from './api'
 import type { DailySnapshotRef } from './engineJobTypes'
 import type { EntryFilters } from './entryFilterTypes'
-import { fetchRunningTask, reportTaskFinished, reportTaskRunning } from './taskRegistry'
+import { backtestJobs, type BacktestJobStatus } from './backtestJobs'
 
 /**
- * 全局回测任务管理 (SSE 模式 + 任务缓存 + 重连支持)。
+ * 全局回测任务管理 (异步队列模式 + 轮询 + 重连支持)。
  *
- * 特性:
- * - 实时进度: EventSource 监听后端 SSE, 推送 day/total/equity
- * - 可取消: POST /strategy/cancel/{job_key}, 后端 cancel_event
- * - 切页/刷新保持: 后端按参数 hash 缓存任务, 重连不重启
- *   - 切页: 模块级 store 保持, EventSource 随组件卸载断开, 回来后重连
- *   - 刷新: localStorage 存 job 参数, 刷新后重新连接到同一任务
+ * 提交立即返回 job_id, 后台 owner 线程排队执行并落盘结果; 本模块轮询任务
+ * 状态直到终态, 再拉取完整结果注入 — 对外 API / 状态结构与旧 SSE 版一致,
+ * 页面渲染代码零改动。
  */
-
 export interface BacktestProgress {
   phase?: 'dynamic_prepare' | 'dynamic_signals'
   day: number
@@ -26,181 +22,105 @@ export interface BacktestProgress {
 export interface BacktestTask {
   id: number
   snapshotId?: string
+  jobId?: string
   isPending: boolean
   result: StrategyBacktestResult | null
   progress: BacktestProgress | null
   error: string | null
-  /** SSE 失败事件也可附带可计算性统计，不把失败伪装成成功结果。 */
   errorStats?: StrategyBacktestResult['stats']
-  /** 连接中断、正在有界重连中 (UI 显示"连接中断，重试中") */
   reconnecting: boolean
 }
-
-// 连接断开后最多自动重连次数, 超过则放弃并进入可重试的错误态
-const MAX_RECONNECT_ATTEMPTS = 5
 
 let current: BacktestTask | null = null
 const listeners = new Set<() => void>()
 let taskSeq = 0
-let eventSource: EventSource | null = null
+let pollTimer: ReturnType<typeof setInterval> | null = null
 
-const RECONNECT_KEY = 'backtest_reconnect'
+const RECONNECT_KEY = 'backtest_reconnect_job'
 
-// 跨设备接回: 启动时上报注册表, 终态关闭; 其他设备 tryReconnect 无本地键时
-// 从注册表回填。重连/SSE 逻辑本身零改动。
-const TASK_KIND = 'backtest' as const
-
-/** 终态: 关闭注册表项 (其他设备不再视为进行中) 并清本地重连键。 */
-function finishTaskRegistry() {
-  const qs = localStorage.getItem(RECONNECT_KEY)
-  if (qs) reportTaskFinished(TASK_KIND, { qs })
-  localStorage.removeItem(RECONNECT_KEY)
-}
+const TERMINAL: BacktestJobStatus[] = ['succeeded', 'failed', 'cancelled', 'interrupted']
 
 function emit() {
   listeners.forEach(fn => fn())
 }
-
 function subscribe(fn: () => void) {
   listeners.add(fn)
   return () => listeners.delete(fn)
 }
-
 function getSnapshot() {
   return current
 }
-
 function getServerSnapshot() {
   return null
 }
 
-/** 查询字符串构建 */
-function buildQuery(params: Record<string, string | number | boolean | undefined | null>): string {
-  const sp = new URLSearchParams()
-  for (const [k, v] of Object.entries(params)) {
-    if (v != null && v !== '') sp.set(k, String(v))
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
   }
-  return sp.toString()
 }
 
-/** 连接 SSE (新建或重连都用这个) */
-async function connectSSE(url: string): Promise<void> {
-  const id = current?.id ?? ++taskSeq
-
-  // 关闭旧连接
-  if (eventSource) {
-    eventSource.close()
-    eventSource = null
-  }
-
-  // 预检: 4xx 拒绝 (如分钟策略回测的分钟K覆盖守卫 400) 时 EventSource 只会无 data 地
-  // onerror, 会被当成"连接中断"有界重试 — 先 fetch 一次把后端 detail 直接展示给用户。
-  try {
-    const probe = await fetch(url, { headers: { Accept: 'text/event-stream' } })
-    if (!probe.ok) {
-      let message = `回测请求失败 (${probe.status})`
-      let errorStats: StrategyBacktestResult['stats'] | undefined
-      try {
-        const payload = await probe.json()
-        message = payload?.detail ?? message
-        errorStats = payload?.stats
-      } catch { /* ignore */ }
-      await probe.body?.cancel().catch(() => {})
-      if (current?.id === id) {
-        current = { ...current, isPending: false, error: message, errorStats, reconnecting: false }
-        emit()
-        finishTaskRegistry()
-      }
-      return
-    }
-    await probe.body?.cancel().catch(() => {})
-  } catch { /* 网络层异常: 交给下方 EventSource 的重连逻辑 */ }
-
-  const es = new EventSource(url)
-  eventSource = es
-
-  // 本次连接的重连计数 (EventSource 断开会自动重连并再次触发 onerror)
-  let reconnectAttempts = 0
-
-  const clearReconnecting = () => {
-    if (current?.id === id && current.reconnecting) {
-      current = { ...current, reconnecting: false }
-      emit()
-    }
-    reconnectAttempts = 0
-  }
-
-  es.onopen = () => {
-    clearReconnecting()
-  }
-
-  es.addEventListener('progress', (e: MessageEvent) => {
-    if (current?.id !== id) return
-    // 收到数据说明连接恢复正常
-    reconnectAttempts = 0
-    try {
-      const prog = JSON.parse(e.data) as BacktestProgress
-      current = { ...current, progress: prog, reconnecting: false }
-      emit()
-    } catch { /* ignore */ }
-  })
-
-  es.addEventListener('done', (e: MessageEvent) => {
-    if (current?.id !== id) return
-    try {
-      const result = JSON.parse(e.data) as StrategyBacktestResult
-      current = { ...current, isPending: false, result, error: null, reconnecting: false }
-      emit()
-    } catch {
-      current = { ...current, isPending: false, error: '结果解析失败', reconnecting: false }
-      emit()
-    }
-    es.close()
-    eventSource = null
-    finishTaskRegistry()
-  })
-
-  es.addEventListener('error', (e: MessageEvent) => {
-    if (current?.id !== id) return
-    // SSE error 事件: 有 data 说明是后端主动推送的错误/取消; 无 data 说明是连接断开
-    if (e.data) {
-      try {
-        const payload = JSON.parse(e.data)
-        const msg = payload?.message ?? '回测出错'
-        current = { ...current, isPending: false, error: msg, errorStats: payload?.stats, reconnecting: false }
-        emit()
-      } catch {
-        current = { ...current, isPending: false, error: '回测出错', reconnecting: false }
-        emit()
-      }
-      es.close()
-      eventSource = null
-      finishTaskRegistry()
-      return
-    }
-    // 无 data: 连接异常断开。EventSource 会自动重连, 但需给出可见状态并有界放弃,
-    // 避免进度条永久冻结、isPending 永远 true。
-    reconnectAttempts += 1
-    if (reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
-      // 放弃: 停止自动重连, 进入可重试的错误态 (用户可重新发起回测)
-      es.close()
-      eventSource = null
-      current = {
-        ...current,
-        isPending: false,
-        reconnecting: false,
-        error: '连接中断，请重试',
-      }
-      emit()
-      return
-    }
-    // 仍在重试窗口内: 标记 reconnecting, 让 UI 显示"连接中断，重试中"
-    current = { ...current, reconnecting: true }
-    emit()
-  })
+function storeReconnect(jobId: string, snapshotId?: string) {
+  localStorage.setItem(RECONNECT_KEY, JSON.stringify({ jobId, snapshotId }))
 }
 
-/** 启动一次 SSE 回测任务 */
+function clearReconnect() {
+  localStorage.removeItem(RECONNECT_KEY)
+}
+
+function applyTerminalError(status: BacktestJobStatus, error: string | null) {
+  const msg = error || (
+    status === 'cancelled' ? '已取消'
+      : status === 'interrupted' ? '任务被中断, 请重新运行'
+        : '任务失败'
+  )
+  current = { ...(current as BacktestTask), isPending: false, error: msg, reconnecting: false }
+  emit()
+  clearReconnect()
+  stopPolling()
+}
+
+/** 轮询一个 job 直到终态。status 由调用方注入当前 task 的 id 做竞态校验。 */
+function pollJob(jobId: string, id: number) {
+  stopPolling()
+  let ticks = 0
+  const tick = async () => {
+    if (current?.id !== id) return
+    ticks += 1
+    try {
+      const detail = await backtestJobs.get(jobId)
+      if (current?.id !== id) return
+      // 进度: 取最后一条原始消息映射为 UI 进度
+      const prog = detail.progress?.[detail.progress.length - 1]
+      if (prog && typeof prog.day === 'number') {
+        current = { ...current, progress: prog as BacktestProgress }
+        emit()
+      }
+      if (TERMINAL.includes(detail.status)) {
+        stopPolling()
+        if (detail.status === 'succeeded') {
+          const result = await backtestJobs.result(jobId) as StrategyBacktestResult
+          if (current?.id !== id) return
+          current = { ...current, isPending: false, result, error: null, reconnecting: false }
+          emit()
+        } else {
+          applyTerminalError(detail.status, detail.error)
+        }
+        clearReconnect()
+        return
+      }
+    } catch (e) {
+      // 临时网络错误: 容忍若干次, 持续失败则报错
+      if (ticks > 30 && current?.id === id) {
+        applyTerminalError('failed', `轮询任务状态失败: ${(e as Error).message}`)
+      }
+    }
+  }
+  void tick()
+  pollTimer = setInterval(() => void tick(), 1500)
+}
+
 export function startBacktest(params: {
   strategy_id: string
   symbols?: string[] | null
@@ -228,24 +148,21 @@ export function startBacktest(params: {
   regime_filter?: { states?: string[]; min_score?: number } | null
   entry_filters?: EntryFilters
   filter_data_version?: string
-  /** 重跑标记。每次主动提交生成请求编号，预检、重连和取消共用同一编号。 */
   force?: boolean
 }): void {
-  // 关闭旧 SSE 连接 (断开不取消, 后端任务继续跑)
-  if (eventSource) {
-    eventSource.close()
-    eventSource = null
-  }
+  stopPolling()
   const id = ++taskSeq
+  const snapshotId = params.snapshot?.snapshot_id
   current = {
-    id, snapshotId: params.snapshot?.snapshot_id, isPending: true,
+    id, snapshotId, isPending: true,
     result: null, progress: null, error: null, reconnecting: false,
   }
   emit()
 
-  const qs = buildQuery({
+  // params 对象直接作为 config 提交 (后端 _build_strategy_config 接受对象/JSON 字符串)
+  const config: Record<string, any> = {
     strategy_id: params.strategy_id,
-    symbols: params.symbols?.join(','),
+    symbols: params.symbols?.join(',') ?? undefined,
     start: params.start ?? undefined,
     end: params.end ?? undefined,
     matching: params.matching,
@@ -259,110 +176,105 @@ export function startBacktest(params: {
     max_exposure_pct: params.max_exposure_pct,
     initial_capital: params.initial_capital,
     position_sizing: params.position_sizing,
-    params: params.params ? JSON.stringify(params.params) : undefined,
-    overrides: params.overrides ? JSON.stringify(params.overrides) : undefined,
+    params: params.params ?? undefined,
+    overrides: params.overrides ?? undefined,
     mode: params.mode,
     holding_days: params.holding_days,
     asset_type: params.asset_type,
     minute_fill: params.minute_fill,
     price_basis: params.price_basis,
-    snapshot: params.snapshot ? JSON.stringify(params.snapshot) : undefined,
-    regime_filter: params.regime_filter ? JSON.stringify(params.regime_filter) : undefined,
-    entry_filters: params.entry_filters ? JSON.stringify(params.entry_filters) : undefined,
+    snapshot: params.snapshot,
+    regime_filter: params.regime_filter ?? undefined,
+    entry_filters: params.entry_filters,
     filter_data_version: params.filter_data_version,
-    request_id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${id}-${Math.random().toString(36).slice(2)}`,
-    force: params.force ? 1 : undefined,
-  })
-
-  // 键上还挂着旧任务且新任务参数不同 (不同 job_key): 先取消旧任务, 否则它会
-  // 占着重任务槽一直跑到自然结束。不看 prevPending — 重连放弃 (give-up) 分支
-  // 切换请求编号前取消上一次未结束的任务，重连继续沿用原查询参数。
-  const prevQs = localStorage.getItem(RECONNECT_KEY)
-  if (prevQs && prevQs !== qs) {
-    void fetch('/api/backtest/strategy/cancel', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ qs: prevQs }),
-    }).catch(() => {})
   }
+  Object.keys(config).forEach(k => config[k] === undefined && delete config[k])
 
-  // 存 reconnect 信息 (刷新后用) + 上报注册表 (其他设备可接回)
-  localStorage.setItem(RECONNECT_KEY, qs)
-  reportTaskRunning(TASK_KIND, { qs }, params.strategy_id)
-
-  connectSSE(`/api/backtest/strategy/stream?${qs}`)
+  backtestJobs.submit('strategy', config, !!params.force)
+    .then(({ job_id }) => {
+      if (current?.id !== id) return
+      current = { ...current, jobId: job_id }
+      emit()
+      storeReconnect(job_id, snapshotId)
+      pollJob(job_id, id)
+    })
+    .catch((e: Error) => {
+      if (current?.id !== id) return
+      applyTerminalError('failed', e.message)
+    })
 }
 
-/** 停止当前回测任务 (调后端 cancel, 后端 cancel_event → 停止计算) */
+/** 停止当前回测任务 */
 export async function stopBacktest(): Promise<void> {
-  // 从 reconnect key 提取 job_key (后端按参数 hash 算 job_key)
-  const qs = localStorage.getItem(RECONNECT_KEY)
-  if (qs) {
-    // 解析出参数, 用 fetch 调 cancel
+  const jobId = current?.jobId
+  if (jobId) {
     try {
-      // job_key 是后端算的 md5, 前端不知道。用 reconnect URL 里的参数重新请求 stream,
-      // 后端会找到同一个 job 并返回它的 job_key? 不行。
-      // 替代: 前端直接关闭 SSE 连接 + 调一个带参数的 cancel 接口。
-      // 简化: 关闭连接即可, 后端检测断开后 (不取消)。需要 cancel 用 POST。
-      // 这里用 cancel 接口: POST /strategy/cancel, body 带 qs 的参数。
-      await fetch('/api/backtest/strategy/cancel', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ qs }),
-      }).catch(() => {})
+      await backtestJobs.cancel(jobId)
     } catch { /* ignore */ }
   }
-  if (eventSource) {
-    eventSource.close()
-    eventSource = null
-  }
+  stopPolling()
   if (current?.isPending) {
     current = { ...current, isPending: false, error: '已取消', reconnecting: false }
     emit()
   }
-  finishTaskRegistry()
+  clearReconnect()
 }
 
-/** 清除任务状态 (隐藏提示) */
+/** 清除任务状态 */
 export function clearBacktest(): void {
+  stopPolling()
   current = null
   emit()
 }
 
-/** 换设备接回: 本地无键时从服务端注册表找 running 任务, 回填本地键并走原有重连。 */
-async function adoptFromServer() {
-  if (current && !current.error && !current.result) return // 本机已有活动任务
-  const task = await fetchRunningTask(TASK_KIND)
-  const qs = typeof task?.payload?.qs === 'string' ? task.payload.qs : ''
-  if (!qs || localStorage.getItem(RECONNECT_KEY)) return
-  localStorage.setItem(RECONNECT_KEY, qs)
-  tryReconnect()
-}
-
-/** 恢复: 从 localStorage 读取 reconnect 信息, 重新连接 (刷新后调用);
- *  本地无键时异步尝试从服务端注册表接回 (换设备场景)。 */
-export function tryReconnect(): boolean {
-  const qs = localStorage.getItem(RECONNECT_KEY)
-  if (!qs) {
-    void adoptFromServer()
+/** 历史结果回放: 把落盘的任务结果注入到与实时任务相同的结构, 供现有页面渲染。 */
+export async function loadJobResult(jobId: string): Promise<boolean> {
+  stopPolling()
+  const id = ++taskSeq
+  current = { id, jobId, isPending: true, result: null, progress: null, error: null, reconnecting: false }
+  emit()
+  try {
+    const detail = await backtestJobs.get(jobId)
+    if (detail.status !== 'succeeded') {
+      applyTerminalError(detail.status, detail.error)
+      return false
+    }
+    const result = await backtestJobs.result(jobId) as StrategyBacktestResult
+    if (current?.id !== id) return false
+    current = { id, jobId, isPending: false, result, progress: null, error: null, reconnecting: false }
+    emit()
+    return true
+  } catch (e) {
+    if (current?.id === id) applyTerminalError('failed', (e as Error).message)
     return false
   }
-  // 有未完成的任务, 重连
-  const id = ++taskSeq
-  let snapshotId: string | undefined
-  const snapshot = new URLSearchParams(qs).get('snapshot')
-  if (snapshot) {
-    try {
-      snapshotId = (JSON.parse(snapshot) as DailySnapshotRef | null)?.snapshot_id
-    } catch { /* 服务端会返回快照标识无效 */ }
+}
+
+/** 恢复: 刷新后从 localStorage 读取 job_id 继续轮询。 */
+export function tryReconnect(): boolean {
+  const raw = localStorage.getItem(RECONNECT_KEY)
+  if (!raw) return false
+  let saved: { jobId: string; snapshotId?: string }
+  try {
+    saved = JSON.parse(raw)
+  } catch {
+    clearReconnect()
+    return false
   }
-  current = { id, snapshotId, isPending: true, result: null, progress: null, error: null, reconnecting: false }
+  if (!saved?.jobId) {
+    clearReconnect()
+    return false
+  }
+  const id = ++taskSeq
+  current = {
+    id, jobId: saved.jobId, snapshotId: saved.snapshotId,
+    isPending: true, result: null, progress: null, error: null, reconnecting: false,
+  }
   emit()
-  connectSSE(`/api/backtest/strategy/stream?${qs}`)
+  pollJob(saved.jobId, id)
   return true
 }
 
-/** React hook: 读取当前全局回测任务状态 */
 export function useBacktestTask(): BacktestTask | null {
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
 }

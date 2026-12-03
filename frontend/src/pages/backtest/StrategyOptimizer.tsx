@@ -13,6 +13,7 @@ import {
   stopRobust,
   clearRobust,
   tryReconnectRobust,
+  loadRobustResult,
   useRobustTask,
   type RobustResultRow,
 } from '@/lib/robustTask'
@@ -63,10 +64,10 @@ export function StrategyOptimizer() {
   const { data: stratData } = useQuery({ queryKey: QK.strategyList(), queryFn: () => api.strategyList() })
   const strategies: StrategyDetail[] = stratData?.strategies ?? []
 
-  // 切策略: 有任务在跑时先真正取消 (关 SSE + 后端 cancel + 清 localStorage), 不能静默丢
+  // 切策略不再取消正在运行的任务: 任务队列语义是"提交即独立跑完"。
+  // 后台任务继续排队执行, 前端继续轮询到完成; 只有显式"取消"按钮才发后端 cancel。
   const sweep = useParamSweep(strategies, () => {
-    if (task?.isPending) stopRobust()
-    else clearRobust()
+    if (!task?.isPending) clearRobust()
   })
   const [objective, setObjective] = useState('sortino')
   const [start, setStart] = useState(ONE_YEAR_AGO)
@@ -76,9 +77,14 @@ export function StrategyOptimizer() {
   const [minTrades, setMinTrades] = useState(30)
   const [applying, setApplying] = useState(false)
 
-  // 刷新/切页后: 恢复未完成的稳健优化任务
+  // 刷新/切页后: 恢复未完成的稳健优化任务; 任务池带 job_id 时加载历史结果快照
   useEffect(() => {
-    tryReconnectRobust()
+    const jobId = new URLSearchParams(window.location.search).get('job_id')
+    if (jobId) {
+      void loadRobustResult(jobId)
+    } else {
+      tryReconnectRobust()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 

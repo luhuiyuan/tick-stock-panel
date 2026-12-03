@@ -1,0 +1,267 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import {
+  Activity, AlertTriangle, ArrowUpRight, Ban, CalendarRange, CheckCircle2,
+  Clock3, Loader2, Play, RefreshCw, RotateCcw, Search, Trash2, XCircle,
+} from 'lucide-react'
+import { PageHeader } from '@/components/PageHeader'
+import { cn } from '@/lib/cn'
+import { fmtPct } from '@/lib/format'
+import {
+  backtestJobs, JOB_KIND_LABEL, JOB_STATUS_LABEL,
+  type BacktestJobKind, type BacktestJobSummary,
+} from '@/lib/backtestJobs'
+
+const TABS: { kind: BacktestJobKind; label: string }[] = [
+  { kind: 'strategy', label: '策略回测' },
+  { kind: 'robust_optimize', label: '稳健优化' },
+  { kind: 'walkforward', label: '滚动检验' },
+]
+
+const STATUS_ORDER = ['queued', 'running', 'cancelling', 'succeeded', 'failed', 'cancelled', 'interrupted']
+
+function statusTone(status: string): string {
+  if (status === 'succeeded') return 'text-pos bg-pos/10 border-pos/30'
+  if (status === 'running' || status === 'queued' || status === 'cancelling') return 'text-accent bg-accent/10 border-accent/30'
+  if (status === 'failed' || status === 'interrupted') return 'text-danger bg-danger/10 border-danger/30'
+  return 'text-muted bg-elevated border-border'
+}
+
+function StatusBadge({ status }: { status: string }) {
+  const Icon = status === 'succeeded' ? CheckCircle2
+    : status === 'failed' || status === 'interrupted' ? AlertTriangle
+      : status === 'cancelled' ? Ban
+        : status === 'running' || status === 'queued' || status === 'cancelling' ? Loader2
+          : Clock3
+  return (
+    <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs', statusTone(status))}>
+      <Icon className={cn('size-3', (status === 'running' || status === 'queued' || status === 'cancelling') && 'animate-spin')} />
+      {JOB_STATUS_LABEL[status] ?? status}
+    </span>
+  )
+}
+
+function resultUrl(job: BacktestJobSummary): string {
+  if (job.kind === 'strategy') return `/backtest?tab=strategy&job_id=${encodeURIComponent(job.job_id)}`
+  if (job.kind === 'robust_optimize') return `/backtest?tab=robustness&vmode=sensitivity&job_id=${encodeURIComponent(job.job_id)}`
+  return `/backtest?tab=robustness&vmode=walkforward&job_id=${encodeURIComponent(job.job_id)}`
+}
+
+function fmtMetric(job: BacktestJobSummary): string {
+  const m = job.metrics ?? {}
+  if (job.kind === 'strategy') {
+    const parts: string[] = []
+    if (typeof m.total_return === 'number') parts.push(`收益 ${fmtPct(m.total_return)}`)
+    if (typeof m.sharpe === 'number') parts.push(`夏普 ${m.sharpe.toFixed(2)}`)
+    if (typeof m.n_trades === 'number') parts.push(`${m.n_trades} 笔`)
+    return parts.join(' · ')
+  }
+  if (job.kind === 'robust_optimize') {
+    const parts: string[] = []
+    if (typeof m.best_score === 'number') parts.push(`稳健分 ${m.best_score.toFixed(3)}`)
+    if (typeof m.n_combinations === 'number') parts.push(`${m.n_combinations} 组`)
+    return parts.join(' · ')
+  }
+  if (typeof m.best_score === 'number') return `最佳 ${m.best_score.toFixed(3)}`
+  return '—'
+}
+
+function fmtDuration(ms: number | null): string {
+  if (ms == null) return '—'
+  if (ms < 1000) return `${ms}ms`
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`
+  return `${(ms / 60000).toFixed(1)}min`
+}
+
+export function BacktestTasks() {
+  const [kind, setKind] = useState<BacktestJobKind>('strategy')
+  const [status, setStatus] = useState('')
+  const [strategy, setStrategy] = useState('')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
+  const [jobs, setJobs] = useState<BacktestJobSummary[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await backtestJobs.list({
+        kind, status: status || undefined, strategy: strategy || undefined,
+        date_from: dateFrom || undefined, date_to: dateTo || undefined, limit: 200,
+      })
+      setJobs(data.jobs)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setLoading(false)
+    }
+  }, [kind, status, strategy, dateFrom, dateTo])
+
+  useEffect(() => {
+    void load()
+    const timer = setInterval(() => void load(), 3000)
+    return () => clearInterval(timer)
+  }, [load])
+
+  const act = async (jobId: string, action: 'cancel' | 'retry' | 'delete') => {
+    setBusy(jobId + action)
+    try {
+      if (action === 'cancel') await backtestJobs.cancel(jobId)
+      else if (action === 'retry') await backtestJobs.retry(jobId)
+      else await backtestJobs.delete(jobId)
+      await load()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const isActive = (j: BacktestJobSummary) => ['queued', 'running', 'cancelling'].includes(j.status)
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-base">
+      <PageHeader
+        title="回测任务池"
+        subtitle="提交即返回，后台排队执行；结果落盘可随时回放"
+        className="flex-wrap gap-y-2 px-3 lg:px-5"
+        right={
+          <button
+            onClick={() => void load()}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-btn border border-border bg-surface px-3 text-sm text-secondary hover:text-accent"
+          >
+            <RefreshCw className={cn('size-4', loading && 'animate-spin')} /> 刷新
+          </button>
+        }
+      />
+
+      <main className="min-h-0 flex-1 space-y-3 overflow-auto p-3 lg:p-4">
+        {/* 类型 tab */}
+        <div className="inline-flex rounded-btn border border-border bg-surface/80 p-0.5">
+          {TABS.map(t => (
+            <button
+              key={t.kind}
+              onClick={() => setKind(t.kind)}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-[5px] px-3 py-1.5 text-xs font-medium transition-colors',
+                kind === t.kind ? 'bg-accent text-white shadow-sm' : 'text-secondary hover:bg-elevated hover:text-foreground',
+              )}
+            >
+              <Activity className="size-3.5" /> {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* 筛选栏 */}
+        <div className="flex flex-wrap items-center gap-2 rounded-btn border border-border bg-surface p-2.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted" />
+            <input
+              value={strategy}
+              onChange={e => setStrategy(e.target.value)}
+              placeholder="搜索策略名"
+              className="h-9 w-44 rounded-btn border border-border bg-base pl-8 pr-2 text-sm placeholder:text-muted focus:border-accent focus:outline-none"
+            />
+          </div>
+          <div className="flex items-center gap-1.5 text-xs text-secondary">
+            <CalendarRange className="size-3.5" />
+            <input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)}
+              className="h-9 rounded-btn border border-border bg-base px-2 text-sm focus:border-accent focus:outline-none" />
+            <span>~</span>
+            <input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)}
+              className="h-9 rounded-btn border border-border bg-base px-2 text-sm focus:border-accent focus:outline-none" />
+          </div>
+          <select value={status} onChange={e => setStatus(e.target.value)}
+            className="h-9 rounded-btn border border-border bg-base px-2 text-sm focus:border-accent focus:outline-none">
+            <option value="">全部状态</option>
+            {STATUS_ORDER.map(s => <option key={s} value={s}>{JOB_STATUS_LABEL[s]}</option>)}
+          </select>
+          <button onClick={() => { setStrategy(''); setDateFrom(''); setDateTo(''); setStatus('') }}
+            className="h-9 rounded-btn border border-border bg-base px-3 text-sm text-secondary hover:text-accent">
+            清除筛选
+          </button>
+          <span className="ml-auto text-xs text-muted">共 {jobs.length} 条 · 每 3 秒自动刷新</span>
+        </div>
+
+        {error && (
+          <div className="rounded-btn border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{error}</div>
+        )}
+
+        {/* 任务表格 */}
+        <div className="overflow-hidden rounded-btn border border-border bg-surface">
+          <table className="w-full text-sm">
+            <thead className="border-b border-border bg-elevated/60 text-left text-xs text-muted">
+              <tr>
+                <th className="px-3 py-2 font-medium">任务</th>
+                <th className="px-3 py-2 font-medium">策略 / 区间</th>
+                <th className="px-3 py-2 font-medium">状态</th>
+                <th className="px-3 py-2 font-medium">指标</th>
+                <th className="px-3 py-2 font-medium">耗时</th>
+                <th className="px-3 py-2 font-medium">提交时间</th>
+                <th className="px-3 py-2 text-right font-medium">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {jobs.length === 0 && (
+                <tr><td colSpan={7} className="px-3 py-10 text-center text-muted">
+                  {loading ? '加载中…' : '暂无任务，去回测页提交一个吧'}
+                </td></tr>
+              )}
+              {jobs.map(job => (
+                <tr key={job.job_id} className="border-b border-border/60 last:border-0 hover:bg-elevated/40">
+                  <td className="px-3 py-2.5">
+                    <div className="font-mono text-xs text-accent">{job.job_id.slice(0, 10)}</div>
+                    <div className="text-[10px] text-muted">{JOB_KIND_LABEL[job.kind]}</div>
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <div className="max-w-[220px] truncate">{job.strategy_id ?? '—'}</div>
+                    <div className="text-[10px] text-muted">{job.start ?? '…'} ~ {job.end ?? '…'}</div>
+                  </td>
+                  <td className="px-3 py-2.5"><StatusBadge status={job.status} /></td>
+                  <td className="px-3 py-2.5 text-xs text-secondary">{fmtMetric(job)}</td>
+                  <td className="px-3 py-2.5 text-xs text-secondary">{fmtDuration(job.duration_ms)}</td>
+                  <td className="px-3 py-2.5 text-xs text-muted">
+                    {job.created_at ? new Date(job.created_at).toLocaleString('zh-CN', { hour12: false }) : '—'}
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <div className="flex items-center justify-end gap-1">
+                      {job.status === 'succeeded' && job.has_result && (
+                        <Link to={resultUrl(job)} title="查看结果"
+                          className="inline-flex items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-2 py-1 text-xs text-accent hover:bg-accent/20">
+                          查看结果 <ArrowUpRight className="size-3" />
+                        </Link>
+                      )}
+                      {isActive(job) && (
+                        <button disabled={busy === job.job_id + 'cancel'} onClick={() => void act(job.job_id, 'cancel')}
+                          title="取消" className="inline-flex items-center gap-1 rounded-btn border border-border px-2 py-1 text-xs text-secondary hover:text-danger disabled:opacity-50">
+                          <XCircle className="size-3" /> 取消
+                        </button>
+                      )}
+                      {!isActive(job) && (
+                        <button disabled={busy === job.job_id + 'retry'} onClick={() => void act(job.job_id, 'retry')}
+                          title="重跑" className="inline-flex items-center gap-1 rounded-btn border border-border px-2 py-1 text-xs text-secondary hover:text-accent disabled:opacity-50">
+                          <RotateCcw className="size-3" /> 重跑
+                        </button>
+                      )}
+                      <button disabled={busy === job.job_id + 'delete'} onClick={() => void act(job.job_id, 'delete')}
+                        title="删除" className="inline-flex items-center rounded-btn border border-border p-1 text-muted hover:text-danger disabled:opacity-50">
+                        <Trash2 className="size-3" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="flex items-center gap-1.5 text-xs text-muted">
+          <Play className="size-3" /> 提示：点击「查看结果」会在回测页回放当时的完整结果快照；「重跑」用相同配置生成新任务。
+        </div>
+      </main>
+    </div>
+  )
+}

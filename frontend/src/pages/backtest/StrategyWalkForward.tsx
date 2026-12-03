@@ -13,6 +13,7 @@ import {
   stopWalkForward,
   clearWalkForward,
   tryReconnectWalkForward,
+  loadWalkForwardResult,
   useWalkForwardTask,
 } from '@/lib/walkforwardTask'
 import { buildDefaultOverrides, applyStrategyParams } from '@/lib/strategyOverrides'
@@ -76,10 +77,10 @@ export function StrategyWalkForward() {
   const { data: stratData } = useQuery({ queryKey: QK.strategyList(), queryFn: () => api.strategyList() })
   const strategies: StrategyDetail[] = stratData?.strategies ?? []
 
-  // 切策略: 有任务在跑时先真正取消 (关 SSE + 后端 cancel + 清 localStorage), 不能静默丢
+  // 切策略不再取消正在运行的任务: 任务队列语义是"提交即独立跑完"。
+  // 后台任务继续排队执行, 前端继续轮询到完成; 只有显式"取消"按钮才发后端 cancel。
   const sweep = useParamSweep(strategies, () => {
-    if (task?.isPending) stopWalkForward()
-    else clearWalkForward()
+    if (!task?.isPending) clearWalkForward()
   })
   const [objective, setObjective] = useState('sortino')
   const [start, setStart] = useState(THREE_YEARS_AGO)
@@ -100,7 +101,12 @@ export function StrategyWalkForward() {
   })
 
   useEffect(() => {
-    tryReconnectWalkForward()
+    const jobId = new URLSearchParams(window.location.search).get('job_id')
+    if (jobId) {
+      void loadWalkForwardResult(jobId)
+    } else {
+      tryReconnectWalkForward()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
