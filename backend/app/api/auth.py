@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from app.config import settings
 from app.services import auth
 from app.services.api_gateway import is_local_network as _is_local_network
 from app.services.api_gateway import is_loopback as _is_loopback
@@ -82,19 +83,31 @@ def is_cross_origin_request(
     return False
 
 
+def _trusted_origins() -> tuple[str, ...]:
+    """管理操作信任的来源 = CORS 白名单 (与 main.py 的跨站写中间件口径一致)。
+
+    反代部署时浏览器看到的是公网域名, 而后端收到的 Host 可能是内部地址,
+    只比 Origin.netloc 与 Host 会误杀白名单域名发来的管理请求。
+    """
+    return tuple(
+        origin.strip().rstrip("/")
+        for origin in settings.cors_allow_origins.split(",")
+        if origin.strip() and origin.strip() != "*"
+    )
+
+
 def require_management(request: Request) -> None:
     """高危管理操作统一门禁 (代码/插件写入、密钥导出、备份恢复、Token 管理、目录删除)。
 
     与只读/业务接口不同, 高危操作不接受 API Token, 拒绝跨站来源,
     且未设密码时仅允许本机回环同源访问 (局域网须先设密码并登录)。
+    反代部署中 CORS 白名单里的来源视为可信 (Cookie 为 SameSite=Lax,
+    不构成跨站 CSRF), 与跨站写中间件保持同一口径。
     """
     if request.headers.get("authorization"):
         raise HTTPException(403, "管理操作仅供面板管理会话使用")
-    origin = (request.headers.get("origin") or "").strip()
-    if origin and urlsplit(origin).netloc != (request.headers.get("host") or ""):
+    if is_cross_origin_request(request, _trusted_origins()):
         raise HTTPException(403, "管理操作需要同源访问")
-    if request.headers.get("sec-fetch-site") == "cross-site":
-        raise HTTPException(403, "拒绝跨站管理请求")
     if auth.is_configured():
         if not auth.is_valid_session(request.cookies.get(COOKIE_NAME, "")):
             raise HTTPException(401, "请先登录")

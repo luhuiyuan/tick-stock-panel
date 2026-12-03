@@ -165,6 +165,35 @@ def test_require_management_reexport_backward_compatible():
     assert legacy_ref is auth_api.require_management
 
 
+def test_require_management_accepts_cors_allowlisted_origin_behind_reverse_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """反代场景: 浏览器 Origin 是白名单公网域名, 后端 Host 被改写成内部地址。
+
+    高危端点应放行到会话校验 (401), 而不是误判为跨站同源违规 (403)。
+    """
+    monkeypatch.setattr(
+        settings, "cors_allow_origins", "https://panel.example.workbuddy.host"
+    )
+    monkeypatch.setattr(auth_service, "is_configured", lambda: True)
+    request = _fake_request(
+        "127.0.0.1",
+        headers={
+            "origin": "https://panel.example.workbuddy.host",
+            "host": "127.0.0.1:3000",
+        },
+    )
+    with pytest.raises(Exception) as exc:
+        auth_api.require_management(request)
+    assert getattr(exc.value, "status_code", None) == 401  # 已过来源门禁, 差登录
+
+    # 非白名单来源仍被拒
+    request.headers["origin"] = "https://evil.example"
+    with pytest.raises(Exception) as exc:
+        auth_api.require_management(request)
+    assert getattr(exc.value, "status_code", None) == 403
+
+
 @pytest.mark.parametrize(
     ("method", "path", "kwargs"),
     [
