@@ -56,7 +56,7 @@ def _staging_path(path: Path) -> Path:
 
 def atomic_write_parquet(df: pl.DataFrame, path: Path, *, metadata: dict[str, str] | None = None) -> None:
     """Write parquet to an exclusive staging file, then atomically publish it."""
-    from app.tickflow.repository import replace_with_retry
+    from app.repository import replace_with_retry
 
     tmp = _staging_path(path)
     try:
