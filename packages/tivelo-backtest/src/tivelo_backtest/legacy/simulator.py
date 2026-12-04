@@ -2855,6 +2855,7 @@ class LegacySimulator:
         samples = rng.choice(pnls, size=(eff_sims, n), replace=True)
         equity = np.cumprod(1.0 + samples, axis=1)
         peak = np.maximum.accumulate(equity, axis=1)
+        np.maximum(peak, 1.0, out=peak)
         dd = (equity - peak) / peak
         maxdds = dd.min(axis=1)
         return {
@@ -3042,9 +3043,9 @@ class LegacySimulator:
 
         equity_curve: list[dict] = []
         drawdown_curve: list[dict] = []
-        equity_values: list[float] = []
         equity = 1.0
         peak = 1.0
+        max_drawdown = 0.0
         daily_avg: list[float] = []
         for d_str in sorted(daily_returns.keys()):
             values = daily_returns[d_str]
@@ -3053,13 +3054,12 @@ class LegacySimulator:
             equity *= 1 + avg_ret
             peak = max(peak, equity)
             dd = (equity - peak) / peak if peak > 0 else 0.0
-            equity_value = round(float(equity), 4)
-            equity_values.append(equity_value)
+            max_drawdown = min(max_drawdown, dd)
             if options.include_curves:
                 equity_curve.append(
                     {
                         "date": d_str,
-                        "value": equity_value,
+                        "value": round(float(equity), 4),
                         "positions": len(values),
                     }
                 )
@@ -3071,11 +3071,7 @@ class LegacySimulator:
                 )
 
         statistics_started = time.perf_counter()
-        values = np.array(equity_values, dtype=float)
-        total_return = float(values[-1] - 1.0) if len(values) else 0.0
-        peaks = np.maximum.accumulate(values) if len(values) else np.array([])
-        drawdowns = values / peaks - 1 if len(values) else np.array([])
-        max_drawdown = float(drawdowns.min()) if len(drawdowns) else 0.0
+        total_return = equity - 1.0
         daily = np.array(daily_avg, dtype=float)
         # 样本标准差 (ddof=1), 与主流回测库惯例一致
         _std = float(np.std(daily, ddof=1)) if len(daily) > 1 else 0.0

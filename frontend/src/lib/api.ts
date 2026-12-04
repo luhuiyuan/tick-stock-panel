@@ -15,7 +15,7 @@ export type { EngineJobPlan, EngineJobRecord, EngineJobRequest, EngineResearchRe
 const BASE = ''
 
 type RequestOptions = RequestInit & {
-  responseType?: 'json' | 'blob'
+  responseType?: 'json' | 'blob' | 'response'
   /** 为 true 时不弹错误 toast（由调用方自行汇总提示，如多图串行队列） */
   quiet?: boolean
   /** 请求超时毫秒数; null 关闭。默认 30s — 后端依赖 polars, 偶发挂起时无超时
@@ -123,6 +123,7 @@ async function request<T>(path: string, init?: RequestOptions): Promise<T> {
     const retryAfter = Number(res.headers.get('Retry-After'))
     throw new ApiError(msg, res.status, retryAfter > 0 && Number.isFinite(retryAfter) ? retryAfter * 1000 : undefined)
   }
+  if (responseType === 'response') return res as T
   return (responseType === 'blob' ? res.blob() : res.json()) as Promise<T>
 }
 
@@ -393,6 +394,11 @@ export interface RiseResearchStarts {
   points: { date: string; count: number }[]
 }
 
+export interface DailyBatchWindow {
+  asOf: string
+  latestOnly?: boolean
+}
+
 export interface KlineRow {
   symbol?: string
   date: string
@@ -405,6 +411,9 @@ export interface KlineRow {
   raw_low?: number | null
   raw_close?: number | null
   limit_down_price?: number | null
+  signal_limit_up?: boolean | null
+  signal_limit_down?: boolean | null
+  signal_broken_limit_up?: boolean | null
   signal_limit_down_recovery?: boolean | null
   change_pct?: number
   ma5?: number | null
@@ -2880,7 +2889,7 @@ export interface Preferences {
   strategy_monitor_enabled: boolean
   strategy_monitor_ids: string[]
   system_notify_enabled: boolean
-  /** 模拟盘成交是否推送到 Webhook (默认 true); 关掉不影响策略告警与竞价推送 */
+  /** 模拟盘成交是否推送到 Webhook (默认 false); 开启只影响模拟盘, 不动策略告警与竞价推送 */
   paper_webhook_enabled?: boolean
   feishu_webhook_url?: string
   feishu_webhook_secret?: string
@@ -3235,6 +3244,13 @@ export interface SignalEvolutionJob {
       conditions: number; train: SignalEvolutionMetrics; holdout: SignalEvolutionMetrics
     }[]
   } | null
+}
+
+function listQuoteParams(extColumns?: string, includeEvents = false): string {
+  const params = new URLSearchParams()
+  if (extColumns) params.set('ext_columns', extColumns)
+  if (includeEvents) params.set('include_events', 'true')
+  return params.size ? `?${params}` : ''
 }
 
 export const api = {
@@ -3964,10 +3980,11 @@ export const api = {
     request<KlineDailyLatestResponse>(
       `/api/kline/daily/latest?symbol=${encodeURIComponent(symbol)}`,
     ),
-  klineDailyBatch: (symbols: string[], days = 12) =>
+  klineDailyBatch: (symbols: string[], days = 12, includeEvents = false, window?: DailyBatchWindow) =>
     request<{ data: Record<string, KlineRow[]> }>('/api/kline/daily-batch', {
       method: 'POST',
-      body: JSON.stringify({ symbols, days }),
+      body: JSON.stringify({ symbols, days, as_of: window?.asOf, ...(includeEvents && { include_events: true }),
+        ...(window?.latestOnly && { latest_only: true }) }),
     }),
   klineMinuteBatch: (symbols: string[], date?: string, preferLocal?: boolean, since?: string) =>
     request<{ data: Record<string, MinuteKlineRow[]>; full_minute_local?: boolean; incremental?: boolean }>('/api/kline/minute-batch', {
@@ -4201,18 +4218,14 @@ export const api = {
   watchlistClear: () =>
     request<{ removed: number }>('/api/watchlist', { method: 'DELETE' }),
   watchlistQuotes: () => request<{ quotes: Quote[] }>('/api/watchlist/quotes'),
-  watchlistEnriched: (extColumns?: string) =>
+  watchlistEnriched: (extColumns?: string, includeEvents = false) =>
     request<{
       rows: any[]
       as_of: string | null
       elapsed_ms: number
       /** 按资产类型的行情日期 (ISO); 缺失 (旧后端) 时前端按不新鲜处理 */
       dates?: { stock: string | null; etf: string | null; index: string | null }
-    }>(
-      extColumns
-        ? `/api/watchlist/enriched?ext_columns=${encodeURIComponent(extColumns)}`
-        : '/api/watchlist/enriched',
-    ),
+    }>(`/api/watchlist/enriched${listQuoteParams(extColumns, includeEvents)}`),
   watchlistPrepare: (symbols: string[]) => request<{ results: WatchlistPrepareResult[] }>(
     '/api/watchlist/prepare',
     { method: 'POST', body: JSON.stringify({ symbols }), timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS, quiet: true },
@@ -4248,17 +4261,13 @@ export const api = {
     ),
   screenerCachedSummary: (taskId?: string) =>
     request<ScreenerCachedSummary>('/api/screener/cached-summary' + (taskId ? `?task_id=${encodeURIComponent(taskId)}` : '')),
-  screenerCachedResult: (strategyId: string, extColumns?: string) =>
+  screenerCachedResult: (strategyId: string, extColumns?: string, includeEvents = false) =>
     request<ScreenerCachedResult>(
-      extColumns
-        ? `/api/screener/cached-result/${encodeURIComponent(strategyId)}?ext_columns=${encodeURIComponent(extColumns)}`
-        : `/api/screener/cached-result/${encodeURIComponent(strategyId)}`,
+      `/api/screener/cached-result/${encodeURIComponent(strategyId)}${listQuoteParams(extColumns, includeEvents)}`,
     ),
-  screenerCached: (extColumns?: string) =>
+  screenerCached: (extColumns?: string, includeEvents = false) =>
     request<{ as_of: string | null; results: Record<string, { total: number; as_of: string; rows: any[] }>; today_ever_matched: Record<string, string[]> | null; today_ever_rows: Record<string, Record<string, any>> | null; updated_at: number | null }>(
-      extColumns
-        ? `/api/screener/cached?ext_columns=${encodeURIComponent(extColumns)}`
-        : '/api/screener/cached',
+      `/api/screener/cached${listQuoteParams(extColumns, includeEvents)}`,
     ),
   marketSnapshot: () =>
     request<{ as_of: string | null; rows: MarketSnapshotRow[] }>('/api/screener/market-snapshot'),
@@ -5261,11 +5270,19 @@ export const api = {
   pageAdminBackupUrl: (filename: string) =>
     `/api/pages-admin/backups/${encodeURIComponent(filename)}`,
 
-  // 配置备份 (切换设备迁移配置; 导出直链下载, 导入先 inspect 预览再 apply)
+  // 配置备份 (切换设备迁移配置; 导入先 inspect 预览再 apply)
   // categories: 勾选的类别键 (后端 config_backup._CATEGORY_LABELS 的键);
   // 含 'secrets' 才导出/导入密钥, 不含则该类别跳过。
   configBackupExportUrl: (categoryKeys: readonly string[]) =>
     `/api/config-backup/export?categories=${encodeURIComponent(categoryKeys.join(','))}`,
+
+  configBackupExport: async (categoryKeys: readonly string[]) => {
+    const response = await request<Response>(api.configBackupExportUrl(categoryKeys), {
+      responseType: 'response', timeoutMs: 120_000, quiet: true,
+    })
+    const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/i)?.[1]
+    return { blob: await response.blob(), filename: filename ?? 'tsp-config-backup.zip' }
+  },
 
   configBackupInspect: (file: File) => {
     const fd = new FormData()
