@@ -100,8 +100,8 @@ class DepthService:
     # 生命周期
     # ================================================================
 
-    def boot_check(self) -> None:
-        """启动补跑: 优先恢复已有定版 parquet; 仅在当日收盘后且未定版时补跑 finalize。"""
+    def boot_check(self, *, allow_startup_finalize: bool = True) -> None:
+        """优先恢复已定版盘口；允许时才在当日收盘后补跑未定版数据。"""
         if not self._has_capability():
             logger.info("depth sealed: %s 不可用, 跳过启动补跑", self._capability_label())
             return
@@ -111,6 +111,14 @@ class DepthService:
             self._restore_from_parquet(today)
             return
         if self._repo is None:
+            return
+        if not allow_startup_finalize:
+            # 冷缓存时 get_enriched_latest() 会同步重算；恢复定版只需要分区日期。
+            latest = self._repo.latest_enriched_date()
+            if latest is not None and self._persisted_for_date(latest):
+                self._restore_from_parquet(latest)
+            else:
+                logger.info("depth sealed: startup finalize disabled; no published depth to restore")
             return
         enriched, enriched_date = self._repo.get_enriched_latest()
         if enriched.is_empty() or enriched_date is None:

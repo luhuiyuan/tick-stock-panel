@@ -317,7 +317,7 @@ async def _application_lifespan(app: FastAPI):
 
     # depth sealed: 启动补跑(当天文件不存在) + 盘中轮询(有能力时)
     try:
-        depth_service.boot_check()
+        depth_service.boot_check(allow_startup_finalize=settings.startup_heavy_warmup)
         depth_service.start_polling()
     except Exception as e:  # noqa: BLE001
         logger.warning("depth_service init failed: %s", e)
