@@ -81,6 +81,7 @@ export interface DailyChartProps {
   data: OHLC[]
   assetType?: 'stock' | 'etf' | 'index'
   markers?: ChartMarker[]
+  strategyDate?: string
   ranges?: ChartRange[]
   priceLines?: ChartPriceLine[]
   height?: number
