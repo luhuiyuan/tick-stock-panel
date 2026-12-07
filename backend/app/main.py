@@ -19,6 +19,7 @@ from app.api import (
     analysis,
     backtest,
     backtest_jobs,
+    performance_research,
     chart_indicators,
     config_backup,
     daban_research,
@@ -143,6 +144,8 @@ async def _application_lifespan(app: FastAPI):
     with startup_phase(logger, "repository initialization"):
         repo = KlineRepository(store)
     app.state.datastore = store
+    app.state.verified_signal_baseline = None
+    app.state.formal_baseline_rejected = False
     app.state.repo = repo
     # 研究页只读已落盘结果。没有文件时不扫描，等用户点重新计算。
     try:
@@ -568,7 +571,60 @@ async def _application_lifespan(app: FastAPI):
     # 统一异步回测队列: 单 owner 线程驱动 (flock 保证多实例只有一个调度者)
     from app.api.backtest_jobs import start_owner as _start_backtest_owner
     try:
-        _start_backtest_owner()
+        from app.backtest.performance_plans import prepare_local_strategy_plans
+        from app.services.formal_performance_baseline import FormalBaselineRelease
+        from app.services.formal_performance_plans import read_formal_initial_checks, reconcile_formal_strategy_plans
+        from app.services.local_performance_baseline import build_local_baseline
+        from app.services.performance_catalog import PerformanceCatalog, collect_objects
+        from app.services.performance_signals import SignalJobs
+        from app.services.performance_strategy_jobs import PerformanceStrategyJobs
+
+        formal_release = FormalBaselineRelease(store.data_dir)
+        local_baseline = None
+        local_attempted = False
+
+        def reconcile_performance_checks(job_store):
+            nonlocal local_baseline, local_attempted
+            baseline = formal_release.refresh()
+            app.state.formal_baseline_rejected = formal_release.rejected
+            if baseline is None:
+                if not local_attempted:
+                    from app.services.heavy_job_limiter import shared_heavy_job_limiter
+
+                    with shared_heavy_job_limiter.slot("normal", timeout=1):
+                        local_baseline = build_local_baseline(store.data_dir)
+                        local_attempted = True
+                baseline = local_baseline
+            app.state.verified_signal_baseline = baseline
+            objects = list(collect_objects(store.data_dir, strategy_engine))
+            if baseline is not None:
+                SignalJobs(job_store).reconcile(objects, baseline)
+                if baseline.local:
+                    prepare_local_strategy_plans(job_store, baseline)
+                    app.state.strategy_plan_generation = {
+                        "status": "research_only",
+                        "reason": "当前使用本机研究基准，不生成正式候选策略。",
+                    }
+                else:
+                    app.state.strategy_plan_generation = reconcile_formal_strategy_plans(job_store, baseline)
+            else:
+                app.state.strategy_plan_generation = {
+                    "status": "data_insufficient",
+                    "reason": "缺少通过校验的正式信号历史基准。",
+                }
+                PerformanceCatalog(job_store).reconcile(objects, kind="signal")
+            from app.api.backtest_jobs import _daily_data_revisions
+
+            strategy_jobs = PerformanceStrategyJobs(job_store)
+            earliest = repo.earliest_daily_date()
+            latest = repo.latest_daily_date()
+            strategy_jobs.reconcile(
+                objects, earliest=earliest, latest=latest,
+                data_revisions=_daily_data_revisions() if earliest and latest else None,
+                formal_inputs=read_formal_initial_checks(store.data_dir, baseline),
+            )
+
+        _start_backtest_owner(reconcile_performance_checks)
     except Exception:  # noqa: BLE001 — queue failure must not disable the host
         logger.error("回测任务队列启动失败，已有功能继续运行", exc_info=True)
     try:
@@ -796,6 +852,7 @@ app.include_router(watchlist.router)
 app.include_router(screener.router)
 app.include_router(backtest.router)
 app.include_router(backtest_jobs.router)
+app.include_router(performance_research.router)
 app.include_router(factors.router)
 app.include_router(definitions.router)
 app.include_router(mining.router)

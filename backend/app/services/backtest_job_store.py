@@ -17,6 +17,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
+RESEARCH_KEY_PREFIX = "confirmed-research:"
+FORMAL_KEY_PREFIX = RESEARCH_KEY_PREFIX + "formal:"
+SIGNAL_KEY_PREFIX = RESEARCH_KEY_PREFIX + "signal:"
+STRATEGY_ASSESSMENT_KEY_PREFIX = "performance-strategy-assessment:"
+SIGNAL_JOB_KINDS = ("signal_assessment", "signal_scan")
 KINDS = ("strategy", "robust_optimize", "walkforward")
 TERMINAL = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 ACTIVE = frozenset({"queued", "running", "cancelling"})
@@ -243,7 +248,11 @@ class BacktestJobStore:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT * FROM jobs WHERE state='queued' ORDER BY created_at ASC LIMIT 1"
+                "SELECT * FROM jobs WHERE state='queued' "
+                "ORDER BY CASE WHEN request_key LIKE ? OR request_key LIKE ? OR kind='signal_assessment' THEN 0 "
+                "WHEN request_key LIKE ? THEN 2 ELSE 1 END, "
+                "created_at ASC, rowid ASC LIMIT 1",
+                (FORMAL_KEY_PREFIX + "%", STRATEGY_ASSESSMENT_KEY_PREFIX + "%", RESEARCH_KEY_PREFIX + "%"),
             ).fetchone()
             if row is None:
                 conn.rollback()
@@ -290,8 +299,9 @@ class BacktestJobStore:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
-                f"SELECT id FROM jobs WHERE state IN ({','.join('?' * len(ACTIVE))})",
-                tuple(ACTIVE),
+                f"SELECT id FROM jobs WHERE state IN ({','.join('?' * len(ACTIVE))}) "
+                "AND (state<>'queued' OR (request_key NOT LIKE ? AND request_key NOT LIKE ?))",
+                (*ACTIVE, RESEARCH_KEY_PREFIX + "%", STRATEGY_ASSESSMENT_KEY_PREFIX + "%"),
             ).fetchall()
             for (job_id,) in rows:
                 conn.execute(
@@ -304,6 +314,9 @@ class BacktestJobStore:
 
     def result_path(self, job_id: str) -> Path:
         return self.results_dir / f"{job_id}.json.gz"
+
+    def signal_detail_path(self, job_id: str) -> Path:
+        return self.results_dir / f"{job_id}.signal-events.parquet"
 
     def write_result(self, job_id: str, result: dict[str, Any]) -> str:
         import gzip
@@ -341,6 +354,7 @@ class BacktestJobStore:
             path = self.result_path(job_id)
             if path.exists():
                 path.unlink(missing_ok=True)
+            self.signal_detail_path(job_id).unlink(missing_ok=True)
         return deleted
 
     def cleanup(self) -> int:
@@ -349,10 +363,12 @@ class BacktestJobStore:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             old = [r[0] for r in conn.execute(
-                "SELECT id FROM jobs WHERE created_at < ?", (cutoff,)
+                "SELECT id FROM jobs WHERE created_at < ? AND request_key NOT LIKE ? AND request_key NOT LIKE ?",
+                (cutoff, RESEARCH_KEY_PREFIX + "%", STRATEGY_ASSESSMENT_KEY_PREFIX + "%"),
             ).fetchall()]
             rows = conn.execute(
-                "SELECT id FROM jobs ORDER BY created_at DESC"
+                "SELECT id FROM jobs WHERE request_key NOT LIKE ? AND request_key NOT LIKE ? ORDER BY created_at DESC",
+                (RESEARCH_KEY_PREFIX + "%", STRATEGY_ASSESSMENT_KEY_PREFIX + "%"),
             ).fetchall()
             excess = [r[0] for r in rows[self.max_jobs:]]
             remove = set(old) | set(excess)

@@ -1,0 +1,193 @@
+from datetime import date
+
+from app.services.backtest_job_store import BacktestJobStore
+from app.services.performance_catalog import PerformanceCatalog
+from app.services.performance_strategy_jobs import (
+    STRATEGY_ASSESSMENT_NOTICE,
+    PerformanceStrategyJobs,
+    strategy_assessment_sequence,
+)
+
+
+def _strategy(object_id="demo", *, name="Demo", source="v1", daily=True):
+    return ("strategy", object_id, name, daily, {"source": source, "meta": {}, "overrides": {}, "signals": {}})
+
+
+def test_daily_strategy_version_is_dispatched_once_as_full_research(tmp_path, monkeypatch):
+    store = BacktestJobStore(tmp_path)
+    jobs = PerformanceStrategyJobs(store)
+    objects = [_strategy()]
+    monkeypatch.setattr("app.backtest.worker.encode_backtest_config", lambda config: {
+        "strategy_id": config.strategy_id,
+        "start": config.start.isoformat(),
+        "end": config.end.isoformat(),
+        "mode": config.mode,
+        "matching": config.matching,
+        "symbols": config.symbols,
+    })
+
+    count = jobs.reconcile(
+        objects,
+        earliest=date(2020, 1, 1),
+        latest=date(2025, 12, 31),
+        data_revisions={"daily": "revision-1"},
+    )
+    assert count == 1
+    assert jobs.reconcile(
+        objects,
+        earliest=date(2020, 1, 1),
+        latest=date(2025, 12, 31),
+        data_revisions={"daily": "revision-1"},
+    ) == 0
+
+    row = PerformanceCatalog(store).list_current()[0]
+    task = store.get(row["assessment_job_id"])
+    assert task["config"]["mode"] == "full"
+    assert task["config"]["matching"] == "open_t+1"
+    assert row["assessment_status"] == "queued"
+    assert row["research_only"] is True
+    assert row["assessment_reason"] == STRATEGY_ASSESSMENT_NOTICE
+    assert strategy_assessment_sequence(task["request_key"]) == int(row["version"])
+
+
+def test_no_daily_data_is_visible_then_dispatches_when_data_arrives(tmp_path, monkeypatch):
+    store = BacktestJobStore(tmp_path)
+    jobs = PerformanceStrategyJobs(store)
+    objects = [_strategy()]
+    assert jobs.reconcile(objects, earliest=None, latest=None) == 0
+    row = PerformanceCatalog(store).list_current()[0]
+    assert row["assessment_status"] == "insufficient_data"
+    assert "没有可用的本机日线" in row["assessment_reason"]
+
+    monkeypatch.setattr("app.backtest.worker.encode_backtest_config", lambda config: {
+        "strategy_id": config.strategy_id,
+        "start": config.start.isoformat(),
+        "end": config.end.isoformat(),
+        "mode": config.mode,
+    })
+    assert jobs.reconcile(
+        objects,
+        earliest=date(2020, 1, 1),
+        latest=date(2025, 1, 1),
+        data_revisions={"daily": "rev"},
+    ) == 1
+    assert PerformanceCatalog(store).list_current()[0]["assessment_status"] == "queued"
+
+
+def test_minute_strategies_are_not_automatically_dispatched(tmp_path):
+    store = BacktestJobStore(tmp_path)
+    objects = [_strategy(daily=False)]
+    assert PerformanceStrategyJobs(store).reconcile(
+        objects,
+        earliest=date(2020, 1, 1),
+        latest=date(2025, 1, 1),
+    ) == 0
+    row = PerformanceCatalog(store).list_current()[0]
+    assert row["assessment_status"] == "manual_only"
+    assert row["assessment_job_id"] is None
+
+
+def test_assessment_key_parses_retries(tmp_path):
+    assert strategy_assessment_sequence("performance-strategy-assessment:42:retry:123") == 42
+    assert strategy_assessment_sequence("unrelated") is None
+
+
+def test_corrected_daily_data_rechecks_same_window_and_retains_evidence(tmp_path):
+    store = BacktestJobStore(tmp_path, max_jobs=1)
+    jobs = PerformanceStrategyJobs(store)
+    objects = [_strategy()]
+    window = {"earliest": date(2021, 1, 1), "latest": date(2025, 12, 31)}
+    assert jobs.reconcile(objects, **window, data_revisions={"stock": "old"}) == 1
+    first = store.next_queued()
+    report_path = store.write_result(first["id"], {"stats": {}})
+    with store.transaction(first["id"]) as data:
+        data.update(state="succeeded", result_path=report_path)
+    assert jobs.reconcile(objects, **{**window, "latest": date(2026, 1, 5)},
+                          data_revisions={"stock": "old"}) == 0
+    assert jobs.reconcile(objects, **{**window, "latest": date(2026, 1, 5)},
+                          data_revisions={"stock": "corrected"}) == 1
+    assert jobs.reconcile(objects, **window, data_revisions={"stock": "corrected"}) == 0
+
+    current, = PerformanceCatalog(store).list_current()
+    second = store.get(current["assessment_job_id"])
+    assert first["id"] != second["id"]
+    assert first["config"] == second["config"]
+    assert strategy_assessment_sequence(second["request_key"]) == int(current["version"])
+    assert store.recover_interrupted() == 0
+    store.cleanup()
+    assert store.read_result(first["id"]) == {"stats": {}}
+    assert store.next_queued()["id"] == second["id"]
+
+
+def test_automatic_strategy_backlog_is_bounded_and_prioritized(tmp_path):
+    store = BacktestJobStore(tmp_path)
+    jobs = PerformanceStrategyJobs(store)
+    manual = store.create(request_key="manual", kind="strategy", config={})
+    objects = [_strategy("old"), _strategy("new")]
+    window = {"earliest": date(2021, 1, 1), "latest": date(2025, 12, 31)}
+    assert jobs.reconcile(objects, **window, limit=1) == 1
+    assert jobs.reconcile(objects, **window, limit=1) == 0
+    claimed = store.next_queued()
+    assert claimed["config"]["strategy_id"] == "new"
+    assert store.get(manual["id"])["state"] == "queued"
+
+
+def test_published_strategy_uses_original_rules_and_keeps_previous_report(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.backtest.strategy import StrategyBacktestConfig
+    from app.services.engine_jobs.daily_snapshot import DailySnapshotRef
+    from app.services.formal_performance_plans import dependency_digest
+
+    store = BacktestJobStore(tmp_path)
+    jobs = PerformanceStrategyJobs(store)
+    catalog = PerformanceCatalog(store)
+    objects = [_strategy()]
+    window = {"earliest": date(2021, 1, 1), "latest": date(2025, 12, 31)}
+    assert jobs.reconcile(objects, **window) == 1
+    local = store.next_queued()
+    result_path = store.write_result(local['id'], {'stats': {}})
+    with store.transaction(local['id']) as data:
+        data.update(state='succeeded', result_path=result_path)
+    row, = catalog.list_current()
+    dep = tmp_path / 'frozen-input'
+    dep.write_text('published')
+    frozen = StrategyBacktestConfig(
+        strategy_id='demo', symbols=None, start=date(2023, 1, 3), end=date(2024, 12, 31), mode='full',
+        snapshot=DailySnapshotRef(job_id='a' * 64, node_id='daily', snapshot_id='b' * 64), fees_pct=.001,
+    )
+    formal = {'demo': (row['fingerprint'], frozen, {'dependencies': {dep.name: dependency_digest(dep)}})}
+    monkeypatch.setattr('app.backtest.snapshot.SnapshotDailySource.open',
+                        lambda *_: SimpleNamespace(validate_config=lambda _: None))
+    dep.write_text('changed')
+    assert jobs.reconcile(objects, **window, formal_inputs=formal) == 0
+    assert catalog.list_current()[0]['research_only'] is True
+    dep.write_text('published')
+    assert jobs.reconcile(objects, earliest=None, latest=None, formal_inputs=formal) == 1
+    current, = catalog.list_current()
+    job = store.next_queued()
+    assert current['version'] == row['version']
+    assert current['assessment_job_id'] == job['id']
+    assert not current['research_only']
+    assert job['config']['strategy_id'] == 'demo'
+    assert job['config']['research_strategy'] is None
+    assert job['config']['fees_pct'] == .001
+    assert job['data_revisions'] == {}
+    assert store.read_result(local['id']) == {'stats': {}}
+
+
+def test_formal_initial_check_rejects_changed_dependencies_before_worker(tmp_path, monkeypatch):
+    from app.api import backtest_jobs
+    from app.services.backtest_job_store import STRATEGY_ASSESSMENT_KEY_PREFIX
+
+    monkeypatch.setattr(backtest_jobs.settings, 'data_dir', tmp_path)
+    monkeypatch.setattr('app.backtest.worker.run_worker_task',
+                        lambda *args: (_ for _ in ()).throw(AssertionError('must not call worker')))
+    store = BacktestJobStore(tmp_path)
+    job = store.create(request_key=STRATEGY_ASSESSMENT_KEY_PREFIX + '1:frozen', kind='strategy',
+                       config={'formal_assessment': {'dependencies': {'missing': 'a' * 64}}})
+    backtest_jobs._run_job(store.next_queued(), store)
+    failed = store.get(job['id'])
+    assert failed['state'] == 'failed'
+    assert '不可读取' in failed['error']
+    assert not failed['result_path']

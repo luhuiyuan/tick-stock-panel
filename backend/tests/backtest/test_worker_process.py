@@ -62,6 +62,29 @@ MATRIX_STRATEGY = AlwaysEntry()
     )
 
 
+def test_research_strategy_config_round_trips_through_worker_payload():
+    config = StrategyBacktestConfig(
+        strategy_id="",
+        symbols=None,
+        start=date(2024, 1, 1),
+        end=date(2024, 1, 2),
+        mode="full",
+        entry_fill="open_t+1",
+        exit_fill="open_t+1",
+        entry_signal_logic="and",
+        research_strategy={
+            "entry_signals": ["signal_a", "signal_b"],
+            "exit_signals": [],
+            "max_hold_days": 3,
+        },
+    )
+    encoded = worker_module.encode_backtest_config(config)
+    decoded = worker_module._decode_backtest_config(encoded)
+    assert decoded.strategy_id == ""
+    assert decoded.entry_signal_logic == "and"
+    assert decoded.research_strategy == config.research_strategy
+
+
 def _write_market_data(data_dir, start: date, days: int = 3) -> None:
     rows = []
     for offset in range(days):

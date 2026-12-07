@@ -8,6 +8,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import threading
 import time
 import uuid
@@ -16,7 +17,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import polars as pl
@@ -220,6 +221,7 @@ class StrategyDependencyResolver:
         overrides: dict | None = None,
         minute_fill: bool = False,
         asset_type: str = "stock",
+        frozen_signals: frozenset[str] | None = None,
     ) -> ResolvedFeaturePlan:
         overrides = overrides or {}
         basic_filter = _basic_filter_for_asset(basic_filter, asset_type)
@@ -264,7 +266,8 @@ class StrategyDependencyResolver:
 
         full_fallback = bool(strategy.filter_history_fn and not strategy.required_features)
         full_fallback = full_fallback or not filter_resolved
-        signal_dependencies = get_signal_dependencies()
+        signal_dependencies = (get_signal_dependencies() if frozen_signals is None
+                               else dict.fromkeys(frozen_signals, frozenset()))
         if full_fallback:
             logger.warning(
                 "strategy %s has dynamic Python dependencies without REQUIRED_FEATURES; "
@@ -688,10 +691,31 @@ class StrategyBacktestConfig:
     filter_data_version: str | None = None
     price_basis: BacktestPriceBasis = "qfq"
     snapshot: DailySnapshotRef | None = None
+    # 研究态候选输入: 不写入策略目录, 仅由任务 worker 在内存中解析。
+    # strategy_id 为空时必须提供该字段; 正式策略仍走 strategy_id 路径。
+    research_strategy: dict[str, Any] | None = None
+    # 向后兼容的默认值是 OR。研究态候选可显式使用 AND；不能通过
+    # entry_signals 的旧字段隐式改变既有策略语义。
+    entry_signal_logic: Literal["or", "and"] = "or"
 
     def __post_init__(self) -> None:
+        if self.entry_signal_logic not in ("or", "and"):
+            raise ValueError("无效的入场信号组合逻辑")
         if self.price_basis not in ("qfq", "hfq", "dynamic"):
             raise ValueError("无效的策略回测复权方式")
+        if self.research_strategy is not None:
+            if self.strategy_id:
+                raise ValueError("研究态策略不能同时提供 strategy_id")
+            if (self.mode, self.entry_fill, self.exit_fill, self.asset_type) != (
+                "full", "open_t+1", "open_t+1", "stock",
+            ):
+                raise ValueError("研究态策略必须显式使用股票全量模拟及双侧次日开盘成交")
+            if (
+                self.params or self.overrides or self.minute_fill or self.entry_filters
+                or self.regime_filter or self.position_policy or self.position_policy_params
+                or self.price_basis == "dynamic"
+            ):
+                raise ValueError("研究态策略不支持临时覆盖、额外过滤或动态复权")
         if self.entry_fill is None:
             self.entry_fill = self.matching
         if self.exit_fill is None:
@@ -896,6 +920,7 @@ class PreparedPanelBacktest:
     sim_end: date
     # sim 半边的参数无关矩阵编码 (P2a-2); None = 未启用 (回退逐组建矩阵)
     sim_encoding: PanelMatrixEncoding | None = None
+    frozen_signals: frozenset[str] | None = None
 
 
 class StrategyBacktestService:
@@ -906,6 +931,83 @@ class StrategyBacktestService:
     ) -> None:
         self.engine = engine
         self.strategy_engine = strategy_engine
+
+    def _resolve_strategy_definition(self, config: StrategyBacktestConfig) -> StrategyDef:
+        """Resolve a persisted strategy or an ephemeral research candidate."""
+        if config.research_strategy is None:
+            if not config.strategy_id:
+                raise ValueError("strategy_id 必填，或提供 research_strategy")
+            return self.strategy_engine.get(config.strategy_id)
+
+        if config.strategy_id:
+            raise ValueError("研究态策略不能同时提供 strategy_id")
+        raw = config.research_strategy
+        if not isinstance(raw, dict):
+            raise ValueError("research_strategy 必须是对象")
+        entry_signals = raw.get("entry_signals")
+        if (
+            not isinstance(entry_signals, list)
+            or len(entry_signals) not in (1, 2)
+            or any(not isinstance(value, str) or not value for value in entry_signals)
+            or len({_normalize_signal_name(value) for value in entry_signals}) != len(entry_signals)
+        ):
+            raise ValueError("研究态策略必须包含一至两个不同的入场信号")
+        if len(entry_signals) == 2 and config.entry_signal_logic != "and":
+            raise ValueError("研究态双信号必须使用 AND")
+        allowed = {
+            "entry_signals", "exit_signals", "stop_loss", "take_profit",
+            "trailing_stop", "trailing_take_profit_activate",
+            "trailing_take_profit_drawdown", "max_hold_days",
+        }
+        unknown = sorted(set(raw) - allowed)
+        if unknown:
+            raise ValueError(f"研究态策略包含不支持字段: {', '.join(unknown)}")
+        exit_signals = raw.get("exit_signals", [])
+        if not isinstance(exit_signals, list) or any(
+            not isinstance(value, str) or not value for value in exit_signals
+        ):
+            raise ValueError("研究态策略的卖出信号必须是字符串数组")
+        values: dict[str, Any] = {}
+        for key in (
+            "stop_loss", "take_profit", "trailing_stop",
+            "trailing_take_profit_activate", "trailing_take_profit_drawdown",
+            "max_hold_days",
+        ):
+            value = raw.get(key)
+            if value is not None:
+                if key == "max_hold_days":
+                    if type(value) is not int or value <= 0:
+                        raise ValueError("研究态策略 max_hold_days 必须是正整数")
+                elif (
+                    isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not -1 <= value <= 1 or not math.isfinite(value)
+                    or (key != "stop_loss" and value <= 0) or value == 0
+                ):
+                    raise ValueError(f"研究态策略字段 {key} 不是有效收益比例")
+            values[key] = value
+        if (values["trailing_take_profit_activate"] is None) != (
+            values["trailing_take_profit_drawdown"] is None
+        ):
+            raise ValueError("研究态移动止盈必须同时提供激活和回撤比例")
+        if not exit_signals and not any(value is not None for value in values.values()):
+            raise ValueError("研究态策略必须包含明确的卖出规则")
+        return StrategyDef(
+            meta={
+                "id": "research_candidate", "name": "研究态候选策略",
+                "asset_types": ["stock"], "timeframes": ["1d"],
+                "research_only": True, "params": [], "scoring": {},
+            },
+            basic_filter={"enabled": False},
+            entry_signals=list(entry_signals),
+            exit_signals=list(exit_signals),
+            stop_loss=values["stop_loss"],
+            trailing_stop=values["trailing_stop"],
+            trailing_take_profit_activate=values["trailing_take_profit_activate"],
+            trailing_take_profit_drawdown=values["trailing_take_profit_drawdown"],
+            max_hold_days=values["max_hold_days"],
+            filter_fn=None, filter_history_fn=None, lookback_days=1,
+            source="research", file_path=None, take_profit=values["take_profit"],
+        )
 
     @staticmethod
     def _matrix_prepare_signature(config: StrategyBacktestConfig) -> tuple:
@@ -1335,7 +1437,7 @@ class StrategyBacktestService:
 
         started = time.perf_counter()
         try:
-            strategy = self.strategy_engine.get(config.strategy_id)
+            strategy = self._resolve_strategy_definition(config)
         except ValueError:
             return self.run(config, progress_cb, cancel_event)
         data_dir = self.engine.repo.store.data_dir
@@ -1433,7 +1535,16 @@ class StrategyBacktestService:
 
         # 获取策略定义
         try:
-            s = self.strategy_engine.get(config.strategy_id)
+            s = self._resolve_strategy_definition(config)
+            if s.meta.get("performance_research"):
+                from app.services.performance_queue import verify_dependencies
+
+                verify_dependencies(self.engine.repo.store.data_dir, s.meta["performance_research"]["dependencies"])
+                if config.overrides or config.minute_fill or config.price_basis == "dynamic":
+                    return _err("研究入库策略不支持临时规则覆盖、分钟成交或动态复权")
+                config = replace(config, entry_fill="open_t+1", exit_fill="open_t+1")
+            if s.entry_signal_logic == "and":
+                config = replace(config, entry_signal_logic="and")
             StrategyEngine.validate_context(
                 s,
                 StrategyDataContext(
@@ -1517,6 +1628,13 @@ class StrategyBacktestService:
             return _err(reason)
         entry_signals = self._effective_signals(overrides, "entry_signals", s.entry_signals)
         exit_signals = self._effective_signals(overrides, "exit_signals", s.exit_signals)
+        if config.entry_signal_logic == "and":
+            if s.execution_backend != "polars_expr" or dynamic or config.minute_fill:
+                return _err("入场信号 AND 目前只支持非动态复权的纯日线表达式回测")
+            if not ((s.source == "research" or s.meta.get("performance_research")) and len(entry_signals) == 1) and (
+                len({_normalize_signal_name(signal) for signal in entry_signals}) != 2 or len(entry_signals) != 2
+            ):
+                return _err("入场信号 AND 需要两个不同的信号")
         try:
             chan_signals.validate_usage(
                 [*entry_signals, *exit_signals, *s.required_features],
@@ -1645,6 +1763,7 @@ class StrategyBacktestService:
                     overrides=overrides,
                     minute_fill=config.minute_fill,
                     asset_type=config.asset_type,
+                    frozen_signals=prepared_panel.frozen_signals if prepared_panel is not None else None,
                 )
         except ValueError as e:
             return _err(str(e))
@@ -2202,6 +2321,7 @@ class StrategyBacktestService:
             try:
                 panel, candidate_mask, entry_mask, raw_exit_mask = self._evaluate_panel_decisions(
                     panel, s, params, overrides, basic_filter, entry_signals, exit_signals,
+                    entry_signal_logic=config.entry_signal_logic,
                     factor_snapshot=factor_snapshot,
                 )
             except ValueError as exc:
@@ -2211,6 +2331,7 @@ class StrategyBacktestService:
                     self._decision_frame(panel, candidate_mask, entry_mask, raw_exit_mask),
                     lambda data: self._decision_frame(*self._evaluate_panel_decisions(
                         data, s, params, overrides, basic_filter, entry_signals, exit_signals,
+                        entry_signal_logic=config.entry_signal_logic,
                     )),
                 )
             formal_candidate_mask = candidate_mask & formal_range
@@ -2381,6 +2502,10 @@ class StrategyBacktestService:
 
         if result.stats.get("error"):
             return _err(result.stats["error"])
+        if s.source == "research" and (
+            result.stats.get("mode"), result.stats.get("full_kind"),
+        ) != ("full", "candidate_execution"):
+            return _err("研究态策略未产生全量候选独立执行报告")
 
         if dynamic:
             try:
@@ -3152,7 +3277,7 @@ class StrategyBacktestService:
 
     def _evaluate_panel_decisions(
         self, panel, strategy, params, overrides, basic_filter, entry_signals, exit_signals,
-        *, factor_snapshot=None,
+        *, entry_signal_logic="or", factor_snapshot=None,
     ):
         """生产回测与时间切片检查共用信号管线，日期/成交延迟在其后应用。"""
         if REPLAY_SCALE in panel.columns:
@@ -3178,7 +3303,13 @@ class StrategyBacktestService:
         panel = self._apply_score(
             panel, strategy, overrides, universe_mask=candidate, factor_snapshot=factor_snapshot,
         )
-        entry = self._build_entry_mask_from_candidate(panel, candidate, strategy, entry_signals)
+        if strategy.source == "research" or strategy.meta.get("performance_research"):
+            missing = {_normalize_signal_name(sig) for sig in [*entry_signals, *exit_signals]} - set(panel.columns)
+            if missing:
+                raise ValueError(f"研究态策略缺少信号列: {', '.join(sorted(missing))}")
+        entry = self._build_entry_mask_from_candidate(
+            panel, candidate, strategy, entry_signals, logic=entry_signal_logic,
+        )
         exits = self._build_signal_mask(panel, exit_signals, "_exit")
         return panel, candidate, entry, exits
 
@@ -3328,9 +3459,10 @@ class StrategyBacktestService:
         candidate_mask: pl.Series,
         s: StrategyDef,
         entry_signals: list[str],
+        *, logic: Literal["or", "and"] = "or",
     ) -> pl.Series:
         """向量化生成买入掩码：候选层 AND 买点层；无买点时只用策略候选层。"""
-        signal_mask = self._build_signal_mask(panel, entry_signals, "_entry_signal")
+        signal_mask = self._build_signal_mask(panel, entry_signals, "_entry_signal", logic=logic)
         if entry_signals:
             return candidate_mask & signal_mask
         if s.filter_history_fn or s.filter_fn:
@@ -3349,21 +3481,31 @@ class StrategyBacktestService:
         return self._build_entry_mask_from_candidate(panel, candidate_mask, s, entry_signals)
 
     @staticmethod
-    def _build_signal_mask(panel: pl.DataFrame, signals: list[str], name: str) -> pl.Series:
-        """向量化合并信号列，多个信号 OR。支持内置 signal_ 与自定义 csg_ 前缀。"""
+    def _build_signal_mask(
+        panel: pl.DataFrame,
+        signals: list[str],
+        name: str,
+        *,
+        logic: Literal["or", "and"] = "or",
+    ) -> pl.Series:
+        """向量化合并信号列；默认 OR，研究态可显式使用 AND。"""
+        if logic not in ("or", "and"):
+            raise ValueError("无效的入场信号组合逻辑")
         masks: list[pl.Series] = []
         for sig in signals:
             # csg_ (自定义信号) 直接用；否则按 signal_ 解析
             col = sig if (sig.startswith("signal_") or sig.startswith("csg_")) else f"signal_{sig}"
             if col in panel.columns:
                 masks.append(panel[col].fill_null(False).cast(pl.Boolean))
+            elif logic == "and":
+                raise ValueError(f"入场信号 AND 缺少信号列: {col}")
 
         if not masks:
             return pl.Series(name, [False] * len(panel), dtype=pl.Boolean)
 
         combined = masks[0]
         for m in masks[1:]:
-            combined = combined | m
+            combined = (combined & m) if logic == "and" else (combined | m)
         return combined
 
     def _build_benchmark_curve(self, start: date, end: date) -> list[dict]:
@@ -3533,6 +3675,7 @@ class StrategyBacktestService:
         )
         return {
             "strategy_id": c.strategy_id,
+            "research_strategy": c.research_strategy,
             "symbols": c.symbols,
             "start": str(c.start),
             "end": str(c.end),
@@ -3543,6 +3686,7 @@ class StrategyBacktestService:
             "matching": c.matching,
             "entry_fill": c.entry_fill,
             "exit_fill": c.exit_fill,
+            "entry_signal_logic": c.entry_signal_logic,
             "timing_mode": (
                 "strict"
                 if c.entry_fill == "open_t+1" and c.exit_fill == "open_t+1"

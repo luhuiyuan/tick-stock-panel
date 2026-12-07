@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import threading
 import time
 from datetime import date, timedelta
@@ -29,11 +30,17 @@ from app.market_time import cn_today
 from app.services.backtest_job_store import (
     ACTIVE,
     KINDS,
+    FORMAL_KEY_PREFIX,
+    RESEARCH_KEY_PREFIX,
+    SIGNAL_JOB_KINDS,
+    STRATEGY_ASSESSMENT_KEY_PREFIX,
     TERMINAL,
     BacktestJobStore,
 )
 from app.services.engine_jobs.daily_snapshot import DailySnapshotRef
 from app.services import strategy_profile
+from app.services.performance_queue import PerformanceQueue, ResearchConflictError, verify_dependencies
+from app.services.performance_strategy_jobs import FORMAL_INPUT, strategy_assessment_sequence
 from app.services.workload import admit_request, workload
 
 logger = logging.getLogger(__name__)
@@ -273,7 +280,12 @@ def _encode_config(kind: str, cfg: Any) -> dict[str, Any]:
         settings.data_dir,
         cfg,
     )
-    return task["config"]
+    snapshot = task["config"]
+    if kind == "strategy" and snapshot.get("research_strategy") is None:
+        snapshot.pop("research_strategy", None)
+        if snapshot.get("entry_signal_logic") == "or":
+            snapshot.pop("entry_signal_logic", None)
+    return snapshot
 
 
 def _request_key(kind: str, config_snapshot: dict[str, Any]) -> str:
@@ -287,6 +299,11 @@ def _request_key(kind: str, config_snapshot: dict[str, Any]) -> str:
 
 def _persist_profile(data: dict[str, Any]) -> None:
     """任务终态回写策略档案; 档案写入失败不影响回测主流程。"""
+    if (data.get("kind") in SIGNAL_JOB_KINDS
+            or data.get("request_key", "").startswith(STRATEGY_ASSESSMENT_KEY_PREFIX)
+            or (data.get("request_key", "").startswith(RESEARCH_KEY_PREFIX)
+                and not data["request_key"].startswith(FORMAL_KEY_PREFIX))):
+        return
     try:
         strategy_profile.record_job(data)
     except Exception:  # noqa: BLE001
@@ -309,15 +326,40 @@ def _run_job(job: dict[str, Any], store: BacktestJobStore) -> None:
             data["state"] = "cancelled"
             data["error"] = "任务已取消"
             data["finished_at"] = _now()
+        if job["request_key"].startswith(RESEARCH_KEY_PREFIX):
+            PerformanceQueue(store).record_terminal_outcome(job_id)
         return
     started = time.monotonic()
     try:
         with shared_heavy_job_limiter.slot("normal", cancel_event=cancel_event):
+            config = dict(job["config"])
+            assessment_sequence = strategy_assessment_sequence(job["request_key"])
+            initial_check = config.pop(FORMAL_INPUT, None) if assessment_sequence is not None else None
+            if initial_check is not None:
+                from app.services.formal_performance_plans import verify_initial_check_dependencies
+
+                verify_initial_check_dependencies(Path(settings.data_dir), initial_check)
+            locked = None
+            formal = job["request_key"].startswith(FORMAL_KEY_PREFIX)
+            if job["request_key"].startswith(RESEARCH_KEY_PREFIX) and kind not in SIGNAL_JOB_KINDS:
+                queue = PerformanceQueue(store)
+                locked = queue.formal_for_job(job_id) if formal else queue.locked_for_job(job_id)
+                if config != locked["config"]:
+                    raise ResearchConflictError("任务输入与已确认研究计划不一致")
+                verify_dependencies(Path(settings.data_dir), locked["dependencies"])
             task = make_worker_task(
                 "backtest" if kind == "strategy" else kind,
                 Path(settings.data_dir),
-                _rebuild_config(kind, job["config"]),
+                config if kind in SIGNAL_JOB_KINDS else _rebuild_config(kind, config),
             )
+            if kind == "signal_assessment":
+                task["signal_detail_path"] = str(store.signal_detail_path(job_id))
+            if assessment_sequence is not None:
+                task["performance_strategy_version"] = assessment_sequence
+            elif formal:
+                task["performance_strategy_version"] = locked["sequence"]
+            if locked is not None and "local_inputs" in locked:
+                task["local_research"] = locked
             workload.record("backtest.task", "executed")
             pending: list[dict[str, Any]] = []
 
@@ -330,8 +372,19 @@ def _run_job(job: dict[str, Any], store: BacktestJobStore) -> None:
             result = run_worker_task(task, _progress, cancel_event)
             if pending:
                 store.append_progress(job_id, pending)
+            if locked is not None and not cancel_event.is_set():
+                verify_dependencies(Path(settings.data_dir), locked["dependencies"])
+            if initial_check is not None and not cancel_event.is_set():
+                verify_initial_check_dependencies(Path(settings.data_dir), initial_check)
         # data revision guard: pin check
         error = result.get("error") if isinstance(result, dict) else getattr(result, "error", None)
+        if not error and (locked is not None or assessment_sequence is not None):
+            stats = result.get("stats", {}) if isinstance(result, dict) else {}
+            valid_full_report = isinstance(stats, dict) and (
+                stats.get("mode"), stats.get("full_kind"),
+            ) == ("full", "candidate_execution")
+            if not valid_full_report:
+                error = "策略初检未返回全量独立执行报告"
         revisions = job.get("data_revisions") or {}
         if revisions and revisions != _daily_data_revisions():
             error = "日K数据已修正, 请重新运行计算"
@@ -352,13 +405,39 @@ def _run_job(job: dict[str, Any], store: BacktestJobStore) -> None:
             result = _json_safe(result)
             result_path = store.write_result(job_id, result)
             with store.transaction(job_id) as data:
-                data["state"] = "succeeded"
-                data["result_path"] = result_path
-                data["metrics"] = _extract_metrics(result)
+                if data["state"] == "cancelling" or cancel_event.is_set():
+                    data["state"] = "cancelled"
+                    data["error"] = "任务已取消"
+                else:
+                    data["state"] = "succeeded"
+                    data["result_path"] = result_path
+                    if kind in SIGNAL_JOB_KINDS:
+                        from app.services.performance_signals import signal_job_summary
+
+                        data["metrics"] = signal_job_summary(kind, config, result)
+                    else:
+                        data["metrics"] = _extract_metrics(
+                            result,
+                            formal=formal,
+                            strategy_assessment=assessment_sequence is not None,
+                            initial_check=initial_check,
+                        )
                 data["finished_at"] = _now()
                 data["duration_ms"] = int((time.monotonic() - started) * 1000)
+            if data["state"] == "cancelled":
+                store.result_path(job_id).unlink(missing_ok=True)
+                return
             _persist_profile(data)
             workload.record("backtest.task", "completed")
+            if locked is not None and not formal:
+                try:
+                    PerformanceQueue(store).screen_batch(job_id)
+                except Exception as exc:
+                    try:
+                        PerformanceQueue(store).record_screening_failure(job_id, exc)
+                    except Exception:
+                        logger.exception("研究筛选失败原因写入失败: %s", job_id)
+                    logger.exception("研究报告已经保存，但候选筛选失败: %s", job_id)
     except HeavyJobCancelledError:
         with store.transaction(job_id) as data:
             data["state"] = "cancelled"
@@ -385,6 +464,11 @@ def _run_job(job: dict[str, Any], store: BacktestJobStore) -> None:
             _persist_profile(data)
             workload.record("backtest.task", "failed")
     finally:
+        if job["request_key"].startswith(RESEARCH_KEY_PREFIX):
+            try:
+                PerformanceQueue(store).record_terminal_outcome(job_id)
+            except Exception:
+                logger.exception("研究任务终态记录失败: %s", job_id)
         with _cancel_lock:
             _cancel_events.pop(job_id, None)
 
@@ -408,23 +492,50 @@ def _rebuild_config(kind: str, snapshot: dict[str, Any]) -> Any:
     return decoder(snapshot)
 
 
-def _extract_metrics(result: dict[str, Any]) -> dict[str, Any]:
+def _extract_metrics(
+    result: dict[str, Any], *, formal: bool = False, strategy_assessment: bool = False,
+    initial_check: dict | None = None,
+) -> dict[str, Any]:
     if not isinstance(result, dict):
         return {}
     stats = result.get("stats") if isinstance(result.get("stats"), dict) else {}
     keys = ("total_return", "annual_return", "sharpe", "max_drawdown", "n_trades", "win_rate")
+    if formal or strategy_assessment:
+        from app.backtest.performance_selection import CORE
+
+        keys = CORE
     metrics = {k: stats[k] for k in keys if k in stats}
     for k in ("best_score", "n_combinations", "n_completed", "elapsed_ms"):
         if k in result:
             metrics[k] = result[k]
+    if initial_check is not None:
+        from app.backtest.performance_selection import SelectionRules, evaluate_candidate
+
+        evidence = evaluate_candidate(result, [], signal_count=1, rules=SelectionRules(**initial_check["rules"]))
+        outcome = evidence["status"]
+        metrics.update(research_only=False, outcome=outcome, checks=evidence["comparisons"],
+                       data_sufficiency="insufficient" if outcome == "insufficient_evidence" else "verified")
+    elif strategy_assessment:
+        from app.services.performance_strategy_jobs import STRATEGY_ASSESSMENT_NOTICE
+
+        metrics["data_sufficiency"] = "insufficient"
+        metrics["research_only"] = True
+        metrics["reason"] = STRATEGY_ASSESSMENT_NOTICE
     return _json_safe(metrics)
 
 
-def _owner_loop() -> None:
+def _owner_loop(signal_inputs=None) -> None:
     global _store
     store = get_store()
+    next_reconcile = 0.0
     while not _stop_event.is_set():
         try:
+            if signal_inputs is not None and time.monotonic() >= next_reconcile:
+                next_reconcile = time.monotonic() + 15
+                try:
+                    signal_inputs(store)
+                except Exception:
+                    logger.exception("标准信号初检对账失败")
             job = store.next_queued()
             if job is None:
                 _stop_event.wait(1.0)
@@ -436,11 +547,10 @@ def _owner_loop() -> None:
             _stop_event.wait(1.0)
 
 
-def start_owner() -> None:
+def start_owner(signal_inputs=None) -> None:
     """Start the single owner thread if this process holds the owner lock."""
     global _owner_lock_stream, _owner_thread, _store
     _store = get_store()
-    _store.recover_interrupted()
     lock_path = Path(settings.data_dir) / "backtest_jobs" / ".owner.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     stream = lock_path.open("a+b")
@@ -450,10 +560,18 @@ def start_owner() -> None:
         stream.close()
         logger.info("backtest job owner lock held by another process; scheduler disabled here")
         return
+    try:
+        _store.recover_interrupted()
+        research_queue = PerformanceQueue(_store)
+        research_queue.reconcile_terminal_outcomes()
+        research_queue.reconcile_screening()
+    except BaseException:
+        stream.close()
+        raise
     _owner_lock_stream = stream
     os.set_inheritable(stream.fileno(), False)
     _stop_event.clear()
-    _owner_thread = threading.Thread(target=_owner_loop, name="backtest-job-owner", daemon=True)
+    _owner_thread = threading.Thread(target=_owner_loop, args=(signal_inputs,), name="backtest-job-owner", daemon=True)
     _owner_thread.start()
     logger.info("backtest job owner started")
 
@@ -485,6 +603,8 @@ def submit(body: SubmitBody, request: Request):
     if body.kind not in KINDS:
         raise HTTPException(400, f"未知任务类型: {body.kind}")
     payload = body.config
+    if "research_strategy" in payload or "entry_signal_logic" in payload:
+        raise HTTPException(400, "研究态输入不能通过普通回测任务提交")
     if not payload.get("strategy_id"):
         raise HTTPException(400, "strategy_id 必填")
     pinned_daily = False
@@ -521,7 +641,7 @@ def _public_job(job: dict[str, Any]) -> dict[str, Any]:
         "job_id": job["id"],
         "kind": job["kind"],
         "status": job["state"],
-        "strategy_id": cfg.get("strategy_id"),
+        "strategy_id": cfg.get("strategy_id") or cfg.get("signal_id"),
         "start": cfg.get("start"),
         "end": cfg.get("end"),
         "mode": cfg.get("mode"),
@@ -534,6 +654,11 @@ def _public_job(job: dict[str, Any]) -> dict[str, Any]:
         "metrics": job.get("metrics"),
         "progress_count": len(job.get("progress") or []),
         "has_result": bool(job.get("result_path")),
+        **({"formal_assessment": True} if (job["request_key"].startswith(FORMAL_KEY_PREFIX) or (
+            job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX) and FORMAL_INPUT in cfg
+        )) else {}),
+        **({"performance_assessment": True} if job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX) else {}),
+        **({"research": True} if job["request_key"].startswith(RESEARCH_KEY_PREFIX) else {}),
     }
 
 
@@ -547,7 +672,7 @@ def list_jobs(
     date_to: str | None = None,
     limit: int = 100,
 ):
-    if kind and kind not in KINDS:
+    if kind and kind not in (*KINDS, *SIGNAL_JOB_KINDS):
         raise HTTPException(400, f"未知任务类型: {kind}")
     store = get_store()
     jobs = store.list(kind=kind, status=status, strategy=strategy,
@@ -601,6 +726,37 @@ def retry_job(job_id: str, request: Request):
         raise HTTPException(404, "任务不存在")
     if job["state"] in ACTIVE:
         raise HTTPException(409, "任务正在运行, 无法重跑")
+    if job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX):
+        from app.api.auth import require_management
+        from app.services.performance_strategy_jobs import PerformanceStrategyJobs
+
+        require_management(request)
+        try:
+            return PerformanceStrategyJobs(store).retry(job_id, data_revisions=_daily_data_revisions())
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    if job['kind'] in SIGNAL_JOB_KINDS:
+        from app.api.auth import require_management
+        from app.services.performance_signals import SignalJobs
+
+        require_management(request)
+        try:
+            verify_dependencies(Path(settings.data_dir), job['config']['baseline']['dependencies'])
+            return SignalJobs(store).retry(job_id)
+        except ResearchConflictError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    if job["request_key"].startswith(RESEARCH_KEY_PREFIX):
+        from app.api.auth import require_management
+
+        require_management(request)
+        try:
+            queue = PerformanceQueue(store)
+            locked = (queue.formal_for_job(job_id) if job["request_key"].startswith(FORMAL_KEY_PREFIX)
+                      else queue.locked_for_job(job_id))
+            verify_dependencies(Path(settings.data_dir), locked["dependencies"])
+            return queue.retry(job_id)
+        except ResearchConflictError as exc:
+            raise HTTPException(409, str(exc)) from exc
     # replay with same config + force key
     request_key = job["request_key"].split("|force=")[0] + f"|force={int(time.time() * 1000)}"
     new_job = store.create(
@@ -620,5 +776,8 @@ def delete_job(job_id: str, request: Request):
         raise HTTPException(404, "任务不存在")
     if job["state"] in ACTIVE:
         raise HTTPException(409, "运行中的任务无法删除, 请先取消")
+    if (job["request_key"].startswith(RESEARCH_KEY_PREFIX)
+            or job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX)):
+        raise HTTPException(409, "研究任务是版本证据，不能从普通任务池删除")
     deleted = store.delete(job_id)
     return {"ok": deleted}

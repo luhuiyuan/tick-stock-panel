@@ -1,7 +1,7 @@
 /** Client for the unified async backtest job queue (strategy / robust / walkforward). */
 import type { StrategyBacktestResult } from './api'
 
-export type BacktestJobKind = 'strategy' | 'robust_optimize' | 'walkforward'
+export type BacktestJobKind = 'strategy' | 'robust_optimize' | 'walkforward' | 'signal_assessment' | 'signal_scan'
 export type BacktestJobStatus =
   | 'queued' | 'running' | 'cancelling'
   | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
@@ -23,6 +23,8 @@ export interface BacktestJobSummary {
   metrics: Record<string, any> | null
   progress_count: number
   has_result: boolean
+  research?: boolean
+  formal_assessment?: boolean
 }
 
 export interface BacktestJobDetail extends BacktestJobSummary {
@@ -99,6 +101,8 @@ export const JOB_KIND_LABEL: Record<BacktestJobKind, string> = {
   strategy: '策略回测',
   robust_optimize: '稳健优化',
   walkforward: '滚动检验',
+  signal_assessment: '信号初检',
+  signal_scan: '信号扫参',
 }
 
 export const JOB_STATUS_LABEL: Record<string, string> = {

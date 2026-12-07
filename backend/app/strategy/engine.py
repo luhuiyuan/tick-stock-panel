@@ -230,6 +230,7 @@ class StrategyDef:
     # 模块 TAKE_PROFIT 常量（正收益比例, 如 0.10 = +10% 止盈）; 与 STOP_LOSS 对称,
     # 供回测/实盘风控读取（此前遗漏, 模块常量不生效）
     take_profit: float | None = None
+    entry_signal_logic: str = "or"
 
 
 @dataclass
@@ -653,7 +654,11 @@ class StrategyEngine:
         elif filter_history_fn is None or filter_fn is not None:
             raise ValueError("python_history_legacy strategy must declare only filter_history")
 
+        entry_logic = getattr(mod, "ENTRY_SIGNAL_LOGIC", "or")
+        if entry_logic not in ("or", "and") or (entry_logic == "and" and execution_backend != "polars_expr"):
+            raise ValueError("ENTRY_SIGNAL_LOGIC must be OR, or AND for a polars_expr strategy")
         return StrategyDef(
+            entry_signal_logic=entry_logic,
             meta=meta,
             basic_filter=bf,
             entry_signals=getattr(mod, "ENTRY_SIGNALS", []),
@@ -1281,6 +1286,10 @@ class StrategyEngine:
 
         # Stage 3: 评分
         df = self._apply_scoring(df, scoring, scoring_directions)
+        if s.entry_signal_logic == "and":
+            columns = [name if name.startswith(("signal_", "csg_")) else f"signal_{name}" for name in entry_signals]
+            df = (df.filter(pl.all_horizontal(pl.col(c).fill_null(False) for c in columns))
+                  if columns and all(c in df.columns for c in columns) else df.head(0))
         entry_signal_hits = self._collect_signal_hits(df, entry_signals)
         if not entry_signals and (
             s.filter_history_fn or s.filter_fn or s.execution_backend == "minute_filter"

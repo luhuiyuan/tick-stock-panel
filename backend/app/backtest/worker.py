@@ -232,7 +232,7 @@ def make_worker_task(kind: str, data_dir: Path, config) -> dict[str, Any]:
         if not isinstance(config, dict):
             raise TypeError("mining worker config must be a dict")
         encoded = dict(config)
-    elif kind == "guardian":
+    elif kind in ("guardian", "signal_assessment", "signal_scan"):
         if not isinstance(config, dict):
             raise TypeError("guardian worker config must be a dict")
         encoded = dict(config)
@@ -277,83 +277,114 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
     started = time.perf_counter()
     store = None
     try:
-        from app.backtest.engine import BacktestEngine
-        from app.backtest.strategy import StrategyBacktestService
-        from app.repository import DataStore, KlineRepository
-        from app.strategy import config as strategy_config
-        from app.strategy.engine import StrategyEngine
+        if task['kind'] in ('signal_assessment', 'signal_scan'):
+            from app.services.performance_signals import run_signal_job
 
-        data_dir = Path(task["data_dir"])
-        store = DataStore(data_dir, defer_database=task["kind"] == "backtest")
-        repo = KlineRepository(store)
-        # 子进程不继承主进程的因子注册表; 自定义/复合因子 (uf_/cf_) 在任何
-        # 涉及因子物化的 worker 任务里都依赖注册表, 启动时从存储加载。
-        # 单个加载失败只跳过 (fail-open 跳过该因子), 与主进程启动行为一致。
-        from app.factors.store import load_runtime_registry
-
-        load_runtime_registry(data_dir)
-        strategy_engine = StrategyEngine(
-            strategy_dirs=_strategy_dirs(data_dir),
-            override_loader=lambda sid: strategy_config.load_override(data_dir, sid),
-        )
-        service = StrategyBacktestService(BacktestEngine(repo), strategy_engine)
-
-        def _progress(message: dict) -> None:
-            event_queue.put({"type": "progress", "payload": message})
-
-        kind = task["kind"]
-        if kind == "backtest":
-            config = _decode_backtest_config(task["config"])
-            if config.snapshot is not None:
-                from app.backtest.snapshot import SnapshotDailySource
-
-                try:
-                    snapshot = SnapshotDailySource.open(data_dir, config.snapshot)
-                except ValueError as exc:
-                    event_queue.put({"type": "error", "code": "SNAPSHOT_UNAVAILABLE", "message": str(exc)})
-                    return
-                service = StrategyBacktestService(BacktestEngine(repo, snapshot=snapshot), strategy_engine)
-            result = asdict(service.run_with_evidence(config, _progress, cancel_event))
-        elif kind == "robust_optimize":
-            from app.backtest.robust_optimizer import RobustOptimizeService
-
-            config = _decode_robust_config(task["config"])
-            robust = RobustOptimizeService(service, strategy_engine)
-            result = robust.robust_optimize(config, _progress, cancel_event)
-        elif kind == "walkforward":
-            from app.backtest.optimizer import StrategyOptimizer
-            from app.backtest.walkforward import WalkForwardService
-
-            config = _decode_walkforward_config(task["config"])
-            optimizer = StrategyOptimizer(service, strategy_engine)
-            walkforward = WalkForwardService(optimizer, service, strategy_engine)
-            result = walkforward.run(config, _progress, cancel_event)
-        elif kind == "mining":
-            from app.backtest.mining_runtime import run_mining_runtime
-
-            result = run_mining_runtime(
-                task["config"],
-                data_dir=data_dir,
-                service=service,
-                strategy_engine=strategy_engine,
-                progress_cb=_progress,
-                cancel_check=cancel_event,
-                rss_sampler=sampler,
-            )
-        elif kind == "guardian":
-            from app.backtest.guardian_runtime import run_guardian_runtime
-
-            payload = dict(task["config"])
-            result = run_guardian_runtime(
-                {**payload.get("request", {}), "run_id": payload.get("run_id")},
-                data_dir=data_dir,
-                service=service,
-                strategy_engine=strategy_engine,
-                progress_cb=_progress,
-                cancel_check=cancel_event,
-            )
+            result = run_signal_job(task['kind'], task['config'], Path(task['data_dir']),
+                                    lambda message: event_queue.put({'type': 'progress', 'payload': message}),
+                                    cancel_event, detail_path=Path(task['signal_detail_path'])
+                                    if task.get('signal_detail_path') else None)
         else:
-            raise ValueError(f"unsupported worker task kind: {kind}")
+            from app.backtest.engine import BacktestEngine
+            from app.backtest.strategy import StrategyBacktestService
+            from app.repository import DataStore, KlineRepository
+            from app.strategy import config as strategy_config
+            from app.strategy.engine import StrategyEngine
+
+            data_dir = Path(task["data_dir"])
+            store = DataStore(data_dir, defer_database=task["kind"] == "backtest")
+            repo = KlineRepository(store)
+            # 子进程不继承主进程的因子注册表; 自定义/复合因子 (uf_/cf_) 在任何
+            # 涉及因子物化的 worker 任务里都依赖注册表, 启动时从存储加载。
+            # 单个加载失败只跳过 (fail-open 跳过该因子), 与主进程启动行为一致。
+            from app.factors.store import load_runtime_registry
+
+            load_runtime_registry(data_dir)
+            strategy_engine = StrategyEngine(
+                strategy_dirs=_strategy_dirs(data_dir),
+                override_loader=lambda sid: strategy_config.load_override(data_dir, sid),
+            )
+            service = StrategyBacktestService(BacktestEngine(repo), strategy_engine)
+
+            def _progress(message: dict) -> None:
+                event_queue.put({"type": "progress", "payload": message})
+
+            kind = task["kind"]
+            if kind == "backtest":
+                config = _decode_backtest_config(task["config"])
+                assessment_version = task.get("performance_strategy_version")
+                assessment_valid = True
+                if assessment_version is not None:
+                    from app.services.performance_strategy_jobs import ensure_strategy_version_current
+
+                    assessment_valid = ensure_strategy_version_current(
+                        data_dir, strategy_engine, int(assessment_version),
+                    )
+                if not assessment_valid:
+                    result = {"error": "策略版本已变化，本次自动初检结果未绑定到当前版本。"}
+                else:
+                    if config.snapshot is not None:
+                        from app.backtest.snapshot import SnapshotDailySource
+
+                        try:
+                            snapshot = SnapshotDailySource.open(data_dir, config.snapshot)
+                        except ValueError as exc:
+                            event_queue.put({"type": "error", "code": "SNAPSHOT_UNAVAILABLE", "message": str(exc)})
+                            return
+                        service = StrategyBacktestService(BacktestEngine(repo, snapshot=snapshot), strategy_engine)
+                    if task.get("local_research") is not None:
+                        from app.services.local_performance_baseline import run_local_strategy
+
+                        result = run_local_strategy(
+                            service, config, task["local_research"], data_dir, _progress, cancel_event,
+                        )
+                    else:
+                        result = asdict(service.run_with_evidence(config, _progress, cancel_event))
+                    if (assessment_version is not None and not result.get("error")
+                            and not ensure_strategy_version_current(
+                                data_dir, strategy_engine, int(assessment_version),
+                            )):
+                        result = {"error": "策略在回测期间发生变化，本次初检结果已作废。"}
+            elif kind == "robust_optimize":
+                from app.backtest.robust_optimizer import RobustOptimizeService
+
+                config = _decode_robust_config(task["config"])
+                robust = RobustOptimizeService(service, strategy_engine)
+                result = robust.robust_optimize(config, _progress, cancel_event)
+            elif kind == "walkforward":
+                from app.backtest.optimizer import StrategyOptimizer
+                from app.backtest.walkforward import WalkForwardService
+
+                config = _decode_walkforward_config(task["config"])
+                optimizer = StrategyOptimizer(service, strategy_engine)
+                walkforward = WalkForwardService(optimizer, service, strategy_engine)
+                result = walkforward.run(config, _progress, cancel_event)
+            elif kind == "mining":
+                from app.backtest.mining_runtime import run_mining_runtime
+
+                result = run_mining_runtime(
+                    task["config"],
+                    data_dir=data_dir,
+                    service=service,
+                    strategy_engine=strategy_engine,
+                    progress_cb=_progress,
+                    cancel_check=cancel_event,
+                    rss_sampler=sampler,
+                )
+            elif kind == "guardian":
+                from app.backtest.guardian_runtime import run_guardian_runtime
+
+                payload = dict(task["config"])
+                result = run_guardian_runtime(
+                    {**payload.get("request", {}), "run_id": payload.get("run_id")},
+                    data_dir=data_dir,
+                    service=service,
+                    strategy_engine=strategy_engine,
+                    progress_cb=_progress,
+                    cancel_check=cancel_event,
+                )
+            else:
+                raise ValueError(f"unsupported worker task kind: {kind}")
 
         serialization_started = time.perf_counter()
         serialized_bytes = len(
@@ -372,7 +403,7 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
             "serialized_result_bytes": serialized_bytes,
             "task_elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
         }
-        _attach_worker_metrics(kind, result, metrics)
+        _attach_worker_metrics(task["kind"], result, metrics)
         event_queue.put({"type": "result", "payload": result})
     except BaseException as exc:
         with suppress(Exception):

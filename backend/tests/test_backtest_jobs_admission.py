@@ -45,3 +45,23 @@ def test_submit_consumes_budget(app_with_counter):
     resp = client.post("/api/backtest-jobs/submit", json={"kind": "nope", "config": {}})
     assert resp.status_code in (400, 404, 422)
     assert calls == ["/api/backtest-jobs/submit"]
+
+
+@pytest.mark.parametrize("config", [
+    {"research_strategy": {"entry_signals": ["a"]}},
+    {"strategy_id": "test", "entry_signal_logic": "and"},
+    {},
+])
+def test_submit_only_accepts_formal_strategy_inputs(app_with_counter, config):
+    client, _ = app_with_counter
+    response = client.post("/api/backtest-jobs/submit", json={"kind": "strategy", "config": config})
+    assert response.status_code == 400
+    assert client.get("/api/backtest-jobs/list").json().get("jobs", []) == []
+
+
+@pytest.mark.parametrize("kind", ["signal_assessment", "signal_scan"])
+def test_regular_submit_cannot_enqueue_standard_signal_jobs(app_with_counter, kind):
+    client, _ = app_with_counter
+    response = client.post("/api/backtest-jobs/submit", json={"kind": kind, "config": {}})
+    assert response.status_code in (400, 422)
+    assert client.get("/api/backtest-jobs/list").json()["jobs"] == []

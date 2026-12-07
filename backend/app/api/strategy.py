@@ -97,11 +97,11 @@ def _missing_custom_signals(data_dir: Path, required_features) -> list[str]:
     """
     from app.strategy import custom_signals
 
-    defined = {s.get("id") for s in custom_signals.load_all(data_dir)}
+    defined = {custom_signals.resolve_column(s) for s in custom_signals.load_all(data_dir)}
     return [
         name for name in (required_features or ())
         if isinstance(name, str) and name.startswith(custom_signals.PREFIX)
-        and name[len(custom_signals.PREFIX):] not in defined
+        and name not in defined
     ]
 
 

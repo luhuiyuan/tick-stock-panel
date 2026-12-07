@@ -35,6 +35,79 @@ def _strategy(**kwargs) -> StrategyDef:
     return StrategyDef(**defaults)
 
 
+def test_signal_mask_defaults_to_or_and_supports_explicit_and():
+    panel = pl.DataFrame({
+        "signal_a": [True, True, False, False],
+        "signal_b": [True, False, True, False],
+    })
+
+    assert StrategyBacktestService._build_signal_mask(
+        panel, ["a", "b"], "entry"
+    ).to_list() == [True, True, True, False]
+    assert StrategyBacktestService._build_signal_mask(
+        panel, ["a", "b"], "entry", logic="and"
+    ).to_list() == [True, False, False, False]
+
+
+def test_and_signal_mask_rejects_missing_operand_and_does_not_match_null():
+    panel = pl.DataFrame({"signal_a": [True, True], "signal_b": [None, True]})
+    assert StrategyBacktestService._build_signal_mask(
+        panel, ["a", "b"], "entry", logic="and"
+    ).to_list() == [False, True]
+    with pytest.raises(ValueError, match="缺少信号列"):
+        StrategyBacktestService._build_signal_mask(
+            panel.drop("signal_b"), ["a", "b"], "entry", logic="and"
+        )
+
+
+def test_signal_mask_rejects_unknown_logic():
+    panel = pl.DataFrame({"signal_a": [True]})
+    with pytest.raises(ValueError, match="入场信号组合逻辑"):
+        StrategyBacktestService._build_signal_mask(
+            panel, ["a"], "entry", logic="xor"
+        )
+
+
+def _research_config(raw: dict, **changes) -> StrategyBacktestConfig:
+    return StrategyBacktestConfig(**{
+        "strategy_id": "", "symbols": None, "start": date(2024, 1, 1), "end": date(2024, 1, 1),
+        "mode": "full", "entry_fill": "open_t+1", "exit_fill": "open_t+1",
+        "entry_signal_logic": "and", "research_strategy": raw,
+        **changes,
+    })
+
+
+@pytest.mark.parametrize("signals", [["a"], ["a", "b"]])
+def test_research_strategy_resolves_without_registry_entry(signals):
+    service = StrategyBacktestService(SimpleNamespace(), _StrategyEngineStub(_strategy()))
+    resolved = service._resolve_strategy_definition(_research_config({
+        "entry_signals": signals, "exit_signals": [], "max_hold_days": 3,
+    }))
+    assert resolved.source == "research"
+    assert resolved.file_path is None
+    assert resolved.entry_signals == signals
+    assert resolved.max_hold_days == 3
+
+
+@pytest.mark.parametrize(("raw", "changes", "error"), [
+    ({"entry_signals": ["a"]}, {"strategy_id": "test"}, "不能同时"),
+    ({"entry_signals": ["a"], "foo": 1}, {}, "不支持字段"),
+    ({"entry_signals": ["a", "signal_a"]}, {}, "不同"),
+    ({"entry_signals": ["a", "b"]}, {"entry_signal_logic": "or"}, "AND"),
+    ({"entry_signals": ["a"], "max_hold_days": 1.5}, {}, "正整数"),
+    ({"entry_signals": ["a"], "take_profit": float("nan")}, {}, "收益比例"),
+    ({"entry_signals": ["a"], "trailing_take_profit_activate": 0.1}, {}, "同时提供"),
+    ({"entry_signals": ["a"]}, {}, "明确的卖出规则"),
+    ({"entry_signals": ["a"]}, {"mode": "position"}, "显式"),
+    ({"entry_signals": ["a"]}, {"entry_fill": None}, "显式"),
+    ({"entry_signals": ["a"]}, {"overrides": {"max_hold_days": 2}}, "临时覆盖"),
+])
+def test_research_strategy_rejects_invalid_input(raw, changes, error):
+    service = StrategyBacktestService(SimpleNamespace(), _StrategyEngineStub(_strategy()))
+    with pytest.raises(ValueError, match=error):
+        service._resolve_strategy_definition(_research_config(raw, **changes))
+
+
 class _StrategyEngineStub:
     def __init__(self, strategy: StrategyDef) -> None:
         self.strategy = strategy
@@ -377,6 +450,35 @@ def test_full_mode_executes_every_candidate_with_strategy_rules():
     assert result.trades[0]["entry_date"] == str(start + timedelta(days=1))
     assert result.trades[0]["exit_reason"] == "max_hold"
     assert result.stats["avg_return"] == round(20 / 11 - 1, 4)
+
+
+@pytest.mark.parametrize(("signals", "expected"), [(["a"], 2), (["a", "b"], 1)])
+def test_research_runs_existing_full_matcher(signals, expected, monkeypatch):
+    from app.backtest import strategy as strategy_module
+
+    dependencies = strategy_module.get_signal_dependencies()
+    monkeypatch.setattr(strategy_module, "get_signal_dependencies", lambda: {
+        **dependencies, "csg_a": frozenset(), "csg_b": frozenset(),
+    })
+    start = date(2024, 1, 1)
+    panel = pl.DataFrame([
+        {"symbol": symbol, "name": symbol, "date": start + timedelta(days=day),
+         "open": 10.0 + day, "high": 10.0 + day, "low": 10.0 + day, "close": 10.0 + day,
+         "volume": 1, "amount": 1000.0, "signal_limit_up": False, "signal_limit_down": False,
+         "csg_a": day == 0, "csg_b": day == 0 and symbol == "A"}
+        for symbol in ("A", "B") for day in range(4)
+    ])
+    engine = BacktestEngine(repo=None)
+    engine.load_panel_for_backtest = lambda *args, **kwargs: panel
+    service = StrategyBacktestService(engine, _StrategyEngineStub(_strategy()))
+    result = service.run(_research_config({
+        "entry_signals": [f"csg_{sig}" for sig in signals], "max_hold_days": 1,
+    }, fees_pct=0, slippage_bps=0))
+    assert result.error is None
+    assert result.stats["full_kind"] == "candidate_execution"
+    assert result.stats["n_trades"] == expected
+    assert {trade["entry_date"] for trade in result.trades} == {"2024-01-02"}
+    assert {trade["exit_reason"] for trade in result.trades} == {"max_hold"}
 
 
 def test_matrix_native_strategy_uses_shared_orchestrator_path():

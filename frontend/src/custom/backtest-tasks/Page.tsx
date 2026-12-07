@@ -16,6 +16,8 @@ const TABS: { kind: BacktestJobKind; label: string }[] = [
   { kind: 'strategy', label: '策略回测' },
   { kind: 'robust_optimize', label: '稳健优化' },
   { kind: 'walkforward', label: '滚动检验' },
+  { kind: 'signal_assessment', label: '信号初检' },
+  { kind: 'signal_scan', label: '信号扫参' },
 ]
 
 const STATUS_ORDER = ['queued', 'running', 'cancelling', 'succeeded', 'failed', 'cancelled', 'interrupted']
@@ -42,6 +44,7 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 function resultUrl(job: BacktestJobSummary): string {
+  if (job.kind === 'signal_assessment' || job.kind === 'signal_scan') return `/api/backtest-jobs/${encodeURIComponent(job.job_id)}/result`
   if (job.kind === 'strategy') return `/backtest?tab=strategy&job_id=${encodeURIComponent(job.job_id)}`
   if (job.kind === 'robust_optimize') return `/backtest?tab=robustness&vmode=sensitivity&job_id=${encodeURIComponent(job.job_id)}`
   return `/backtest?tab=robustness&vmode=walkforward&job_id=${encodeURIComponent(job.job_id)}`
@@ -49,6 +52,7 @@ function resultUrl(job: BacktestJobSummary): string {
 
 function fmtMetric(job: BacktestJobSummary): string {
   const m = job.metrics ?? {}
+  if (job.kind === 'signal_scan' && typeof m.variants === 'number') return `${m.variants} 项复核变体`
   if (job.kind === 'strategy') {
     const parts: string[] = []
     if (typeof m.total_return === 'number') parts.push(`收益 ${fmtPct(m.total_return)}`)
@@ -213,7 +217,7 @@ export function BacktestTasks() {
               {jobs.map(job => (
                 <tr key={job.job_id} className="border-b border-border/60 last:border-0 hover:bg-elevated/40">
                   <td className="px-3 py-2.5">
-                    <div className="font-mono text-xs text-accent">{job.job_id.slice(0, 10)}</div>
+                    <div className="font-mono text-xs text-accent">{job.job_id.slice(0, 10)}{job.formal_assessment ? " · 正式初检" : job.research && " · 研究"}</div>
                     <div className="text-[10px] text-muted">{JOB_KIND_LABEL[job.kind]}</div>
                   </td>
                   <td className="px-3 py-2.5">
@@ -229,7 +233,7 @@ export function BacktestTasks() {
                   <td className="px-3 py-2.5">
                     <div className="flex items-center justify-end gap-1">
                       {job.status === 'succeeded' && job.has_result && (
-                        <Link to={resultUrl(job)} title="查看结果"
+                        <Link to={resultUrl(job)} reloadDocument={job.kind === 'signal_assessment' || job.kind === 'signal_scan'} title="查看结果"
                           className="inline-flex items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-2 py-1 text-xs text-accent hover:bg-accent/20">
                           查看结果 <ArrowUpRight className="size-3" />
                         </Link>
@@ -240,16 +244,16 @@ export function BacktestTasks() {
                           <XCircle className="size-3" /> 取消
                         </button>
                       )}
-                      {!isActive(job) && (
+                      {!isActive(job) && (!job.research || !job.has_result) && (
                         <button disabled={busy === job.job_id + 'retry'} onClick={() => void act(job.job_id, 'retry')}
                           title="重跑" className="inline-flex items-center gap-1 rounded-btn border border-border px-2 py-1 text-xs text-secondary hover:text-accent disabled:opacity-50">
                           <RotateCcw className="size-3" /> 重跑
                         </button>
                       )}
-                      <button disabled={busy === job.job_id + 'delete'} onClick={() => void act(job.job_id, 'delete')}
+                      {!job.research && <button disabled={busy === job.job_id + 'delete'} onClick={() => void act(job.job_id, 'delete')}
                         title="删除" className="inline-flex items-center rounded-btn border border-border p-1 text-muted hover:text-danger disabled:opacity-50">
                         <Trash2 className="size-3" />
-                      </button>
+                      </button>}
                     </div>
                   </td>
                 </tr>
