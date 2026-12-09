@@ -10,6 +10,8 @@ export interface BacktestJobSummary {
   job_id: string
   kind: BacktestJobKind
   status: BacktestJobStatus
+  /** 展示名：信号中文名 / 策略中文名，缺失时回退为原始 id。 */
+  name: string | null
   strategy_id: string | null
   start: string | null
   end: string | null
@@ -38,6 +40,7 @@ export interface ListJobsParams {
   date_from?: string
   date_to?: string
   limit?: number
+  offset?: number
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {

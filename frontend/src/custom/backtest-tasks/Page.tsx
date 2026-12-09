@@ -22,6 +22,16 @@ const TABS: { kind: BacktestJobKind; label: string }[] = [
 
 const STATUS_ORDER = ['queued', 'running', 'cancelling', 'succeeded', 'failed', 'cancelled', 'interrupted']
 
+const SIGNAL_OUTCOME_LABEL: Record<string, string> = {
+  ok: '已完成',
+  passed: '达标',
+  not_passed: '未达标',
+  insufficient_data: '数据不足',
+  insufficient_samples: '样本不足',
+}
+
+const PAGE_SIZE_OPTIONS = [20, 50, 100]
+
 function statusTone(status: string): string {
   if (status === 'succeeded') return 'text-pos bg-pos/10 border-pos/30'
   if (status === 'running' || status === 'queued' || status === 'cancelling') return 'text-accent bg-accent/10 border-accent/30'
@@ -51,22 +61,40 @@ function resultUrl(job: BacktestJobSummary): string {
 }
 
 function fmtMetric(job: BacktestJobSummary): string {
-  const m = job.metrics ?? {}
-  if (job.kind === 'signal_scan' && typeof m.variants === 'number') return `${m.variants} 项复核变体`
+  const m = (job.metrics ?? {}) as Record<string, any>
+  if (job.kind === 'signal_scan') {
+    if (typeof m.variants === 'number') return `${m.variants} 项复核变体`
+    return '—'
+  }
+  if (job.kind === 'signal_assessment') {
+    const outcome = SIGNAL_OUTCOME_LABEL[String(m.outcome)] ?? String(m.outcome ?? '')
+    const primary = m.primary as Record<string, any> | null | undefined
+    if (primary && typeof primary.mean === 'number') {
+      const parts = [outcome]
+      parts.push(`3日均涨跌 ${fmtPct(primary.mean)}`)
+      if (typeof primary.up_share === 'number') parts.push(`上涨 ${(primary.up_share * 100).toFixed(1)}%`)
+      if (typeof primary.eligible_events === 'number') parts.push(`${primary.eligible_events} 事件`)
+      return parts.filter(Boolean).join(' · ')
+    }
+    return outcome || '—'
+  }
   if (job.kind === 'strategy') {
     const parts: string[] = []
     if (typeof m.total_return === 'number') parts.push(`收益 ${fmtPct(m.total_return)}`)
+    else if (typeof m.avg_return === 'number') parts.push(`均收益 ${fmtPct(m.avg_return)}`)
     if (typeof m.sharpe === 'number') parts.push(`夏普 ${m.sharpe.toFixed(2)}`)
+    if (typeof m.win_rate === 'number') parts.push(`胜率 ${(m.win_rate * 100).toFixed(1)}%`)
+    if (typeof m.max_drawdown === 'number') parts.push(`回撤 ${fmtPct(m.max_drawdown)}`)
     if (typeof m.n_trades === 'number') parts.push(`${m.n_trades} 笔`)
-    return parts.join(' · ')
+    return parts.join(' · ') || '—'
   }
   if (job.kind === 'robust_optimize') {
     const parts: string[] = []
     if (typeof m.best_score === 'number') parts.push(`稳健分 ${m.best_score.toFixed(3)}`)
     if (typeof m.n_combinations === 'number') parts.push(`${m.n_combinations} 组`)
-    return parts.join(' · ')
+    return parts.join(' · ') || '—'
   }
-  if (typeof m.best_score === 'number') return `最佳 ${m.best_score.toFixed(3)}`
+  if (typeof m.best_score === 'number') return `稳健分 ${m.best_score.toFixed(3)}`
   return '—'
 }
 
@@ -80,13 +108,22 @@ function fmtDuration(ms: number | null): string {
 export function BacktestTasks() {
   const [kind, setKind] = useState<BacktestJobKind>('strategy')
   const [status, setStatus] = useState('')
-  const [strategy, setStrategy] = useState('')
+  // 每个 tab 各自记住搜索词，切换 tab 只显示该 tab 的内容，不串味。
+  const [searchByKind, setSearchByKind] = useState<Partial<Record<BacktestJobKind, string>>>({})
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [jobs, setJobs] = useState<BacktestJobSummary[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(0)
+  const [pageSize, setPageSize] = useState(50)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
+
+  const strategy = searchByKind[kind] ?? ''
+  const setStrategy = useCallback((value: string) => {
+    setSearchByKind(prev => ({ ...prev, [kind]: value }))
+  }, [kind])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -94,21 +131,29 @@ export function BacktestTasks() {
     try {
       const data = await backtestJobs.list({
         kind, status: status || undefined, strategy: strategy || undefined,
-        date_from: dateFrom || undefined, date_to: dateTo || undefined, limit: 200,
+        date_from: dateFrom || undefined, date_to: dateTo || undefined,
+        limit: pageSize, offset: page * pageSize,
       })
       setJobs(data.jobs)
+      setTotal(data.total ?? data.jobs.length)
     } catch (e) {
       setError((e as Error).message)
     } finally {
       setLoading(false)
     }
-  }, [kind, status, strategy, dateFrom, dateTo])
+  }, [kind, status, strategy, dateFrom, dateTo, page, pageSize])
 
   useEffect(() => {
     void load()
     const timer = setInterval(() => void load(), 3000)
     return () => clearInterval(timer)
   }, [load])
+
+  // 删除/筛选后当前页可能越界，回退到最后一页。
+  useEffect(() => {
+    const maxPage = Math.max(0, Math.ceil(total / pageSize) - 1)
+    if (page > maxPage) setPage(maxPage)
+  }, [total, pageSize, page])
 
   const act = async (jobId: string, action: 'cancel' | 'retry' | 'delete') => {
     setBusy(jobId + action)
@@ -125,6 +170,8 @@ export function BacktestTasks() {
   }
 
   const isActive = (j: BacktestJobSummary) => ['queued', 'running', 'cancelling'].includes(j.status)
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const isSignalKind = kind === 'signal_assessment' || kind === 'signal_scan'
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-base">
@@ -142,13 +189,13 @@ export function BacktestTasks() {
         }
       />
 
-      <main className="min-h-0 flex-1 space-y-3 overflow-auto p-3 lg:p-4">
+      <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 lg:p-4">
         {/* 类型 tab */}
-        <div className="inline-flex rounded-btn border border-border bg-surface/80 p-0.5">
+        <div className="inline-flex shrink-0 rounded-btn border border-border bg-surface/80 p-0.5">
           {TABS.map(t => (
             <button
               key={t.kind}
-              onClick={() => setKind(t.kind)}
+              onClick={() => { setKind(t.kind); setPage(0) }}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-[5px] px-3 py-1.5 text-xs font-medium transition-colors',
                 kind === t.kind ? 'bg-accent text-white shadow-sm' : 'text-secondary hover:bg-elevated hover:text-foreground',
@@ -160,48 +207,57 @@ export function BacktestTasks() {
         </div>
 
         {/* 筛选栏 */}
-        <div className="flex flex-wrap items-center gap-2 rounded-btn border border-border bg-surface p-2.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-btn border border-border bg-surface p-2.5">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted" />
             <input
               value={strategy}
-              onChange={e => setStrategy(e.target.value)}
-              placeholder="搜索策略名"
+              onChange={e => { setStrategy(e.target.value); setPage(0) }}
+              placeholder={isSignalKind ? '搜索信号名' : '搜索策略名'}
               className="h-9 w-44 rounded-btn border border-border bg-base pl-8 pr-2 text-sm placeholder:text-muted focus:border-accent focus:outline-none"
             />
           </div>
           <div className="flex items-center gap-1.5 text-xs text-secondary">
             <CalendarRange className="size-3.5" />
-            <input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)}
+            <input type="date" value={dateFrom} onChange={e => { setDateFrom(e.target.value); setPage(0) }}
               className="h-9 rounded-btn border border-border bg-base px-2 text-sm focus:border-accent focus:outline-none" />
             <span>~</span>
-            <input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)}
+            <input type="date" value={dateTo} onChange={e => { setDateTo(e.target.value); setPage(0) }}
               className="h-9 rounded-btn border border-border bg-base px-2 text-sm focus:border-accent focus:outline-none" />
           </div>
-          <select value={status} onChange={e => setStatus(e.target.value)}
+          <select value={status} onChange={e => { setStatus(e.target.value); setPage(0) }}
             className="h-9 rounded-btn border border-border bg-base px-2 text-sm focus:border-accent focus:outline-none">
             <option value="">全部状态</option>
             {STATUS_ORDER.map(s => <option key={s} value={s}>{JOB_STATUS_LABEL[s]}</option>)}
           </select>
-          <button onClick={() => { setStrategy(''); setDateFrom(''); setDateTo(''); setStatus('') }}
+          <button onClick={() => { setStrategy(''); setDateFrom(''); setDateTo(''); setStatus(''); setPage(0) }}
             className="h-9 rounded-btn border border-border bg-base px-3 text-sm text-secondary hover:text-accent">
             清除筛选
           </button>
-          <span className="ml-auto text-xs text-muted">共 {jobs.length} 条 · 每 3 秒自动刷新</span>
+          <span className="ml-auto text-xs text-muted">共 {total} 条 · 每 3 秒自动刷新</span>
         </div>
 
         {error && (
-          <div className="rounded-btn border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{error}</div>
+          <div className="shrink-0 rounded-btn border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{error}</div>
         )}
 
-        {/* 任务表格 */}
-        <div className="overflow-hidden rounded-btn border border-border bg-surface">
-          <table className="w-full text-sm">
-            <thead className="border-b border-border bg-elevated/60 text-left text-xs text-muted">
+        {/* 任务表格：表头固定，仅表体滚动 */}
+        <div className="min-h-0 flex-1 overflow-auto rounded-btn border border-border bg-surface">
+          <table className="w-full table-fixed text-sm">
+            <colgroup>
+              <col className="w-[10%]" />
+              <col className="w-[18%]" />
+              <col className="w-[15%]" />
+              <col className="w-[17%]" />
+              <col className="w-[7%]" />
+              <col className="w-[16%]" />
+              <col className="w-[17%]" />
+            </colgroup>
+            <thead className="sticky top-0 z-10 border-b border-border bg-elevated text-left text-xs text-muted">
               <tr>
                 <th className="px-3 py-2 font-medium">任务</th>
-                <th className="px-3 py-2 font-medium">策略 / 区间</th>
-                <th className="px-3 py-2 font-medium">状态</th>
+                <th className="px-3 py-2 font-medium">{isSignalKind ? '信号 / 区间' : '策略 / 区间'}</th>
+                <th className="px-3 py-2 font-medium" title="排序：运行中 → 排队中 → 其它">状态</th>
                 <th className="px-3 py-2 font-medium">指标</th>
                 <th className="px-3 py-2 font-medium">耗时</th>
                 <th className="px-3 py-2 font-medium">提交时间</th>
@@ -211,7 +267,10 @@ export function BacktestTasks() {
             <tbody>
               {jobs.length === 0 && (
                 <tr><td colSpan={7} className="px-3 py-10 text-center text-muted">
-                  {loading ? '加载中…' : '暂无任务，去回测页提交一个吧'}
+                  {loading ? '加载中…'
+                    : strategy || status || dateFrom || dateTo
+                      ? '没有符合条件的任务，试试调整关键词或筛选条件'
+                      : '暂无任务，去回测页提交一个吧'}
                 </td></tr>
               )}
               {jobs.map(job => (
@@ -221,11 +280,25 @@ export function BacktestTasks() {
                     <div className="text-[10px] text-muted">{JOB_KIND_LABEL[job.kind]}</div>
                   </td>
                   <td className="px-3 py-2.5">
-                    <div className="max-w-[220px] truncate">{job.strategy_id ?? '—'}</div>
+                    <div className="truncate" title={job.strategy_id ?? job.name ?? ''}>
+                      {job.name ?? job.strategy_id ?? '—'}
+                    </div>
                     <div className="text-[10px] text-muted">{job.start ?? '…'} ~ {job.end ?? '…'}</div>
                   </td>
-                  <td className="px-3 py-2.5"><StatusBadge status={job.status} /></td>
-                  <td className="px-3 py-2.5 text-xs text-secondary">{fmtMetric(job)}</td>
+                  <td className="px-3 py-2.5">
+                    <StatusBadge status={job.status} />
+                    {job.error && (
+                      <div
+                        className="mt-1 line-clamp-2 text-[10px] leading-snug text-danger/80"
+                        title={job.error}
+                      >
+                        {job.error}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-3 py-2.5 text-xs text-secondary" title={String((job.metrics as any)?.reason ?? '')}>
+                    {fmtMetric(job)}
+                  </td>
                   <td className="px-3 py-2.5 text-xs text-secondary">{fmtDuration(job.duration_ms)}</td>
                   <td className="px-3 py-2.5 text-xs text-muted">
                     {job.created_at ? new Date(job.created_at).toLocaleString('zh-CN', { hour12: false }) : '—'}
@@ -262,7 +335,37 @@ export function BacktestTasks() {
           </table>
         </div>
 
-        <div className="flex items-center gap-1.5 text-xs text-muted">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-btn border border-border bg-surface px-3 py-2 text-xs text-secondary">
+          <div className="flex items-center gap-2">
+            <span>共 {total} 条</span>
+            <select
+              value={pageSize}
+              onChange={e => { setPageSize(Number(e.target.value)); setPage(0) }}
+              className="h-8 rounded-btn border border-border bg-base px-2 text-xs focus:border-accent focus:outline-none"
+            >
+              {PAGE_SIZE_OPTIONS.map(n => <option key={n} value={n}>每页 {n} 条</option>)}
+            </select>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              disabled={page === 0}
+              onClick={() => setPage(p => Math.max(0, p - 1))}
+              className="rounded-btn border border-border px-2 py-1 text-xs disabled:opacity-40 hover:text-accent"
+            >
+              上一页
+            </button>
+            <span className="px-2 tabular-nums text-muted">{page + 1} / {totalPages}</span>
+            <button
+              disabled={page + 1 >= totalPages}
+              onClick={() => setPage(p => p + 1)}
+              className="rounded-btn border border-border px-2 py-1 text-xs disabled:opacity-40 hover:text-accent"
+            >
+              下一页
+            </button>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5 text-xs text-muted">
           <Play className="size-3" /> 提示：点击「查看结果」会在回测页回放当时的完整结果快照；「重跑」用相同配置生成新任务。
         </div>
       </main>

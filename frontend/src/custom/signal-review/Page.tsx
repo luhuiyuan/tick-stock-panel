@@ -603,7 +603,7 @@ export function SignalReview() {
   const currentName = signals.find(s => s.id === currentId)?.name ?? '信号'
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div className="flex h-full min-h-0 flex-col bg-base">
       <PageHeader
         title="信号收益回测"
         subtitle="基于全市场真实历史数据 · 看信号触发后到底有没有用"

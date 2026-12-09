@@ -226,7 +226,7 @@ export function FilterReview() {
   const downTotal = summary?.rows.find(r => r.state === 'DOWN')?.total ?? 0
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div className="flex h-full min-h-0 flex-col bg-base">
       <PageHeader
         title="过滤规则验证"
         subtitle="以全市场 L0 波段为机会全集 · 看每条规则会放走多少上涨、躲掉多少下跌"
