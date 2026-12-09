@@ -25,8 +25,7 @@ def _baseline(data_dir):
         'closing_value': 10.0, 'value_source': 'market_close',
     }).with_columns(pl.col('listed_sessions').cast(pl.Int32)).write_parquet(facts_path)
     calendar = [day.isoformat() for day in days]
-    rules = {'min_events': 1, 'min_days': 1, 'min_coverage': 0.9, 'min_excess': 0.0,
-             'min_hit_rate': 0.5, 'min_segment_days': 1, 'min_supporting_segments': 1}
+    rules = {'min_events': 1, 'min_days': 1, 'min_coverage': 0.9, 'min_segment_days': 1}
     manifest.write_text(json.dumps({
         'format': SIGNAL_FORMAT, 'facts': facts_path.relative_to(data_dir).as_posix(),
         'sha256': dependency_digest(facts_path), 'sources': dict.fromkeys(

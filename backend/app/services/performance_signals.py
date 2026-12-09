@@ -34,7 +34,7 @@ class FrozenSignalBaseline:
     local_limit_rights_sha256: str | None = None
 
     def snapshot(self) -> tuple[str, dict]:
-        from app.backtest.signal_assessment import SignalAssessmentRules
+        from app.backtest.signal_assessment import rules_from
         from app.backtest.signal_thresholds import ScanRules
 
         if (not self.provenance.strip() or not Path(self.facts).suffix == '.parquet'
@@ -43,17 +43,21 @@ class FrozenSignalBaseline:
         calendar = [date.fromisoformat(day) for day in self.calendar]
         if not calendar or calendar != sorted(set(calendar)):
             raise ValueError('历史交易日历未冻结或无效')
-        ranges = []
         for phase in (self.assessment, self.scan):
             train, segments, rules = _phase(phase)
-            if (train not in calendar or not segments or train >= segments[0][0]
+            rules_from(rules)
+            if (not segments
                     or any(a not in calendar or b not in calendar or a > b for a, b in segments)
-                    or any(a[1] >= b[0] for a, b in pairwise(segments))
-                    or SignalAssessmentRules(**rules).min_supporting_segments > len(segments)):
+                    or any(a[1] >= b[0] for a, b in pairwise(segments))):
                 raise ValueError('初检和扫参窗口必须在冻结日历内')
-            ranges.append((train, segments[-1][1]))
-        if ranges[0][1] >= ranges[1][0]:
-            raise ValueError('扫参研究窗口必须独立于基础初检')
+            if train is None:
+                # 初检是整段描述统计：指标预热用窗口外行情，不再从窗口里扣训练段。
+                if not self.local:
+                    raise ValueError('正式初检基准必须冻结训练段')
+            elif train not in calendar or train >= segments[0][0]:
+                raise ValueError('初检和扫参的训练段必须早于其后的评估段')
+        # 初检现在是描述统计（预热后整段），不再独占数据；扫参只需在自己的训练段与
+        # 复核段之间保持隔离，上面的 train < 首个验证段 已覆盖这一点。
         ScanRules(**self.scan['limits'])
         raw = {'facts': self.facts, 'dependencies': {self.facts: self.sha256}, 'provenance': self.provenance,
                'calendar': self.calendar, 'assessment': self.assessment, 'scan': self.scan}
@@ -71,7 +75,9 @@ class FrozenSignalBaseline:
 
 
 def _phase(data):
-    return (date.fromisoformat(data['train_start']),
+    """初检不再切训练段（整段统计），`train_start` 允许为空；扫参仍必须给定起点。"""
+    start = data.get('train_start')
+    return (date.fromisoformat(start) if start else None,
             [(date.fromisoformat(a), date.fromisoformat(b)) for a, b in data['validation_segments']], data['rules'])
 
 
@@ -115,6 +121,44 @@ class SignalJobs:
                 dispatched += self._enqueue(db, 'signal_assessment', config)
             db.commit()
             return dispatched
+
+    def assess(self, entry, baseline: FrozenSignalBaseline) -> dict:
+        """用户在列表上手动发起一次初检; 每次都新建任务, 以保留历史报告。"""
+        from uuid import uuid4
+
+        from app.services.backtest_job_store import now
+
+        kind, key, name, daily, payload = entry
+        if kind != 'signal':
+            raise ResearchConflictError('该对象不是信号')
+        if not daily:
+            raise ResearchConflictError('分钟信号仅支持手动回测，不运行初检')
+        if payload.get('enabled') is False:
+            raise ResearchConflictError('该信号已停用，未运行初检')
+        version, locked = baseline.snapshot()
+        PerformanceCatalog(self.store)
+        with self.store.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('INSERT OR REPLACE INTO performance_signal_baseline VALUES (1,?)', (version,))
+            sequence = PerformanceCatalog._record(db, entry, None)
+            prior = db.execute('SELECT job_id FROM performance_signal_checks WHERE sequence=?', (sequence,)).fetchone()
+            if prior is not None:
+                state = db.execute('SELECT state FROM jobs WHERE id=?', (prior[0],)).fetchone()
+                if state is not None and state[0] in ('queued', 'running', 'cancelling'):
+                    db.rollback()
+                    return {'job_id': prior[0], 'status': state[0], 'reused': True}
+            config = {'sequence': sequence, 'signal_id': key, 'name': name, 'baseline_version': version,
+                      'baseline': locked, 'signal': {**payload, 'id': key, 'name': name}}
+            job_id = uuid4().hex[:20]
+            db.execute('''INSERT INTO jobs (id,request_key,kind,state,config,created_at)
+                VALUES (?,?,?,'queued',?,?)''',
+                (job_id, f"{signal_key('signal_assessment', sequence)}:manual:{uuid4().hex[:12]}",
+                 'signal_assessment', json.dumps(config, allow_nan=False, ensure_ascii=False), now()))
+            db.execute('''INSERT INTO performance_signal_checks(sequence,job_id,baseline,reason)
+                VALUES (?,?,?,NULL) ON CONFLICT(sequence) DO UPDATE SET
+                job_id=excluded.job_id,baseline=excluded.baseline''', (sequence, job_id, version))
+            db.commit()
+        return {'job_id': job_id, 'status': 'queued', 'reused': False}
 
     @staticmethod
     def _enqueue(db, kind, config):
@@ -182,9 +226,9 @@ class SignalJobs:
                     if (not entry or not entry[3] or entry[4].get('enabled') is False
                             or PerformanceCatalog.signal_fingerprint(entry, locked_baseline) != source[2]):
                         raise ResearchConflictError('信号已变更、停用或归档，请等待新版本初检')
-                    if metrics.get('outcome') != 'passed' or not identify_thresholds(config['signal']):
-                        raise ResearchConflictError('只有初检达标且存在明确数值门槛的信号可以扫参')
-                    self._enqueue(db, 'signal_scan', {**config, 'initial_direction': metrics['direction']})
+                    if (metrics.get('outcome') not in {'ok'} or not identify_thresholds(config['signal'])):
+                        raise ResearchConflictError('只有样本充足且存在明确数值门槛的信号可以扫参')
+                    self._enqueue(db, 'signal_scan', config)
                     existing = db.execute('SELECT id,state FROM jobs WHERE request_key=?', (key,)).fetchone()
                 jobs.append({'version': str(sequence), 'job_id': existing[0], 'status': existing[1]})
             db.commit()
@@ -194,7 +238,7 @@ class SignalJobs:
 def run_signal_job(kind, config, data_dir, progress, cancel_event, *, detail_path=None):
     import polars as pl
 
-    from app.backtest.signal_assessment import SignalAssessmentRules, assess_signal
+    from app.backtest.signal_assessment import assess_signal, rules_from
     from app.backtest.signal_thresholds import ScanRules, scan_thresholds
 
     if kind not in SIGNAL_JOB_KINDS:
@@ -210,9 +254,8 @@ def run_signal_job(kind, config, data_dir, progress, cancel_event, *, detail_pat
     if signal.get('factors') or any(atom and atom.get('factors') for atom in signal.get('atoms', {}).values()):
         return {'status': 'insufficient_data', 'reason': '基准未校验自定义因子版本'}
     calendar = [date.fromisoformat(d) for d in locked['calendar']]
-    args = {'train_start': start, 'validation_segments': segments, 'rules': SignalAssessmentRules(**rules)}
+    args = {'train_start': start, 'validation_segments': segments, 'rules': rules_from(rules)}
     expr = None
-    diagnostics = None
     if kind == 'signal_assessment':
         expr = custom_signals.build_expressions([signal], catalog=signal.get('atoms', {})).get(
             custom_signals.resolve_column(signal),
@@ -220,34 +263,71 @@ def run_signal_job(kind, config, data_dir, progress, cancel_event, *, detail_pat
         if expr is None:
             return {'status': 'insufficient_data', 'reason': '冻结基准缺少可复现的信号输入字段'}
     from app.services import local_signal_limits as local_limits
+    from app.strategy.strict_signal_data import EVENT_FIELDS, MARKET_FIELDS
     from app.services.xdxr_ref import REL_PATH
 
-    roots = set(expr.meta.root_names()) if expr is not None else set()
-    use_limits = (locked.get('local') and locked.get('local_limit_policy') == local_limits.POLICY
-                  and signal.get('id') in local_limits.SIGNALS and bool(roots & local_limits.LIMITS)
-                  and roots <= (set(local_limits.BARS) | local_limits.LIMITS)
-                  and all(not cond.get('leftDays') and not cond.get('rightDays')
-                          for cond in signal.get('conditions', ()))
-                  and not signal.get('expr') and not signal.get('data_contract'))
-    rights_digest = locked.get('local_limit_rights_sha256') if use_limits else None
-    if use_limits:
-        if rights_digest:
-            verify_dependencies(data_dir, {REL_PATH: rights_digest})
+    roots = set(expr.meta.root_names()) if expr is not None else local_feature_roots(signal)
+    # 限价/严格封板事实都是 base 列, 只看显式引用不够: uf_* 因子的依赖闭包也要算进来。
+    needed_roots = _dependency_closure(roots)
+    fact_fields = set(local_limits.LIMITS) | EVENT_FIELDS | MARKET_FIELDS
+    available = set(pl.read_parquet_schema(data_dir / locked['facts']))
+    missing_facts = sorted((needed_roots & fact_fields) - available)
+    needs_facts = bool(missing_facts)
+    allow_facts = locked.get('local') and locked.get('local_limit_policy') == local_limits.POLICY
+    if needs_facts and not allow_facts:
+        return {'status': 'insufficient_data',
+                'reason': f'冻结基准缺少字段且未声明推算限价口径: {"、".join(missing_facts[:4])}'}
+    rights_digest = locked.get('local_limit_rights_sha256') if (allow_facts and needs_facts) else None
+    if rights_digest:
+        verify_dependencies(data_dir, {REL_PATH: rights_digest})
+    fact_frames = None
+    inference = None
+    if locked.get('local') and needs_facts:
+        from app.services import local_limit_facts
+
         progress({'stage': 'prepare_local_limit_prices'})
-        panel, diagnostics = local_limits.prepare(
-            data_dir / locked['facts'], data_dir / REL_PATH if rights_digest else None,
-            expr, calendar, start, segments, cancel_event,
-        )
+        try:
+            facts = local_limit_facts.ensure(
+                data_dir, locked['facts'], locked['dependencies'][locked['facts']],
+                calendar, rights_digest, progress=progress, cancel_event=cancel_event,
+            )
+        except RuntimeError:
+            return {'error': 'cancelled'}
+        fact_frames = facts.load(needed_roots)
+        inference = facts.diagnostics(calendar, start, segments)
+        inference['strict_derived'] = bool(needed_roots & (EVENT_FIELDS | MARKET_FIELDS))
+    panel = pl.read_parquet(data_dir / locked['facts']).sort('symbol', 'date')
+    if cancel_event.is_set():
+        return {'error': 'cancelled'}
+    if locked.get('local'):
+        panel = extend_panel_with_history(panel, data_dir, calendar, [signal])
         if cancel_event.is_set():
             return {'error': 'cancelled'}
-        if panel is None:
-            return {'status': 'insufficient_data', 'reason': '冻结日线缺少限价推算所需的行情字段'}
-    else:
-        panel = pl.read_parquet(data_dir / locked['facts']).sort('symbol', 'date')
+        if fact_frames is not None:
+            fact_frame, market_frame = fact_frames
+            panel = panel.join(fact_frame, on=['symbol', 'date'], how='left', maintain_order='left')
+            panel = panel.join(market_frame, on='date', how='left', maintain_order='left')
         if cancel_event.is_set():
             return {'error': 'cancelled'}
-        if locked.get('local'):
-            panel = local_signal_features(panel, [signal], trading_dates=calendar)
+        # 预热行也要有交易日序号, 否则严格契约的窗口完整性会在窗口前段整段变未知;
+        # 只补日历之前的日期, 日历之后的异常行仍保持未知 (fail-closed)。
+        trading_dates = calendar
+        extra = sorted(day for day in set(panel['date'].to_list()) - set(calendar)
+                       if day < calendar[0])
+        if extra:
+            trading_dates = [*extra, *calendar]
+        panel = local_signal_features(panel, [signal], trading_dates=trading_dates)
+        # 窗口首日的触发边沿要参考窗口前最后一根的信号真值: 否则前一天已经为真的持续信号
+        # 会被当成新的触发。只有初检需要 (扫参的评估段不从窗口首日开始)。
+        if expr is not None:
+            panel = attach_previous_signal(panel, expr, calendar[0])
+        # 预热行只参与滚动窗口计算, 评估/扫参只认冻结日历内的交易日;
+        # 日历之后的异常行仍原样交给评估器 fail-closed。
+        panel = panel.filter(pl.col('date') >= calendar[0])
+    if expr is not None and not roots <= set(panel.columns):
+        missing = sorted(roots - set(panel.columns))
+        return {'status': 'insufficient_data',
+                'reason': f'冻结基准缺少可复现的信号输入字段: {"、".join(missing[:4])}'}
     detail_rows = None
 
     def save_events(events):
@@ -261,15 +341,18 @@ def run_signal_job(kind, config, data_dir, progress, cancel_event, *, detail_pat
         args['on_events'] = save_events
     progress({'stage': kind})
     if kind == 'signal_scan':
-        result = scan_thresholds(signal, panel, calendar, limits=ScanRules(**phase['limits']),
-                                 initial_direction=config['initial_direction'], **args)
-    elif diagnostics is not None:
-        result = assess_signal(panel, calendar, **args)
-        result['limit_inference'] = diagnostics
+        result = scan_thresholds(signal, panel, calendar, limits=ScanRules(**phase['limits']), **args)
     else:
-        if not roots <= set(panel.columns):
-            return {'status': 'insufficient_data', 'reason': '冻结基准缺少可复现的信号输入字段'}
-        result = assess_signal(panel.with_columns(expr.alias('signal')), calendar, **args)
+        # 因子/指标列只用于求信号布尔值; 评估阶段仅需事实列, 先裁列以压低峰值内存。
+        from app.strategy.strict_signal_data import MARKET_INDEX
+
+        facts = [name for name in ('symbol', 'date', 'eligible', 'entry_open', 'closing_value',
+                                   MARKET_INDEX, 'signal_prev')
+                 if name in panel.columns]
+        panel = panel.with_columns(expr.alias('signal')).select([*facts, 'signal'])
+        result = assess_signal(panel, calendar, **args)
+        if inference is not None:
+            result['limit_inference'] = inference
     if cancel_event.is_set():
         return {'error': 'cancelled'}
     verify_dependencies(data_dir, locked['dependencies'])
@@ -291,36 +374,131 @@ def signal_job_summary(kind, config, result):
         from app.services.local_signal_limits import describe
 
         reason = ' '.join(filter(None, (reason, describe(inference))))
-    return {'outcome': result['status'], 'reason': reason, 'direction': result.get('direction'),
+    return {'outcome': result['status'], 'reason': reason,
             'primary': result.get('validation', {}).get('3'), 'trigger_detail_rows': result.get('trigger_detail_rows'),
-            'horizons': result.get('validation'),
-            'can_scan': result['status'] == 'passed' and bool(identify_thresholds(config['signal']))}
+            'horizons': result.get('validation'), 'samples': result.get('samples'),
+            'segments': result.get('segments'),
+            'can_scan': result['status'] == 'ok' and bool(identify_thresholds(config['signal']))}
 
 
-# Only reviewed built-ins whose dependencies can be derived from locked local bars.
-_LOCAL_BAR_FACTORS = frozenset({
-    'amount_ratio_5d', 'distance_to_high_60d', 'a158_kmid', 'a158_min_60',
-    'history_gap_support_count19', 'history_double_amount_support_count19',
-    'history_peak_amount_support_count19',
-})
+# 本机研究基准只冻结行情与少量事实列; 其余信号输入按需补算。
+# 因子只要注册在案 (built-in / uf_* 自定义 / cf_* 复合) 且依赖闭合到基准列, 就走统一物化管线,
+# 不再维护一份手工白名单——白名单会让新因子默认"缺字段"。
+_FEATURE_WARMUP_MAX = 200
+_FEATURE_WARMUP_MIN = 5
+
+
+def local_feature_roots(signal: dict) -> set[str]:
+    """信号表达式引用的全部根列 (复合信号按内联后的原子展开)。"""
+    return {root for expr in custom_signals.build_expressions(
+        [signal], catalog=signal.get('atoms', {}),
+    ).values() for root in expr.meta.root_names()}
+
+
+def _dependency_closure(roots: set[str]) -> set[str]:
+    """根列 + 注册表因子依赖闭包; 用于判断是否真的需要推算限价/封板事实。"""
+    from app.factors.registry import factor_dependencies, get_factor
+
+    factors = {name for name in roots if get_factor(name) is not None}
+    return set(roots) | (set(factor_dependencies(factors)) if factors else set())
+
+
+def local_feature_warmup(roots, extra: int = 0) -> int:
+    """该信号在本机基准上需要的预热根数 (行情窗口 + 指标窗口 + 契约窗口)。"""
+    from app.factors.registry import factor_warmup_bars
+
+    bars = 1
+    for name in roots:
+        try:
+            bars = max(bars, factor_warmup_bars({name}))
+        except (ValueError, KeyError):
+            continue
+    return max(_FEATURE_WARMUP_MIN, min(_FEATURE_WARMUP_MAX, bars + extra))
+
+
+def extend_panel_with_history(panel, data_dir, calendar, signals):
+    """补一段评估窗口之前的历史, 仅供指标/因子预热。
+
+    本机基准只冻结评估区间内的行情, 而 ma20 / ts_mean(amount,60) / 99 日窗口
+    等指标需要区间前的历史; 不补则窗口前段整列为空, 信号在那一段无法判定。
+    返回的帧包含日历外的日期, 调用方必须在评估前裁回 `calendar`。
+    """
+    import polars as pl
+
+    from app.parquet import scan_enriched_parquet
+
+    if panel.is_empty() or 'date' not in panel.columns or not calendar:
+        return panel
+    roots = {root for signal in signals for root in local_feature_roots(signal)}
+    bars = local_feature_warmup(roots, extra=2)
+    if bars <= 1:
+        return panel
+    from app.services.local_performance_baseline import available_days
+
+    first = calendar[0]
+    prior = [day for day in available_days(data_dir) if date.fromisoformat(day) < first][-bars:]
+    if not prior:
+        return panel
+    root = data_dir / 'kline_daily_enriched'
+    files = [root / f'date={day}' / 'part.parquet' for day in prior]
+    files = [path for path in files if path.is_file()]
+    if not files:
+        return panel
+    schema = scan_enriched_parquet(files[:1], hive_partitioning=False, parallel='none').collect_schema()
+    fields = [name for name in ('symbol', 'date', 'open', 'high', 'low', 'close', 'volume', 'amount',
+                                'raw_close', 'raw_high', 'raw_low', 'turnover_rate', 'quote_ts',
+                                'consecutive_limit_ups', 'consecutive_limit_downs') if name in schema]
+    history = (scan_enriched_parquet(files, hive_partitioning=False, parallel='none')
+               .select(fields).collect(engine='streaming'))
+    if history.is_empty():
+        return panel
+    history = history.filter(pl.col('symbol').is_in(panel['symbol'].unique().to_list()))
+    history = history.with_columns(
+        pl.col('open').alias('entry_open'), pl.col('close').alias('closing_value'),
+        pl.all_horizontal([pl.col(c).is_finite() & (pl.col(c) > 0) for c in ('open', 'close')])
+        .fill_null(False).alias('eligible'),
+    )
+    shared = [name for name in panel.columns if name in history.columns]
+    return pl.concat([history.select(shared), panel], how='diagonal_relaxed').sort('symbol', 'date')
+
+
+def attach_previous_signal(panel, expr, first_day: date):
+    """把冻结窗口之前最后一根 K 线的信号真值挂到同一条股票上。
+
+    评估器判断"触发"靠信号真值的上升沿，窗口第一根没有前值可比较。若不补，
+    一个在窗口之前就已成立的持续信号会在窗口首日被误记成一次新触发。
+    """
+    import polars as pl
+
+    prior = panel.filter(pl.col('date') < first_day)
+    if prior.is_empty():
+        return panel
+    latest = (prior.sort('date').with_columns(expr.alias('signal'))
+              .group_by('symbol', maintain_order=True)
+              .agg(pl.col('signal').last().alias('signal_prev')))
+    return panel.join(latest, on='symbol', how='left', maintain_order='left')
 
 
 def local_signal_features(panel, signals, *, trading_dates=None):
-    from app.factors.registry import factor_dependencies
+    from app.factors.registry import factor_dependencies, get_factor
     from app.indicators.pipeline import INDICATOR_COLUMNS, compute_indicators
     from app.strategy.scoring import materialize_scoring_columns
-    from app.strategy.strict_signal_data import MARKET_INDEX, attach_calendar
+    from app.strategy.strict_signal_data import MARKET_FIELDS, MARKET_INDEX, attach_calendar
 
-    roots = {root for signal in signals for expr in custom_signals.build_expressions(
-        [signal], catalog=signal.get('atoms', {}),
-    ).values() for root in expr.meta.root_names()}
-    factors = (roots & _LOCAL_BAR_FACTORS) - set(panel.columns) if trading_dates is not None else set()
+    if trading_dates is None:
+        return panel
+    roots = {root for signal in signals for root in local_feature_roots(signal)}
+    columns = set(panel.columns)
+    # 注册表已知、非 base 列 (base 列必须由基准自带) 且当前缺失 → 需要物化。
+    factors = {name for name in roots - columns
+               if (spec := get_factor(name)) is not None and spec.kind != 'base'}
     inputs = roots | factor_dependencies(factors)
-    if trading_dates is not None and MARKET_INDEX in inputs:
+    if MARKET_INDEX in inputs:
         panel = attach_calendar(panel, trading_dates)
     needed = (inputs & INDICATOR_COLUMNS) - set(panel.columns)
     if needed:
         panel = compute_indicators(panel, needed=needed, assume_sorted=True)
     available = set(panel.columns)
-    ready = {name for name in factors if factor_dependencies({name}) <= available}
+    # 严格市场事实由 prepare_context 在物化内部补齐 (缺失时补空列), 不阻止入列。
+    ready = {name for name in factors if (factor_dependencies({name}) - MARKET_FIELDS) <= available}
     return materialize_scoring_columns(panel, ready) if ready else panel

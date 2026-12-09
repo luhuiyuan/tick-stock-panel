@@ -9,6 +9,7 @@ from typing import Any
 
 from app.services.backtest_job_store import ACTIVE, STRATEGY_ASSESSMENT_KEY_PREFIX, BacktestJobStore
 from app.services.performance_catalog import PerformanceCatalog, collect_objects
+from app.services.performance_queue import ResearchConflictError
 
 STRATEGY_ASSESSMENT_NOTICE = (
     "已使用本机日线运行全量策略回测；历史股票资格、ST、停牌及退市估值事实未核验，"
@@ -40,11 +41,14 @@ class PerformanceStrategyJobs:
         data_revisions: dict[str, str] | None = None,
         limit: int = 10,
         formal_inputs: dict | None = None,
+        exact: bool = False,
+        pinned: bool = False,
     ) -> int:
         """Bound automatic checks; a correction rechecks the same window and retains the old report."""
         PerformanceCatalog(self.store).reconcile(objects, kind="strategy")
         with self.store.connection() as db:
-            rows = db.execute("""SELECT v.sequence,c.object_id,v.fingerprint,p.job_id,j.config,p.baseline,j.state
+            rows = db.execute("""SELECT v.sequence,c.object_id,v.fingerprint,p.job_id,j.config,
+                j.data_revisions,p.baseline,j.state
                 FROM performance_current c JOIN performance_versions v ON v.sequence=c.sequence
                 LEFT JOIN performance_strategy_checks p ON p.sequence=v.sequence
                 LEFT JOIN jobs j ON j.id=p.job_id
@@ -59,7 +63,7 @@ class PerformanceStrategyJobs:
         from app.backtest.strategy import StrategyBacktestConfig
         from app.backtest.worker import encode_backtest_config
 
-        for sequence, object_id, fingerprint, prior_job, prior_config, prior_baseline, state in rows:
+        for sequence, object_id, fingerprint, prior_job, prior_config, prior_revisions_raw, prior_baseline, state in rows:
             if state in ACTIVE:
                 continue
             if dispatched >= available:
@@ -90,10 +94,15 @@ class PerformanceStrategyJobs:
                     if prior_job is None:
                         self._record_no_data(sequence)
                     continue
-                config = previous if previous and FORMAL_INPUT not in previous else encode_backtest_config(
+                revisions_changed = (json.loads(prior_revisions_raw) if prior_revisions_raw else {}) != job_revisions
+                config = previous if (
+                    previous and FORMAL_INPUT not in previous
+                    and (not revisions_changed or not pinned)
+                ) else encode_backtest_config(
                     StrategyBacktestConfig(
                         strategy_id=object_id, symbols=None,
-                        start=max(earliest, latest - timedelta(days=STRATEGY_DEFAULT_DAYS)), end=latest,
+                        start=earliest if exact else max(earliest, latest - timedelta(days=STRATEGY_DEFAULT_DAYS)),
+                        end=latest,
                         matching="open_t+1", mode="full", price_basis="qfq",
                     ),
                 )
@@ -154,6 +163,59 @@ class PerformanceStrategyJobs:
             db.execute("UPDATE performance_strategy_checks SET job_id=?,baseline=?,reason=? WHERE sequence=? AND job_id=?",
                        (retried["id"], baseline, FORMAL_NOTICE if formal else STRATEGY_ASSESSMENT_NOTICE, sequence, job_id))
         return {"job_id": retried["id"], "status": retried["state"], "reused": False}
+
+    def assess(self, object_id: str, *, earliest: date | None, latest: date | None,
+               data_revisions: dict[str, str] | None = None, exact: bool = False) -> dict:
+        """用户在列表上手动发起一次策略初检; 每次新建任务并保留旧报告。"""
+        from uuid import uuid4
+
+        from app.backtest.strategy import StrategyBacktestConfig
+        from app.backtest.worker import encode_backtest_config
+
+        with self.store.connection() as db:
+            row = db.execute("""SELECT v.sequence,v.fingerprint,p.job_id,j.config,j.state
+                FROM performance_current c JOIN performance_versions v ON v.sequence=c.sequence
+                LEFT JOIN performance_strategy_checks p ON p.sequence=v.sequence
+                LEFT JOIN jobs j ON j.id=p.job_id
+                WHERE c.kind='strategy' AND c.object_id=?""", (object_id,)).fetchone()
+        if row is None:
+            raise ResearchConflictError("该策略没有当前计算版本")
+        sequence, fingerprint, prior_job, prior_config, state = row
+        if state in ACTIVE:
+            return {"job_id": prior_job, "status": state, "reused": True}
+        previous = json.loads(prior_config) if prior_config else {}
+        same_window = bool(
+            previous and (FORMAL_INPUT in previous or (
+                earliest is not None and latest is not None
+                and previous.get('start') == earliest.isoformat()
+                and previous.get('end') == latest.isoformat()
+            ))
+        )
+        if same_window:
+            config = previous
+            revisions = {} if FORMAL_INPUT in previous else dict(data_revisions or {})
+        else:
+            if earliest is None or latest is None or earliest > latest:
+                raise ResearchConflictError("没有可用的本机日线数据，无法运行策略初检")
+            config = encode_backtest_config(StrategyBacktestConfig(
+                strategy_id=object_id, symbols=None,
+                start=earliest if exact else max(earliest, latest - timedelta(days=STRATEGY_DEFAULT_DAYS)),
+                end=latest,
+                matching="open_t+1", mode="full", price_basis="qfq",
+            ))
+            revisions = dict(data_revisions or {})
+        baseline = self._baseline(sequence, fingerprint, config, revisions)
+        job = self.store.create(
+            request_key=f"{self.request_key(sequence, baseline)}:manual:{uuid4().hex[:12]}",
+            kind="strategy", config=config, data_revisions=revisions,
+        )
+        with self.store.connection() as db:
+            db.execute("""INSERT INTO performance_strategy_checks(sequence,job_id,baseline,reason)
+                VALUES (?,?,?,?) ON CONFLICT(sequence) DO UPDATE SET
+                job_id=excluded.job_id,baseline=excluded.baseline,reason=excluded.reason""",
+                (sequence, job["id"], baseline,
+                 FORMAL_NOTICE if FORMAL_INPUT in config else STRATEGY_ASSESSMENT_NOTICE))
+        return {"job_id": job["id"], "status": job["state"], "reused": False}
 
     def _current_sequence_for_version(self, sequence: int) -> int | None:
         with self.store.connection() as db:

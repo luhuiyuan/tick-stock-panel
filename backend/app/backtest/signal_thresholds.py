@@ -60,16 +60,19 @@ def coarse_points(threshold: Threshold, eligible_training_operand: pl.Series) ->
                                               for q in (.10, .25, .50, .75, .90))}))
 
 
-def refine_points(coarse_training_scores: Mapping[float, float | None], minimum: float) -> tuple[float, ...]:
-    """Refine only adjacent points meeting the same frozen training criterion."""
+def refine_points(coarse_training_scores: Mapping[float, float | None]) -> tuple[float, ...]:
+    """Refine only adjacent points whose training averages agree in sign."""
     points = sorted(coarse_training_scores)
     midpoints = set()
     for lo, hi in pairwise(points):
-        scores = (coarse_training_scores[lo], coarse_training_scores[hi])
-        if all(s is not None and math.isfinite(s) and s >= minimum for s in scores):
-            midpoint = lo / 2 + hi / 2
-            if lo < midpoint < hi:
-                midpoints.add(midpoint)
+        left, right = coarse_training_scores[lo], coarse_training_scores[hi]
+        if left is None or right is None or not (math.isfinite(left) and math.isfinite(right)):
+            continue
+        if (left > 0) != (right > 0):
+            continue
+        midpoint = lo / 2 + hi / 2
+        if lo < midpoint < hi:
+            midpoints.add(midpoint)
     return tuple(sorted(midpoints))
 
 
@@ -100,14 +103,14 @@ class ScanRules:
 def scan_thresholds(
     signal: dict, facts: pl.DataFrame, calendar: Sequence[date], *, train_start: date,
     validation_segments: Sequence[tuple[date, date]], rules: SignalAssessmentRules,
-    limits: ScanRules, initial_direction: int,
+    limits: ScanRules,
 ) -> dict:
     """Search training facts, freeze a bounded shortlist, then independently review it once."""
     thresholds = identify_thresholds(signal)[:limits.max_thresholds]
     if not thresholds:
         return {"status": "not_applicable", "trials": 0, "variants": []}
-    if initial_direction not in (-1, 1) or not validation_segments or "eligible" not in facts.columns:
-        raise ValueError("扫参缺少初检方向、历史资格或独立复核窗口")
+    if not validation_segments or "eligible" not in facts.columns:
+        raise ValueError("扫参缺少历史资格或独立复核窗口")
     facts = facts.sort("symbol", "date")
     training = facts.filter(pl.col("date") < validation_segments[0][0])
     tests: dict[tuple[tuple[int, float], ...], dict] = {}
@@ -120,14 +123,15 @@ def scan_thresholds(
         return assess_signal(panel.with_columns(expr.alias("signal")), calendar, train_start=train_start,
                              validation_segments=validation_segments, rules=rules, training_only=training_only)
 
-    def measure(changes):
+    def mean_train(changes):
+        """Signed training-segment mean; None means the variant has too few events to compare."""
         if changes not in tests:
             tests[changes] = evaluate(training, changes, True)
         result = tests[changes]
-        return abs(result["train"]["excess"]) if result["status"] == "scored" else None
+        return result["train"]["mean"] if result["status"] == "scored" else None
 
     def supported(value):
-        return value is not None and value > rules.min_excess
+        return value is not None
 
     choices = {}
     singles = set()
@@ -140,30 +144,28 @@ def scan_thresholds(
         points = coarse_points(threshold, values)
         def key(value, original=threshold.original, index=index):
             return () if value == original else ((index, value),)
-        scores = {value: measure(key(value)) for value in points}
-        direction = {value: tests[key(value)]["direction"] for value in points}
+        scores = {value: mean_train(key(value)) for value in points}
         stable = set()
         for lo, hi in pairwise(points):
-            if supported(scores[lo]) and supported(scores[hi]) and direction[lo] == direction[hi]:
+            if supported(scores[lo]) and supported(scores[hi]) and (scores[lo] > 0) == (scores[hi] > 0):
                 stable.update((lo, hi))
-                for mid in refine_points({lo: scores[lo], hi: scores[hi]}, rules.min_excess):
+                for mid in refine_points({lo: scores[lo], hi: scores[hi]}):
                     candidate = key(mid)
-                    if supported(measure(candidate)) and tests[candidate]["direction"] == direction[lo]:
+                    if supported(score := mean_train(candidate)) and (score > 0) == (scores[lo] > 0):
                         stable.add(mid)
         valid = [key(value) for value in stable if key(value)]
         if valid:
             singles.update(valid)
-            choices[index] = min(valid, key=lambda item: (-measure(item), item))[0]
+            choices[index] = min(valid, key=lambda item: (-abs(mean_train(item)), item))[0]
 
     shortlist = set(singles)
     pairs = combinations(sorted(choices.values()), 2)
     for pair in islice(pairs, limits.max_pairs):
-        if supported(measure(pair)):
+        if supported(mean_train(pair)):
             shortlist.add(pair)
-    locked = tuple(sorted(shortlist, key=lambda item: (-measure(item), item))[:limits.max_review])
+    locked = tuple(sorted(shortlist, key=lambda item: (-abs(mean_train(item)), item))[:limits.max_review])
     reviewed = []
     for changes in locked:
         result = evaluate(facts, changes, False)
-        reviewed.append({"thresholds": dict(changes), "assessment": result,
-                         "reversed": result["status"] == "passed" and result["direction"] != initial_direction})
+        reviewed.append({"thresholds": dict(changes), "assessment": result})
     return {"status": "completed", "trials": len(tests), "variants": reviewed}

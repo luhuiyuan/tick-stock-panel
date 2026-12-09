@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 
 from app.services.fs_utils import atomic_write_text
@@ -192,6 +193,36 @@ def set_realtime_quote_interval(interval: float) -> float:
 
 def get_minute_sync_enabled() -> bool:
     return load().get("minute_sync_enabled", False)
+
+
+# ── 回测表现研究的基准窗口 ────────────────────────────────
+# 只约束 performance-research 的初检/扫参/策略初检窗口，不改变策略回测手动入口。
+PERFORMANCE_BASELINE_RANGE_KEY = "performance_baseline_range"
+PERFORMANCE_BASELINE_DEFAULT_DAYS = 270
+PERFORMANCE_BASELINE_MAX_DAYS = 1500
+PERFORMANCE_BASELINE_MIN_DAYS = 100
+
+
+def _normalize_day(value: object) -> str | None:
+    text = str(value or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return None
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        return None
+
+
+def get_performance_baseline_range() -> tuple[str | None, str | None]:
+    raw = load().get(PERFORMANCE_BASELINE_RANGE_KEY)
+    if not isinstance(raw, dict):
+        return None, None
+    return _normalize_day(raw.get("start")), _normalize_day(raw.get("end"))
+
+
+def set_performance_baseline_range(start: str | None, end: str | None) -> tuple[str | None, str | None]:
+    save({PERFORMANCE_BASELINE_RANGE_KEY: {"start": _normalize_day(start), "end": _normalize_day(end)}})
+    return get_performance_baseline_range()
 
 
 STOCK_PREVIEW_DAILY_BARS_MAX = 2**53 - 1  # JavaScript 安全整数上限

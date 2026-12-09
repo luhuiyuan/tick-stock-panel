@@ -50,8 +50,7 @@ def test_local_limit_job_is_versioned_and_does_not_feed_formal_job(tmp_path):
         {'left': 'raw_close', 'op': '>=', 'right': 'field:limit_up_price'},
     ]}
     phase = {'train_start': str(days[21]), 'validation_segments': [[str(days[26]), str(days[29])]],
-             'rules': {'min_events': 1, 'min_days': 1, 'min_coverage': .5, 'min_excess': 0.,
-                       'min_hit_rate': .5, 'min_segment_days': 1, 'min_supporting_segments': 1}}
+             'rules': {'min_events': 1, 'min_days': 1, 'min_coverage': .5, 'min_segment_days': 1}}
     baseline = {'facts': p.name, 'dependencies': {p.name: dependency_digest(p)},
                 'calendar': [str(d) for d in days], 'assessment': phase,
                 'local_limit_policy': POLICY, 'local_limit_rights_sha256': dependency_digest(rights)}
@@ -70,3 +69,48 @@ def test_local_limit_job_is_versioned_and_does_not_feed_formal_job(tmp_path):
     rights.write_bytes(b'changed rights')
     with pytest.raises(ValueError, match='依赖已变化'):
         run()
+
+
+def test_local_strict_facts_are_derived_from_inferred_limits(tmp_path):
+    """引用严格封板事实/uf_* 因子的信号, 在本机基准上由推算限价派生后可评估。"""
+    days, rows = bars()
+    p = tmp_path / 'facts.parquet'
+    rows.write_parquet(p)
+    phase = {'train_start': str(days[21]), 'validation_segments': [[str(days[26]), str(days[29])]],
+             'rules': {'min_events': 1, 'min_days': 1, 'min_coverage': .5, 'min_segment_days': 1}}
+    baseline = {'facts': p.name, 'dependencies': {p.name: dependency_digest(p)},
+                'calendar': [str(d) for d in days], 'assessment': phase, 'local': True,
+                'local_limit_policy': POLICY, 'local_limit_rights_sha256': None}
+    for signal in (
+        {'id': 's_strict', 'conditions': [{'left': 'strict_close_limit', 'op': '==', 'right': 1}]},
+        # 内置虚拟因子: 依赖闭包含 limit_up_price, 验证"因子 → 事实"链路。
+        {'id': 's_factor', 'conditions': [{'left': 'broken_limit_count_20d', 'op': '>=', 'right': 1}]},
+    ):
+        result = run_signal_job('signal_assessment', {'baseline': baseline, 'signal': signal},
+                                tmp_path, lambda _: None, Event())
+        assert result['status'] != 'insufficient_data', result
+        if signal['id'] == 's_strict':
+            assert result['limit_inference']['strict_derived'] is True
+        assert result['limit_inference'] is not None
+    # 市场宽度事实同样可用：即便没有冷热相位, 涨停家数也应是已知数值。
+    from app.services import local_limit_facts as facts_mod
+    from app.services.performance_queue import dependency_digest as digest
+
+    key = facts_mod.cache_key(digest(p), None)
+    market = pl.read_parquet(facts_mod._paths(tmp_path, key)[1])
+    assert market['strict_market_limits'].max() == 1.0
+
+
+def test_formal_baseline_without_strict_fields_stays_insufficient(tmp_path):
+    days, rows = bars()
+    p = tmp_path / 'facts.parquet'
+    rows.write_parquet(p)
+    phase = {'train_start': str(days[21]), 'validation_segments': [[str(days[26]), str(days[29])]],
+             'rules': {'min_events': 1, 'min_days': 1, 'min_coverage': .5, 'min_segment_days': 1}}
+    baseline = {'facts': p.name, 'dependencies': {p.name: dependency_digest(p)},
+                'calendar': [str(d) for d in days], 'assessment': phase}
+    signal = {'id': 's_strict', 'conditions': [{'left': 'strict_close_limit', 'op': '==', 'right': 1}]}
+    result = run_signal_job('signal_assessment', {'baseline': baseline, 'signal': signal},
+                            tmp_path, lambda _: None, Event())
+    assert result['status'] == 'insufficient_data'
+    assert '未声明推算限价口径' in result['reason']

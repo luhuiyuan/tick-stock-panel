@@ -273,11 +273,11 @@ def test_plan_producer_only_uses_same_baseline_passing_originals(tmp_path):
         'exit_signals': [], 'stop_loss': None, 'take_profit': None, 'max_hold_days': 3,
         'trailing_stop': None, 'trailing_take_profit_activate': None, 'trailing_take_profit_drawdown': None,
     })
-    a = SignalEvidence('a', '1', 'v1', True, True, 'passed')
+    a = SignalEvidence('a', '1', 'v1', True, True, 'ok')
     b = replace(a, column='signal_b')
     inputs = [a, b, replace(a, column='signal_a'), replace(a, column='x', baseline='v0'),
               replace(a, column='y', original=False), replace(a, column='z', standard=False),
-              replace(a, column='w', status='not_passed')]
+              replace(a, column='w', status='insufficient_data')]
     options = dict(config=template, baseline='v1', template='frozen', batch='generated',
                    dependencies=locked['dependencies'], rules=SelectionRules(10, 4, 0, 0, .01, .05),
                    max_signals=2, max_pairs=1)
@@ -306,7 +306,7 @@ def test_local_research_plan_does_not_require_engine_snapshot(tmp_path):
                            'trailing_take_profit_drawdown': None, 'max_hold_days': 5},
     )
     plans = prepare_strategy_plans(
-        queue, [SignalEvidence('csg_a', '1', 'local:v1', False, True, 'passed')], config=config,
+        queue, [SignalEvidence('csg_a', '1', 'local:v1', False, True, 'ok')], config=config,
         baseline='local:v1', template='local-default', batch='local:v1',
         dependencies={'facts.parquet': dependency_digest(path)},
         rules=SelectionRules(1, 1, 0, 0, .01, .05), max_signals=1, max_pairs=0,

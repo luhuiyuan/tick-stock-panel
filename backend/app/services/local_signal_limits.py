@@ -1,13 +1,16 @@
-"""Price-limit estimates for the four ordinary local research assessments only."""
+"""本机研究用逐日涨停/跌停价推算 (policy: local-limit-default-non-st-v1)。
+
+只做推断: 不由当日价格或当前证券名称反推历史 ST 身份。自定义/复合/模板信号
+只要引用 limit_*_price 就共用同一口径; 结果由 local_limit_facts 落盘缓存。
+"""
 from __future__ import annotations
 
 import polars as pl
 
 from app.price_limits import polars_limit_price, polars_price_limit_pct
-from app.services.xdxr_ref import NEED, join_adj_events, xd_limit_price_expr, xd_ref_expr
+from app.services.xdxr_ref import join_adj_events, xd_limit_price_expr, xd_ref_expr
 
 POLICY = 'local-limit-default-non-st-v1'
-SIGNALS = frozenset({'limit_up', 'limit_down', 'broken_limit_up', 'limit_down_recovery'})
 LIMITS = frozenset({'limit_up_price', 'limit_down_price'})
 BARS = ('symbol', 'date', 'raw_close', 'raw_high', 'raw_low', 'open', 'close', 'volume')
 FACTS = ('symbol', 'date', 'eligible', 'entry_open', 'closing_value')
@@ -73,67 +76,6 @@ def infer_limits(frame: pl.DataFrame, rights: pl.DataFrame | None) -> pl.DataFra
     )
 
 
-def prepare(facts_path, rights_path, expr, calendar, start, segments, cancel_event):
-    """Project needed columns, computing whole symbol histories in bounded batches."""
-    c = pl.col
-    fields = list(dict.fromkeys((*BARS, *FACTS)))
-    facts = pl.scan_parquet(facts_path)
-    if not set(fields) <= set(facts.collect_schema()):
-        return None, None
-    lo, hi = calendar[0], segments[-1][1]
-    facts = facts.select(fields).filter(c('date').is_between(lo, hi))
-    rights = None
-    if rights_path is not None:
-        rights = pl.scan_parquet(rights_path)
-        if set(NEED) <= set(rights.collect_schema()):
-            rights = rights.select(NEED).filter(
-                c('trade_date').is_between(lo, hi) & (c('dividend').is_not_null() | c('prev_close').is_not_null()),
-            )
-        else:
-            rights = None
-    # Each bucket contains full per-symbol history; do not split by date.
-    train_end = calendar[calendar.index(segments[0][0]) - 1]
-    groups = [('train', start, train_end), *[(f'validation_{i}', a, b) for i, (a, b) in enumerate(segments, 1)]]
-    parts, diagnostics = [], []
-    for bucket in range(8):
-        if cancel_event.is_set():
-            return None, None
-        take = c('symbol').hash(seed=42) % 8 == bucket
-        rows = facts.filter(take).collect(engine='streaming')
-        if rows.is_empty():
-            continue
-        events = rights.filter(take).collect(engine='streaming') if rights is not None else None
-        panel = infer_limits(rows, events)
-        known = c('_limit_reason').is_in(COVERED)
-        for scope, a, b in groups:
-            diagnostics.extend(panel.filter(c('date').is_between(a, b)).group_by('_limit_reason').agg(
-                pl.len().alias('rows'), (known & c('_default_non_st')).sum().alias('default_non_st'),
-            ).with_columns(pl.lit(scope).alias('scope')).to_dicts())
-        # Retain warm-up states before train start: the existing evaluator uses
-        # the previous known signal, even if intervening rows were unknown.
-        parts.append(panel.select(*FACTS, pl.when(known).then(expr).alias('signal')))
-    if not parts:
-        return None, None
-    windows = {}
-    for scope, _, _ in groups:
-        reasons = {}
-        total = covered = default = 0
-        for row in diagnostics:
-            if row['scope'] != scope:
-                continue
-            count, reason = row['rows'], row['_limit_reason']
-            total += count
-            default += row['default_non_st']
-            if reason in COVERED:
-                covered += count
-            else:
-                reasons[reason] = reasons.get(reason, 0) + count
-        windows[scope] = {'rows': total, 'covered': covered, 'coverage': covered / total if total else None,
-                          'default_non_st': default, 'default_non_st_share': default / covered if covered else None,
-                          'unknown': reasons}
-    return pl.concat(parts, rechunk=False), {'policy': POLICY, 'windows': windows}
-
-
 def describe(inference):
     labels = {'bad_bar': '行情无效', 'not_20_prior_bars': '历史日线不足20根',
               'missing_previous': '缺昨收', 'missing_rights_reference': '疑似除权、缺可靠参考价',
@@ -143,8 +85,14 @@ def describe(inference):
 
     sections = []
     for scope, data in inference['windows'].items():
-        name = '训练' if scope == 'train' else f'验证{scope.rsplit("_", 1)[-1]}'
+        if scope == 'train':
+            name = '训练'
+        elif scope == 'assess':
+            name = '统计区间'
+        else:
+            name = f'统计{scope.rsplit("_", 1)[-1]}'
         missing = '、'.join(f'{labels[key]} {count:,}' for key, count in sorted(data['unknown'].items())) or '无'
         sections.append(f'{name}限价覆盖 {percent(data["coverage"])}，已覆盖中默认非ST '
                         f'{percent(data["default_non_st_share"])}；未覆盖：{missing}')
-    return '本机研究，使用推算限价，非正式初检。' + '。'.join(sections) + '。'
+    tail = '。严格封板事实与市场宽度均由该推算限价派生。' if inference.get('strict_derived') else '。'
+    return '本机研究，使用推算限价，非正式初检。' + '。'.join(sections) + tail

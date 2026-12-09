@@ -132,7 +132,8 @@ def _qualified(store, version, limit):
             JOIN jobs j ON j.request_key=? || c.sequence AND j.kind='signal_assessment' AND j.state='succeeded'
             WHERE c.kind='signal' AND json_extract(j.config,'$.baseline_version')=?
             AND COALESCE(json_extract(j.config,'$.baseline.local'),0)=0
-            AND json_extract(j.metrics,'$.outcome')='passed' AND json_extract(j.metrics,'$.direction')=1
+            AND json_extract(j.metrics,'$.outcome')='ok'
+            AND json_extract(j.metrics,'$.primary.mean')>0
             ORDER BY c.object_id LIMIT ?''', (signal_key('signal_assessment', ''), version, limit)).fetchall()
 
 
@@ -150,7 +151,7 @@ def reconcile_formal_strategy_plans(store, baseline):
         if rows is None:
             return _status('waiting_for_signals', '正在等待本批标准信号初检结束。')
         if not rows:
-            return _status('no_qualified_signals', '当前基准没有初检达标且预期跑赢的原信号。')
+            return _status('no_qualified_signals', '当前基准没有样本充足且触发后平均为正的原信号。')
         batch_input = json.dumps([raw, [(key, seq) for key, seq, _ in rows]], sort_keys=True, allow_nan=False)
         batch = 'formal:' + hashlib.sha256(batch_input.encode()).hexdigest()
         def existing_batch(db):
@@ -191,7 +192,7 @@ def reconcile_formal_strategy_plans(store, baseline):
                 raise ValueError('正式信号已改版，等待重检')
             lock_signal(key)
             column = _normalize_signal_name(custom_signals.resolve_column(signal))
-            inputs.append(SignalEvidence(column, str(sequence), version, True, True, 'passed'))
+            inputs.append(SignalEvidence(column, str(sequence), version, True, True, 'ok'))
         for column in config.research_strategy['exit_signals']:
             key = columns.get(_normalize_signal_name(column))
             if key is None:

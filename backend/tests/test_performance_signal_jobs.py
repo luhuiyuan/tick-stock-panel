@@ -25,7 +25,7 @@ def test_signal_assessment_and_scan_use_existing_worker_and_keep_old_evidence(tm
     ])
     path = tmp_path / 'facts.parquet'
     bars.write_parquet(path)
-    rule = asdict(SignalAssessmentRules(1, 1, .9, .01, .55, 1, 1))
+    rule = asdict(SignalAssessmentRules(1, 1, .9, 1))
     def phase(a, b, c):
         return {'train_start': days[a].isoformat(), 'validation_segments': [[days[b].isoformat(), days[c].isoformat()]],
                 'rules': rule}
@@ -62,8 +62,8 @@ def test_signal_assessment_and_scan_use_existing_worker_and_keep_old_evidence(tm
     backtest_jobs._run_job(assessment, store)
     assert store.get(assessment['id'])['state'] == 'succeeded', store.get(assessment['id'])
     current, = catalog.versions('signal', 'sample')
-    assert current['assessment_status'] == 'passed' and current['can_scan']
-    assert current['direction'] == 1 and current['metrics']['hit_rate'] == 1
+    assert current['assessment_status'] == 'ok' and current['can_scan']
+    assert current['metrics']['mean'] == pytest.approx(.2) and current['metrics']['up_share'] == 1
     assert set(current['horizons']) == {'1', '3', '5'}
     assert current['horizons']['3'] == current['metrics']
     events_url = f"/api/performance-research/signal-events/{assessment['id']}"
@@ -92,7 +92,10 @@ def test_signal_assessment_and_scan_use_existing_worker_and_keep_old_evidence(tm
     app.state.verified_signal_baseline = None
     assert client.post(endpoint, json={'versions': [version]}).status_code == 409
     path.write_bytes(frozen_facts)
-    row_without_active_baseline, = client.get('/api/performance-research').json()['objects']
+    # 列表同时包含分钟信号; 这里只关心无基准时的日线信号行。
+    row_without_active_baseline = next(
+        row for row in client.get('/api/performance-research').json()['objects'] if row['id'] == 'sample'
+    )
     assert row_without_active_baseline['can_scan']
     accepted_without_active_baseline = client.post(endpoint, json={'versions': [version]})
     assert accepted_without_active_baseline.status_code == 200, accepted_without_active_baseline.text

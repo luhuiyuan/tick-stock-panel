@@ -44,7 +44,7 @@ def prepare_strategy_plans(
     for row in inputs:
         eligible = (
             row.standard == (local_inputs is None) and row.original
-            and row.status == "passed" and row.baseline == baseline
+            and row.status == "ok" and row.baseline == baseline
         )
         if not eligible:
             continue
@@ -84,15 +84,15 @@ def prepare_local_strategy_plans(store: BacktestJobStore, baseline: FrozenSignal
         rows = db.execute('''SELECT c.sequence,j.config FROM performance_current c
             JOIN jobs j ON j.request_key=? || c.sequence AND j.state='succeeded'
             WHERE c.kind='signal' AND json_extract(j.config,'$.baseline_version')=?
-            AND json_extract(j.metrics,'$.outcome')='passed'
-            AND json_extract(j.metrics,'$.direction')=1
+            AND json_extract(j.metrics,'$.outcome')='ok'
+            AND json_extract(j.metrics,'$.primary.mean')>0
             ORDER BY c.object_id LIMIT 8''', (SIGNAL_KEY_PREFIX + 'signal_assessment:', version)).fetchall()
     inputs, signals = [], {}
     for sequence, config_raw in rows:
         signal = json.loads(config_raw)['signal']
         column = _normalize_signal_name(custom_signals.resolve_column(signal))
         signals[column] = signal
-        inputs.append(SignalEvidence(column, str(sequence), version, False, True, 'passed'))
+        inputs.append(SignalEvidence(column, str(sequence), version, False, True, 'ok'))
     if not inputs:
         return []
     calendar = locked['calendar']

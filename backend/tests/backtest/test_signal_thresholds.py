@@ -32,8 +32,9 @@ def test_only_explicit_continuous_inequalities_are_varied():
 
 
 def test_refinement_does_not_chase_isolated_peaks():
-    scores = {10: 0.12, 20: None, 30: 0.03, 40: 0.04, 50: 0.0}
-    assert refine_points(scores, 0.02) == (35,)
+    # 20 号点没有可用样本、50 号点已经转负: 只有 30~40 同为正的相邻区间才取中点。
+    scores = {10: 0.12, 20: None, 30: 0.03, 40: 0.04, 50: -0.01}
+    assert refine_points(scores) == (35,)
 
 
 def test_scan_shortlist_does_not_depend_on_review_prices():
@@ -52,14 +53,16 @@ def test_scan_shortlist_does_not_depend_on_review_prices():
             for symbol in ('A', 'B') for i, day in enumerate(days)]
     facts = pl.DataFrame(rows)
     args = {'train_start': days[0], 'validation_segments': [(days[14], days[-1])],
-            'rules': SignalAssessmentRules(1, 1, .9, .01, .55, 1, 1),
-            'limits': ScanRules(1, 0, 2), 'initial_direction': -1}
+            'rules': SignalAssessmentRules(1, 1, .9, 1),
+            'limits': ScanRules(1, 0, 2)}
     base = scan_thresholds(signal, facts, days, **args)
     assert base['status'] == 'completed' and 0 < len(base['variants']) <= 2
-    assert all(v['reversed'] for v in base['variants'])
+    assert all(v['assessment']['validation']['3']['mean'] > 0 for v in base['variants'])
     changed = facts.with_columns(pl.when((pl.col('date') >= days[14]) & (pl.col('closing_value') > 10))
                                 .then(8.).otherwise(pl.col('closing_value')).alias('closing_value'))
     other = scan_thresholds(signal, changed, days, **args)
+    # The shortlist is searched on training facts only, so it survives a validation-only change.
     assert [v['thresholds'] for v in base['variants']] == [v['thresholds'] for v in other['variants']]
-    assert all(v['assessment']['status'] == 'not_passed' for v in other['variants'])
+    assert all(v['assessment']['validation']['3']['mean'] < 0 for v in other['variants'])
+    assert all(v['assessment']['train']['mean'] > 0 for v in other['variants'])
     assert signal['conditions'][0]['right'] == 30

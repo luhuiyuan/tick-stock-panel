@@ -108,6 +108,10 @@ class PerformanceCatalog:
             db.execute("""CREATE TABLE IF NOT EXISTS performance_strategy_checks (
                 sequence INTEGER PRIMARY KEY, job_id TEXT UNIQUE, baseline TEXT NOT NULL,
                 reason TEXT)""")
+            # 手动初检任务按版本记指针; 自动初检仍由标准 request_key 关联。
+            db.execute("""CREATE TABLE IF NOT EXISTS performance_signal_checks (
+                sequence INTEGER PRIMARY KEY, job_id TEXT UNIQUE, baseline TEXT NOT NULL,
+                reason TEXT)""")
 
     @staticmethod
     def signal_fingerprint(entry, baseline: str) -> str:
@@ -186,19 +190,23 @@ class PerformanceCatalog:
                     strategy_reason or (BASELINE_GAP if daily else "分钟对象不自动初检。")),
                 "research_status": scan_state or "not_started", "scan_job_id": scan,
                 "can_scan": bool(sequence == current and not scan and summary.get('can_scan')),
-                "direction": summary.get('direction'),
                 "horizons": summary.get("horizons") if kind == "signal" else None,
+                "segments": summary.get("segments") if kind == "signal" else None,
                 "metrics": summary.get('primary') if kind == 'signal' else (summary or None)}
 
     _EVIDENCE_JOIN = f"""LEFT JOIN performance_formal_checks f ON f.sequence=v.sequence
         LEFT JOIN performance_strategy_checks p ON p.sequence=v.sequence
         LEFT JOIN jobs pj ON pj.id=p.job_id
-        LEFT JOIN jobs j ON j.id=f.job_id OR j.request_key='{SIGNAL_KEY_PREFIX}signal_assessment:' || v.sequence
+        LEFT JOIN performance_signal_checks ps ON ps.sequence=v.sequence
+        LEFT JOIN jobs sj ON sj.id=ps.job_id
+        LEFT JOIN jobs j ON j.id=coalesce(f.job_id,ps.job_id)
+            OR (f.job_id IS NULL AND ps.job_id IS NULL
+                AND j.request_key='{SIGNAL_KEY_PREFIX}signal_assessment:' || v.sequence)
         LEFT JOIN jobs s ON s.request_key='{SIGNAL_KEY_PREFIX}signal_scan:' || v.sequence"""
-    _FIELDS = ("v.*, c.name,c.sequence,coalesce(f.job_id,p.job_id,j.id),"
-               "coalesce(f.baseline,p.baseline,json_extract(j.config,'$.baseline_version')),"
-               "coalesce(pj.state,j.state),coalesce(pj.metrics,j.metrics),coalesce(pj.error,j.error),"
-               "s.id,s.state,p.reason")
+    _FIELDS = ("v.*, c.name,c.sequence,coalesce(f.job_id,p.job_id,ps.job_id,j.id),"
+               "coalesce(f.baseline,p.baseline,ps.baseline,json_extract(j.config,'$.baseline_version')),"
+               "coalesce(pj.state,sj.state,j.state),coalesce(pj.metrics,sj.metrics,j.metrics),"
+               "coalesce(pj.error,sj.error,j.error),s.id,s.state,p.reason")
 
     def list_current(self) -> list[dict]:
         with self.store.connection() as db:

@@ -47,7 +47,7 @@ def _env_int(name: str, default: int) -> int:
 # worker RSS 上限 (issue #516): 超限 terminate 并返回明确错误, 而不是把整机
 # 拖进 swap/内存节流假死。默认 6GiB; 0 = 不限制。刻意不用 RLIMIT_AS ——
 # polars/numpy 的虚拟内存映射远大于实际 RSS, AS 上限会大量误杀。
-_RSS_CHECK_INTERVAL_S = 2.0
+_RSS_CHECK_INTERVAL_S = 0.2
 
 
 def _effective_rss_limit_bytes() -> int:
@@ -280,6 +280,11 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
         if task['kind'] in ('signal_assessment', 'signal_scan'):
             from app.services.performance_signals import run_signal_job
 
+            # 子进程不继承主进程注册表; 本机研究基准按需补算 uf_/cf_ 因子依赖注册表。
+            if (task.get('config') or {}).get('baseline', {}).get('local'):
+                from app.factors.store import load_runtime_registry
+
+                load_runtime_registry(Path(task['data_dir']))
             result = run_signal_job(task['kind'], task['config'], Path(task['data_dir']),
                                     lambda message: event_queue.put({'type': 'progress', 'payload': message}),
                                     cancel_event, detail_path=Path(task['signal_detail_path'])

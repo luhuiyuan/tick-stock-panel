@@ -181,6 +181,8 @@ class HeavyJobLimiter:
             raise ValueError(f"unsupported heavy job kind: {kind!r}") from exc
 
 
-shared_heavy_job_limiter = HeavyJobLimiter(capacity=2)
+# 容器内存较小时可用 TICK_HEAVY_JOB_CAPACITY 把并发降到 1, 避免两个研究
+# worker 同时驻留把 cgroup 打满, 反过来把主进程 OOM 掉。
+shared_heavy_job_limiter = HeavyJobLimiter(capacity=max(_env_int("TICK_HEAVY_JOB_CAPACITY", 2), 1))
 # Short alias for entry points that prefer the existing module-singleton naming style.
 heavy_job_limiter = shared_heavy_job_limiter
