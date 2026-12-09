@@ -50,6 +50,9 @@ router = APIRouter(prefix="/api/backtest-jobs", tags=["backtest-jobs"])
 FACTOR_DEFAULT_DAYS = 180
 STRATEGY_DEFAULT_DAYS = 365 * 3
 BACKTEST_MAX_SERVER_DAYS = 186
+# 任务已入队等重任务槽位时不该因为排在重任务后面就失败：等待期间可随时取消，
+# 只有真正的前置任务卡死才需要人工介入，因此给足等待时间而不是沿用 120s 默认值。
+SLOT_WAIT_TIMEOUT_S = 1800
 
 # ── shared singleton state (module level) ──────────────────────────────
 _store: BacktestJobStore | None = None
@@ -331,7 +334,8 @@ def _run_job(job: dict[str, Any], store: BacktestJobStore) -> None:
         return
     started = time.monotonic()
     try:
-        with shared_heavy_job_limiter.slot("normal", cancel_event=cancel_event):
+        with shared_heavy_job_limiter.slot("normal", timeout=SLOT_WAIT_TIMEOUT_S,
+                                           cancel_event=cancel_event):
             config = dict(job["config"])
             assessment_sequence = strategy_assessment_sequence(job["request_key"])
             initial_check = config.pop(FORMAL_INPUT, None) if assessment_sequence is not None else None
@@ -635,15 +639,57 @@ def submit(body: SubmitBody, request: Request):
     return {"job_id": job["id"], "status": job["state"], "reused": False}
 
 
-def _public_job(job: dict[str, Any]) -> dict[str, Any]:
+def _strategy_names(request: Request) -> dict[str, str]:
+    """策略 id → 中文名。引擎未就绪时返回空表，调用方回退到 id。"""
+    engine = getattr(request.app.state, "strategy_engine", None)
+    if engine is None:
+        return {}
+    try:
+        return {meta["id"]: str(meta.get("name") or meta["id"]) for meta in engine.list_strategies(include_research=True)}
+    except Exception:  # noqa: BLE001 - 展示名不应影响任务列表
+        logger.warning("读取策略名称失败，回退为策略 id", exc_info=True)
+        return {}
+
+
+def _display_name(cfg: dict[str, Any], names: dict[str, str] | None) -> str | None:
+    """任务展示名：信号自带中文名优先，其次策略注册表中文名，最后原始 id。"""
+    if cfg.get("name"):
+        return str(cfg["name"])
+    identifier = cfg.get("strategy_id") or cfg.get("signal_id")
+    if not identifier:
+        return None
+    if names:
+        return names.get(identifier, identifier)
+    return identifier
+
+
+def _job_window(cfg: dict[str, Any]) -> tuple[Any, Any]:
+    """任务区间：策略任务直接读 start/end，信号初检写在 baseline.calendar。
+
+    信号初检/扫参的 config 没有 start/end，冻结基准把交易日序列放在
+    baseline.calendar 里，取首尾即实际回测区间。
+    """
+    start, end = cfg.get("start"), cfg.get("end")
+    if start and end:
+        return start, end
+    baseline = cfg.get("baseline")
+    calendar = baseline.get("calendar") if isinstance(baseline, dict) else None
+    if isinstance(calendar, list) and calendar:
+        return start or calendar[0], end or calendar[-1]
+    return start, end
+
+
+def _public_job(job: dict[str, Any], names: dict[str, str] | None = None) -> dict[str, Any]:
     cfg = job.get("config") or {}
+    start, end = _job_window(cfg)
     return {
         "job_id": job["id"],
         "kind": job["kind"],
         "status": job["state"],
+        "name": _display_name(cfg, names),
         "strategy_id": cfg.get("strategy_id") or cfg.get("signal_id"),
-        "start": cfg.get("start"),
-        "end": cfg.get("end"),
+        "start": start,
+        "end": end,
         "mode": cfg.get("mode"),
         "objective": cfg.get("objective"),
         "created_at": job.get("created_at"),
@@ -671,13 +717,16 @@ def list_jobs(
     date_from: str | None = None,
     date_to: str | None = None,
     limit: int = 100,
+    offset: int = 0,
 ):
     if kind and kind not in (*KINDS, *SIGNAL_JOB_KINDS):
         raise HTTPException(400, f"未知任务类型: {kind}")
     store = get_store()
-    jobs = store.list(kind=kind, status=status, strategy=strategy,
-                      date_from=date_from, date_to=date_to, limit=limit)
-    return {"jobs": [_public_job(j) for j in jobs], "total": len(jobs)}
+    names = _strategy_names(request)
+    jobs, total = store.list_page(kind=kind, status=status, strategy=strategy,
+                                  date_from=date_from, date_to=date_to,
+                                  limit=limit, offset=offset, names=names)
+    return {"jobs": [_public_job(j, names) for j in jobs], "total": total}
 
 
 @router.get("/{job_id}")
@@ -685,7 +734,7 @@ def get_job(job_id: str, request: Request):
     job = get_store().get(job_id)
     if not job:
         raise HTTPException(404, "任务不存在")
-    return {**_public_job(job), "progress": job.get("progress") or []}
+    return {**_public_job(job, _strategy_names(request)), "progress": job.get("progress") or []}
 
 
 @router.get("/{job_id}/result")

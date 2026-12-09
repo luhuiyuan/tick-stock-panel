@@ -40,6 +40,48 @@ def now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def config_window(config: dict[str, Any]) -> tuple[str, str]:
+    """任务实际回测区间。
+
+    策略任务直接写 ``start``/``end``；信号初检与扫参没有这两个字段，冻结基准
+    把交易日序列放在 ``baseline.calendar``，取首尾即区间。
+    """
+    start, end = config.get("start"), config.get("end")
+    if start and end:
+        return str(start), str(end)
+    baseline = config.get("baseline")
+    calendar = baseline.get("calendar") if isinstance(baseline, dict) else None
+    if isinstance(calendar, list) and calendar:
+        return str(start or calendar[0]), str(end or calendar[-1])
+    return (str(start) if start else ""), (str(end) if end else "")
+
+
+def search_clause(
+    strategy: str | None,
+    names: dict[str, str] | None = None,
+) -> tuple[str, list[Any]]:
+    """构造任务名搜索的 SQL 片段。
+
+    信号任务在 config 里写 ``signal_id`` + ``name``（中文），策略任务只有
+    ``strategy_id``，中文名要由调用方从策略注册表传入 ``names`` 才能命中。
+    走 SQL 而不是取回后在 Python 过滤，避免 5000 行截断把老任务漏掉。
+    """
+    needle = (strategy or "").strip().lower()
+    if not needle:
+        return "", []
+    parts = [
+        "lower(coalesce(json_extract(config,'$.strategy_id'),'')) LIKE ?",
+        "lower(coalesce(json_extract(config,'$.signal_id'),'')) LIKE ?",
+        "lower(coalesce(json_extract(config,'$.name'),'')) LIKE ?",
+    ]
+    params: list[Any] = [f"%{needle}%"] * 3
+    matched = sorted({sid for sid, label in (names or {}).items() if needle in str(label).lower()})
+    if matched:
+        parts.append("json_extract(config,'$.strategy_id') IN (" + ",".join("?" * len(matched)) + ")")
+        params.extend(matched)
+    return "(" + " OR ".join(parts) + ")", params
+
+
 class BacktestJobStore:
     """SQLite-backed job index + gzip result files under ``data/backtest_jobs``."""
 
@@ -210,6 +252,7 @@ class BacktestJobStore:
         date_from: str | None = None,
         date_to: str | None = None,
         limit: int = 100,
+        names: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -219,6 +262,10 @@ class BacktestJobStore:
         if status:
             clauses.append("state=?")
             params.append(status)
+        clause, extra = search_clause(strategy, names)
+        if clause:
+            clauses.append(clause)
+            params.extend(extra)
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         with self.connection() as conn:
             rows = conn.execute(
@@ -226,15 +273,10 @@ class BacktestJobStore:
                 (*params, max(1, min(int(limit), 500))),
             ).fetchall()
         items = [self._row_to_dict(r) for r in rows]
-        # strategy name / date range filters need config content; apply in Python.
-        if strategy:
-            needle = strategy.strip().lower()
-            items = [i for i in items if needle in str((i.get("config") or {}).get("strategy_id", "")).lower()]
+        # 日期区间要比较 config 里的 start/end，仍在 Python 侧过滤。
         if date_from or date_to:
             def in_range(item: dict[str, Any]) -> bool:
-                cfg = item.get("config") or {}
-                s = str(cfg.get("start") or "")
-                e = str(cfg.get("end") or "")
+                s, e = config_window(item.get("config") or {})
                 if date_from and e and e < date_from:
                     return False
                 if date_to and s and s > date_to:
@@ -242,6 +284,67 @@ class BacktestJobStore:
                 return True
             items = [i for i in items if in_range(i)]
         return items
+
+    # 活跃任务优先：运行中 → 排队/取消中 → 其它，同组内按创建时间倒序。
+    _ACTIVE_FIRST = (
+        "ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 "
+        "WHEN 'cancelling' THEN 1 ELSE 2 END, created_at DESC, rowid DESC"
+    )
+
+    def list_page(
+        self,
+        *,
+        kind: str | None = None,
+        status: str | None = None,
+        strategy: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+        names: dict[str, str] | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """分页查询，返回 (当前页任务, 过滤后总数)。
+
+        名称搜索已下推到 SQL；只有日期区间需要读 config 的 start/end，仍退化
+        为全量取回后 Python 过滤再切片。
+        """
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if kind:
+            clauses.append("kind=?")
+            params.append(kind)
+        if status:
+            clauses.append("state=?")
+            params.append(status)
+        clause, extra = search_clause(strategy, names)
+        if clause:
+            clauses.append(clause)
+            params.extend(extra)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self.connection() as conn:
+            if not date_from and not date_to:
+                total = int(conn.execute(f"SELECT COUNT(*) FROM jobs {where}", params).fetchone()[0])
+                rows = conn.execute(
+                    f"SELECT * FROM jobs {where} {self._ACTIVE_FIRST} LIMIT ? OFFSET ?",
+                    (*params, limit, offset),
+                ).fetchall()
+                return [self._row_to_dict(r) for r in rows], total
+            rows = conn.execute(
+                f"SELECT * FROM jobs {where} {self._ACTIVE_FIRST} LIMIT 5000", params
+            ).fetchall()
+        items = [self._row_to_dict(r) for r in rows]
+        if date_from or date_to:
+            def in_range(item: dict[str, Any]) -> bool:
+                s, e = config_window(item.get("config") or {})
+                if date_from and e and e < date_from:
+                    return False
+                if date_to and s and s > date_to:
+                    return False
+                return True
+            items = [i for i in items if in_range(i)]
+        return items[offset:offset + limit], len(items)
 
     def next_queued(self) -> dict[str, Any] | None:
         """Atomically claim the oldest queued job (mark running) for the single owner."""

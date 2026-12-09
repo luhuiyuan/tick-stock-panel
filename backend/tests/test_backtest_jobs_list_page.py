@@ -1,0 +1,206 @@
+"""回测任务池列表：活跃优先排序 + 分页 + 过滤后总数。"""
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api import backtest_jobs as jobs
+from app.services.backtest_job_store import BacktestJobStore
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "_store", None)
+    monkeypatch.setattr(jobs.settings, "data_dir", tmp_path)
+    monkeypatch.setattr(jobs, "_owner_started", True, raising=False)
+    app = FastAPI()
+    app.include_router(jobs.router)
+    return TestClient(app), tmp_path
+
+
+def _seed(data_dir, rows):
+    """rows: [(state, created_at, strategy_id)]，按下标写入固定创建时间。"""
+    store = BacktestJobStore(data_dir)
+    ids = []
+    for index, (state, created, strategy_id) in enumerate(rows):
+        job = store.create(
+            request_key=f"key-{index}",
+            kind="strategy",
+            config={"strategy_id": strategy_id, "start": "2025-01-01", "end": "2025-06-01"},
+        )
+        with store.connection() as conn:
+            conn.execute(
+                "UPDATE jobs SET state=?, created_at=? WHERE id=?",
+                (state, created, job["id"]),
+            )
+        ids.append(job["id"])
+    return ids
+
+
+def test_list_puts_running_then_queued_first(client):
+    http, data_dir = client
+    _seed(data_dir, [
+        ("succeeded", "2026-01-05T00:00:00", "a"),
+        ("queued", "2026-01-02T00:00:00", "b"),
+        ("failed", "2026-01-04T00:00:00", "c"),
+        ("running", "2026-01-01T00:00:00", "d"),
+        ("queued", "2026-01-03T00:00:00", "e"),
+    ])
+
+    body = http.get("/api/backtest-jobs/list", params={"kind": "strategy"}).json()
+
+    assert body["total"] == 5
+    # 活跃组内按创建时间倒序（01-03 在 01-02 前），非活跃组同为倒序（01-05 在 01-04 前）
+    assert [j["status"] for j in body["jobs"]] == ["running", "queued", "queued", "succeeded", "failed"]
+
+
+def test_list_paginates_without_overlap(client):
+    http, data_dir = client
+    _seed(data_dir, [
+        ("running", "2026-01-01T00:00:00", "a"),
+        ("queued", "2026-01-02T00:00:00", "b"),
+        ("succeeded", "2026-01-03T00:00:00", "c"),
+        ("succeeded", "2026-01-04T00:00:00", "d"),
+        ("failed", "2026-01-05T00:00:00", "e"),
+    ])
+
+    first = http.get("/api/backtest-jobs/list", params={"kind": "strategy", "limit": 2, "offset": 0}).json()
+    second = http.get("/api/backtest-jobs/list", params={"kind": "strategy", "limit": 2, "offset": 2}).json()
+    third = http.get("/api/backtest-jobs/list", params={"kind": "strategy", "limit": 2, "offset": 4}).json()
+
+    assert first["total"] == second["total"] == third["total"] == 5
+    assert len(first["jobs"]) == 2 and len(second["jobs"]) == 2 and len(third["jobs"]) == 1
+    seen = [j["job_id"] for j in first["jobs"] + second["jobs"] + third["jobs"]]
+    assert len(seen) == len(set(seen)) == 5
+
+
+def test_total_reflects_strategy_filter(client):
+    http, data_dir = client
+    _seed(data_dir, [
+        ("succeeded", "2026-01-01T00:00:00", "turtle_channel"),
+        ("succeeded", "2026-01-02T00:00:00", "momentum"),
+        ("succeeded", "2026-01-03T00:00:00", "turtle_breakout"),
+    ])
+
+    body = http.get("/api/backtest-jobs/list", params={"kind": "strategy", "strategy": "turtle"}).json()
+
+    assert body["total"] == 2
+    assert len(body["jobs"]) == 2
+
+
+def test_failed_job_exposes_error_message(client):
+    http, data_dir = client
+    store = BacktestJobStore(data_dir)
+    job = store.create(request_key="boom", kind="strategy", config={"strategy_id": "x"})
+    with store.connection() as conn:
+        conn.execute(
+            "UPDATE jobs SET state='failed', error=? WHERE id=?",
+            ("回测任务内存超过上限 4.0GiB", job["id"]),
+        )
+
+    row = http.get("/api/backtest-jobs/list", params={"kind": "strategy"}).json()["jobs"][0]
+
+    assert row["status"] == "failed"
+    assert row["error"] == "回测任务内存超过上限 4.0GiB"
+
+
+class _FakeEngine:
+    """最小策略注册表：只提供 id → 中文名的映射。"""
+
+    def list_strategies(self, *, include_research: bool = False):
+        return [{"id": "turtle_channel", "name": "海龟通道"}]
+
+
+def _seed_signal(data_dir, rows):
+    """rows: [(signal_id, name)]；信号任务不走 create() 的 kind 白名单。"""
+    import json
+    import uuid
+
+    store = BacktestJobStore(data_dir)
+    for signal_id, name in rows:
+        with store.connection() as conn:
+            conn.execute(
+                "INSERT INTO jobs (id, request_key, kind, state, config, progress, created_at) "
+                "VALUES (?,?,?,'succeeded',?,'[]','2026-01-01T00:00:00')",
+                (uuid.uuid4().hex[:20], f"sig-{signal_id}", "signal_assessment",
+                 json.dumps({"signal_id": signal_id, "name": name}, ensure_ascii=False)),
+            )
+
+
+def test_search_matches_signal_id_and_chinese_name(client):
+    http, data_dir = client
+    _seed_signal(data_dir, [("tb_two_board", "两连板"), ("volume_surge", "成交量激增")])
+
+    by_name = http.get("/api/backtest-jobs/list",
+                       params={"kind": "signal_assessment", "strategy": "两连板"}).json()
+    by_id = http.get("/api/backtest-jobs/list",
+                     params={"kind": "signal_assessment", "strategy": "tb_two"}).json()
+
+    for body in (by_name, by_id):
+        assert body["total"] == 1
+        assert body["jobs"][0]["name"] == "两连板"
+        assert body["jobs"][0]["strategy_id"] == "tb_two_board"
+
+
+def test_search_matches_strategy_chinese_name(client):
+    http, data_dir = client
+    http.app.state.strategy_engine = _FakeEngine()
+    _seed(data_dir, [
+        ("succeeded", "2026-01-01T00:00:00", "turtle_channel"),
+        ("succeeded", "2026-01-02T00:00:00", "momentum"),
+    ])
+
+    body = http.get("/api/backtest-jobs/list", params={"kind": "strategy", "strategy": "海龟"}).json()
+
+    assert body["total"] == 1
+    assert body["jobs"][0]["name"] == "海龟通道"
+    assert body["jobs"][0]["strategy_id"] == "turtle_channel"
+
+
+def test_signal_job_window_comes_from_baseline_calendar(client):
+    http, data_dir = client
+    import json
+    import uuid
+
+    store = BacktestJobStore(data_dir)
+    config = {
+        "signal_id": "boll_breakdown_lower",
+        "name": "跌破布林下轨",
+        "baseline": {"calendar": ["2025-09-01", "2025-09-02", "2025-12-07"]},
+    }
+    with store.connection() as conn:
+        conn.execute(
+            "INSERT INTO jobs (id, request_key, kind, state, config, progress, created_at) "
+            "VALUES (?,?,?,'succeeded',?,'[]','2026-01-01T00:00:00')",
+            (uuid.uuid4().hex[:20], "sig-window", "signal_assessment",
+             json.dumps(config, ensure_ascii=False)),
+        )
+
+    row = http.get("/api/backtest-jobs/list", params={"kind": "signal_assessment"}).json()["jobs"][0]
+
+    assert row["start"] == "2025-09-01"
+    assert row["end"] == "2025-12-07"
+
+
+def test_date_filter_matches_signal_baseline_window(client):
+    http, data_dir = client
+    import json
+    import uuid
+
+    store = BacktestJobStore(data_dir)
+    for key, calendar in (
+        ("sig-old", ["2024-01-02", "2024-06-28"]),
+        ("sig-new", ["2025-09-01", "2025-12-07"]),
+    ):
+        with store.connection() as conn:
+            conn.execute(
+                "INSERT INTO jobs (id, request_key, kind, state, config, progress, created_at) "
+                "VALUES (?,?,?,'succeeded',?,'[]','2026-01-01T00:00:00')",
+                (uuid.uuid4().hex[:20], key, "signal_assessment",
+                 json.dumps({"signal_id": key, "name": key, "baseline": {"calendar": calendar}})),
+            )
+
+    body = http.get("/api/backtest-jobs/list",
+                    params={"kind": "signal_assessment", "date_from": "2025-01-01"}).json()
+
+    assert body["total"] == 1
+    assert body["jobs"][0]["strategy_id"] == "sig-new"
