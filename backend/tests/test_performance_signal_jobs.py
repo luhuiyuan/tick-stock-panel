@@ -72,6 +72,9 @@ def test_signal_assessment_and_scan_use_existing_worker_and_keep_old_evidence(tm
     assert len(first_page['events']) == 1 and first_page['events'][0]['reason'] is None
     second_page = client.get(events_url, params={'offset': 1, 'limit': 1}).json()
     assert second_page['events'][0]['date'] > first_page['events'][0]['date']
+    # 隔离环境没有日线仓库：放大图应返回空 K 线，而不是 500 或整页报错。
+    zoomed = client.get(f"{events_url}/zoom", params={'symbol': 'A', 'day': first_page['events'][0]['date']})
+    assert zoomed.status_code == 200 and zoomed.json()['bars'] == [] and zoomed.json()['lead'] == 0
     assert client.get(events_url, params={'limit': 101}).status_code == 422
     with store.transaction(assessment['id']) as record:
         detail_rows = record['metrics'].pop('trigger_detail_rows')

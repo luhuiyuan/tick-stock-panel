@@ -1,5 +1,5 @@
 """Performance catalog and confirmation of server-generated research plans."""
-from datetime import date
+from datetime import date, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -19,6 +19,7 @@ from app.services.performance_catalog import BASELINE_GAP, PerformanceCatalog, c
 from app.services.performance_queue import MAX_CONFIRM, PerformanceQueue, ResearchConflictError
 from app.services.performance_signals import SignalJobs
 from app.services.performance_strategy_jobs import PerformanceStrategyJobs
+from app.services.signal_definition import describe_signal
 from app.services.workload import admit_request
 
 router = APIRouter(prefix="/api/performance-research", tags=["performance-research"])
@@ -148,15 +149,120 @@ def update_baseline_settings(body: BaselineRangeIn, request: Request):
 
 
 @router.get("/versions/{kind}/{object_id}")
-def list_versions(kind: str, object_id: str):
+def list_versions(kind: str, object_id: str, request: Request):
     versions = PerformanceCatalog(get_store()).versions(kind, object_id)
     if not versions:
         raise HTTPException(404, "找不到该对象的计算版本")
+    if kind == "signal":
+        # 详情页要在名称旁显示"这个信号在判什么"，定义随版本一起返回，避免前端再拉全量信号库。
+        repo = getattr(request.app.state, "repo", None)
+        data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
+        if data_dir is not None:
+            definition = describe_signal(data_dir, object_id)
+            for row in versions:
+                row["definition"] = definition
     return {"versions": versions}
 
 
+# 缩略 K 线窗口：触发日前 15 根、后 12 根，足够看清形态与持有期。
+KLINE_BARS_BEFORE = 15
+KLINE_BARS_AFTER = 12
+# 交易日转自然日的余量，覆盖周末与长假。
+KLINE_PAD_DAYS = 45
+
+
+def _iso(day) -> str:
+    return day.isoformat() if isinstance(day, date) else str(day)[:10]
+
+
+def _attach_bars(repo, events: list[dict]) -> None:
+    """给本页事件补缩略 K 线：只读这一页涉及的股票与日期，失败就不画。"""
+    if repo is None or not events:
+        return
+    try:
+        days = [date.fromisoformat(_iso(event["date"])) for event in events]
+        symbols = sorted({str(event["symbol"]) for event in events})
+        frame = repo.load_enriched_ohlcv(symbols, min(days) - timedelta(days=KLINE_PAD_DAYS),
+                                         max(days) + timedelta(days=KLINE_PAD_DAYS))
+    except Exception:  # noqa: BLE001 - 画不出 K 线不该让明细整页打不开
+        return
+    if frame is None or frame.is_empty():
+        return
+    by_symbol: dict[str, list[dict]] = {}
+    for row in frame.iter_rows(named=True):
+        prices = [row.get(key) for key in ("open", "high", "low", "close")]
+        if any(value is None or float(value) <= 0 for value in prices):
+            continue
+        by_symbol.setdefault(str(row["symbol"]), []).append({
+            "date": _iso(row["date"]),
+            **{key: round(float(row[key]), 3) for key in ("open", "high", "low", "close")},
+        })
+    for bars in by_symbol.values():
+        bars.sort(key=lambda bar: bar["date"])
+    for event in events:
+        bars = by_symbol.get(str(event["symbol"]), [])
+        center = _iso(event["date"])
+        index = next((i for i, bar in enumerate(bars) if bar["date"] >= center), None)
+        event["bars"] = [] if index is None else bars[
+            max(0, index - KLINE_BARS_BEFORE):index + KLINE_BARS_AFTER + 1
+        ]
+
+
+# 放大图窗口：触发前 90 根、后 60 根，密度接近常规 K 线图。
+KLINE_ZOOM_BEFORE = 90
+KLINE_ZOOM_AFTER = 60
+# 额外前置根数：技术指标（MA60）要用窗口外的数据预热，才算得出窗口首日的值。
+KLINE_ZOOM_LEAD = 60
+# 交易日转自然日的余量：90 + 60 + 60 根 ≈ 210 个交易日。
+KLINE_ZOOM_PAD_DAYS = 330
+
+
+@router.get("/signal-events/{job_id}/zoom")
+def signal_event_zoom(
+    request: Request, job_id: str,
+    symbol: str = Query(..., min_length=1, max_length=16),
+    day: date = Query(..., description="触发日 YYYY-MM-DD"),
+):
+    """单条触发的放大 K 线：只读该股前后的日线，不碰初检结果。"""
+    store = get_store()
+    job = store.get(job_id)
+    if job is None or job["kind"] != "signal_assessment":
+        raise HTTPException(404, "找不到信号初检任务")
+    repo = getattr(request.app.state, "repo", None)
+    empty = {"symbol": symbol, "day": day.isoformat(), "lead": 0, "bars": []}
+    if repo is None:
+        return empty
+    try:
+        frame = repo.load_enriched_ohlcv([symbol], day - timedelta(days=KLINE_ZOOM_PAD_DAYS),
+                                         day + timedelta(days=KLINE_ZOOM_PAD_DAYS))
+    except Exception:  # noqa: BLE001
+        return empty
+    if frame is None or frame.is_empty():
+        return empty
+    bars = []
+    for row in frame.sort("date").iter_rows(named=True):
+        prices = [row.get(key) for key in ("open", "high", "low", "close")]
+        if any(value is None or float(value) <= 0 for value in prices):
+            continue
+        volume = row.get("volume")
+        bars.append({"date": _iso(row["date"]),
+                     **{key: round(float(row[key]), 3) for key in ("open", "high", "low", "close")},
+                     "volume": None if volume is None else round(float(volume), 2)})
+    index = next((i for i, bar in enumerate(bars) if bar["date"] >= day.isoformat()), None)
+    if index is None:
+        return empty
+    first = max(0, index - KLINE_ZOOM_BEFORE)
+    start = max(0, first - KLINE_ZOOM_LEAD)
+    return {"symbol": symbol, "day": day.isoformat(), "lead": first - start, "bars": bars[
+        start:index + KLINE_ZOOM_AFTER + 1
+    ]}
+
+
 @router.get("/signal-events/{job_id}")
-def list_signal_events(job_id: str, offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100)):
+def list_signal_events(
+    request: Request, job_id: str,
+    offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=48),
+):
     import polars as pl
 
     store = get_store()
@@ -174,7 +280,13 @@ def list_signal_events(job_id: str, offset: int = Query(0, ge=0), limit: int = Q
         ).collect(engine="streaming").to_dicts()
     except (OSError, pl.exceptions.PolarsError) as exc:
         raise HTTPException(404, "触发明细存档不可读取") from exc
-    return {"available": True, "total": total, "events": events}
+    for event in events:
+        for key in ("date", "entry_day", "end_day"):
+            if event.get(key) is not None:
+                event[key] = _iso(event[key])
+    _attach_bars(getattr(request.app.state, "repo", None), events)
+    return {"available": True, "total": total, "events": events,
+            "bars_window": {"before": KLINE_BARS_BEFORE, "after": KLINE_BARS_AFTER}}
 
 
 class ConfirmPlans(BaseModel):
