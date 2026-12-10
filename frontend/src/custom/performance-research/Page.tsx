@@ -4,7 +4,10 @@ import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, CalendarRange, ChevronLeft,
 import { PageHeader } from '@/components/PageHeader'
 import { ResearchPlans } from './ResearchPlans'
 import { FieldHint } from './FieldHint'
+import { matchesName } from './filterRows'
 import { CandidateReview, type Candidate } from './CandidateReview'
+import { MiniChart } from '@/custom/research-workbench/shared/MiniChart'
+import { ZoomChart } from './ZoomChart'
 
 const ROOT = '/performance-research'
 const API = `/api${ROOT}`
@@ -15,6 +18,7 @@ type Row = {
   timeframe: 'daily' | 'minute'; baseline_version: string | null
   research_only?: boolean; assessment_status: keyof typeof STATUS; assessment_reason: string; assessment_job_id: string | null; assessment_report_available?: boolean
   horizons?: HorizonMetrics | null; segments?: Segment[] | null
+  definition?: string | null
   research_status: string; scan_job_id: string | null; can_scan: boolean; metrics: Record<string, number | null> | null
 }
 type HorizonMetrics = Record<string, { mean?: number | null; up_share?: number | null; down_share?: number | null
@@ -67,7 +71,6 @@ const EXTRA_STRATEGY_COLS = ['n_days', 'avg_duration']
 const SIGNAL_COL_WIDTH: Record<string, number> = { mean: 112, up_share: 84, up_avg: 84, down_share: 84, down_avg: 84, up_down_ratio: 76, valid_events: 76, trigger_days: 76 }
 const COLUMN_KEY = 'performance-research:strategy-columns'
 const size = 20
-const manual = (kind: Kind) => kind === 'signal' ? '/signal-review' : '/backtest?tab=strategy'
 const path = (kind: Kind, id: string, version: string) => `${ROOT}/detail?${new URLSearchParams({ kind, id, version })}`
 const stamp = (date: string) => new Date(date).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })
 const button = 'inline-flex items-center justify-center gap-1.5 rounded-btn border border-border px-2.5 py-1.5 text-xs hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40'
@@ -75,10 +78,12 @@ const select = 'rounded-btn border border-border bg-surface px-2 py-1.5 text-xs 
 const action = 'text-xs text-accent hover:underline disabled:opacity-40'
 
 function Status({ value, prefix }: { value: string; prefix?: string }) {
-  const dot = ['ok', 'passed', 'succeeded'].includes(value) ? 'bg-bear'
-    : ['queued', 'running', 'cancelling'].includes(value) ? 'bg-accent'
+  // bull/bear 是 A 股涨跌语义色，不能拿来当 UI 状态色（绿色容易被读成"跌"）。
+  const dot = ['ok', 'passed', 'succeeded'].includes(value) ? 'bg-secondary'
+    : ['running', 'cancelling'].includes(value) ? 'bg-accent'
+    : ['queued', 'cancelled', 'interrupted'].includes(value) ? 'bg-muted/40'
     : ['failed', 'not_passed'].includes(value) ? 'bg-danger'
-    : value.startsWith('insufficient_') ? 'bg-warning' : 'bg-muted/50'
+    : value.startsWith('insufficient_') ? 'bg-warning' : 'bg-muted/30'
   return <span className="inline-flex items-center gap-1.5 text-xs">
     <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
     {prefix}{statusLabel(value)}
@@ -109,105 +114,256 @@ function value(row: Row, key: string) {
   return v == null || !Number.isFinite(v) ? '—' : PCT.has(key) ? `${(v * 100).toFixed(2)}%` : Number.isInteger(v) ? String(v) : v.toFixed(2)
 }
 
-const EVENT_PAGE_SIZE = 30
+const EVENT_PAGE_SIZE = 24
 const eventReasons: Record<string, string> = {
   outside_window: '到期日超出统计区间', missing_entry: '缺少次日有效开盘价', missing_valuation: '缺少到期估值',
   invalid_return: '收益不可计算', low_pool_coverage: '当日行情覆盖率不足',
 }
-type TriggerEvent = { symbol: string; date: string; return: number | null; reason: string | null }
+type Bar = { date: string; open: number; high: number; low: number; close: number; volume?: number | null }
+type TriggerEvent = {
+  symbol: string; date: string; entry_day: string | null; end_day: string | null
+  return: number | null; reason: string | null; bars?: Bar[]
+}
+
+const shortReasons: Record<string, string> = {
+  outside_window: '窗口外', missing_entry: '缺开盘', missing_valuation: '缺估值',
+  invalid_return: '收益异常', low_pool_coverage: '覆盖不足',
+}
+const percent = (v?: number | null) => v == null || !Number.isFinite(Number(v)) ? '—' : `${(Number(v) * 100).toFixed(2)}%`
+/** 涨跌类数值带上正号，横向对比时正负更直观。 */
+const signed = (v?: number | null) => Number(v) > 0 ? `+${percent(v)}` : percent(v)
+const ratio = (v?: number | null) => v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(2)
+/** A 股语义色只用于涨跌数值。 */
+const sign = (v?: number | null) => v == null || !Number.isFinite(Number(v)) ? '' : v > 0 ? 'text-bull' : v < 0 ? 'text-bear' : ''
+
+// 缩略图标注：黄=触发日、蓝=入场日、紫=出场日；holding=true 时把持有期染底。
+function eventSpec(event: TriggerEvent) {
+  const lines = [
+    { date: event.date, color: '#eab308' },
+    ...(event.entry_day ? [{ date: event.entry_day, color: '#38bdf8' }] : []),
+    ...(event.end_day ? [{ date: event.end_day, color: '#a78bfa' }] : []),
+  ]
+  return {
+    band: event.reason || !event.entry_day || !event.end_day ? undefined : { start: event.entry_day, end: event.end_day },
+    vlines: lines,
+  }
+}
 
 function SignalEvents({ jobId }: { jobId: string }) {
   const [page, setPage] = useState(0)
+  const [zoom, setZoom] = useState<TriggerEvent | null>(null)
+  const [zoomBars, setZoomBars] = useState<{ bars: Bar[]; lead: number } | null>(null)
+  const modal = useRef<HTMLDialogElement>(null)
   const { data, loading, error } = useRead<{ available: boolean; total: number; events: TriggerEvent[] }>(
     `${API}/signal-events/${encodeURIComponent(jobId)}?offset=${page * EVENT_PAGE_SIZE}&limit=${EVENT_PAGE_SIZE}`,
   )
-  const pct = (metric: number | null) => metric == null ? '—' : `${(metric * 100).toFixed(2)}%`
-  return <div className="space-y-2 text-sm">
-    <p className="text-muted">统计区间内合资格的触发，逐个列出触发后 3 个交易日的涨跌（不含基准）。</p>
-    {loading ? <p role="status">正在读取明细…</p> : error ? <p role="alert">{error}</p> : !data?.available
-      ? <p>此初检报告没有保存逐条触发明细。</p> : data.total === 0 ? <p>统计区间内没有合资格的触发。</p> : <>
-        <div className="overflow-x-auto"><table className="w-full text-left">
-          <thead><tr>{['股票', '触发日', '计入状态', '3日涨跌'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
-          <tbody>{data.events.map(event => <tr key={`${event.symbol}/${event.date}`} className="border-t border-border">
-            <th scope="row">{event.symbol}</th><td>{event.date}</td>
-            <td>{event.reason ? `未计入：${eventReasons[event.reason] ?? '数据不足'}` : '已计入'}</td>
-            <td className={event.return == null ? '' : event.return > 0 ? 'text-bull' : event.return < 0 ? 'text-bear' : ''}>{pct(event.return)}</td>
-          </tr>)}</tbody>
-        </table></div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button className={button} disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button>
-          <span>第 {page + 1} 页，共 {Math.ceil(data.total / EVENT_PAGE_SIZE)} 页（{data.total} 条）</span>
-          <button className={button} disabled={(page + 1) * EVENT_PAGE_SIZE >= data.total} onClick={() => setPage(page + 1)}>下一页</button>
+  useEffect(() => {
+    if (zoom && !modal.current?.open) modal.current?.showModal()
+    if (!zoom && modal.current?.open) modal.current.close()
+  }, [zoom])
+  // 放大图取更长窗口（前 90 根、后 60 根，另带 60 根前置供 MA60 预热）；失败就退回卡片里那 28 根。
+  useEffect(() => {
+    if (!zoom) { setZoomBars(null); return }
+    let alive = true
+    setZoomBars(null)
+    fetch(`${API}/signal-events/${encodeURIComponent(jobId)}/zoom?symbol=${encodeURIComponent(zoom.symbol)}&day=${zoom.date}`,
+      { cache: 'no-store' })
+      .then(response => response.ok
+        ? response.json() as Promise<{ bars?: Bar[]; lead?: number }>
+        : Promise.reject(new Error('zoom')))
+      .then(body => {
+        if (!alive) return
+        setZoomBars(body.bars?.length ? { bars: body.bars, lead: body.lead ?? 0 } : { bars: zoom.bars ?? [], lead: 0 })
+      })
+      .catch(() => { if (alive) setZoomBars({ bars: zoom.bars ?? [], lead: 0 }) })
+    return () => { alive = false }
+  }, [zoom, jobId])
+
+  if (loading) return <p role="status" className="py-6 text-center text-xs text-muted">正在读取本页 K 线…</p>
+  if (error) return <p role="alert" className="py-2 text-xs text-danger">{error}</p>
+  if (!data?.available) return <p className="py-2 text-xs text-muted">此初检报告没有保存逐条触发明细。</p>
+  if (data.total === 0) return <p className="py-2 text-xs text-muted">统计区间内没有合资格的触发。</p>
+  const pages = Math.max(1, Math.ceil(data.total / EVENT_PAGE_SIZE))
+  return <div className="space-y-3">
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+      {data.events.map(event => <button key={`${event.symbol}/${event.date}`} type="button"
+        onClick={() => setZoom(event)} aria-label={`放大 ${event.symbol} ${event.date} 的 K 线`}
+        className="rounded-card border border-border bg-elevated/20 p-2 text-left transition-colors hover:border-accent/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="truncate font-mono text-xs">{event.symbol}</span>
+          <span className={`shrink-0 text-sm font-medium tabular-nums ${sign(event.return)}`}>{percent(event.return)}</span>
+        </div>
+        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
+          <span className="tabular-nums">{event.date}</span>
+          {event.reason
+            ? <span title={`未计入：${eventReasons[event.reason] ?? '数据不足'}`}
+                className="cursor-help whitespace-nowrap rounded border border-warning/40 px-1 text-warning">
+                {shortReasons[event.reason] ?? '数据不足'}</span>
+            : <span>已计入</span>}
+        </div>
+        <div className="mt-1"><MiniChart bars={event.bars ?? []} spec={eventSpec(event)} stretch /></div>
+      </button>)}
+    </div>
+    <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
+      <span className="tabular-nums">共 {data.total} 条 · 第 {page + 1}/{pages} 页</span>
+      <div className="flex gap-1.5">
+        <button className="rounded-btn border border-border px-2 py-0.5 hover:bg-elevated disabled:opacity-40"
+          disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button>
+        <button className="rounded-btn border border-border px-2 py-0.5 hover:bg-elevated disabled:opacity-40"
+          disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>下一页</button>
+      </div>
+    </div>
+
+    <dialog ref={modal} aria-label="放大 K 线" onClose={() => setZoom(null)}
+      className="bottom-auto left-1/2 right-auto top-1/2 m-0 h-auto w-[min(1120px,94vw)] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-dialog border border-border bg-surface p-0 text-foreground shadow-2xl backdrop:bg-black/60">
+      {zoom && <>
+        <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
+          <span className="font-mono text-sm font-medium">{zoom.symbol}</span>
+          <span className="text-xs text-muted">触发 {zoom.date}</span>
+          <span className={`text-sm font-medium tabular-nums ${sign(zoom.return)}`}>{percent(zoom.return)}</span>
+          {zoom.reason && <span className="rounded border border-warning/40 px-1 text-[11px] text-warning">
+            未计入：{eventReasons[zoom.reason] ?? '数据不足'}</span>}
+          <button className={`${button} ml-auto`} onClick={() => setZoom(null)}><X size={13} />关闭</button>
+        </div>
+        <div className="p-4">
+          {zoomBars === null
+            ? <div className="grid h-[420px] place-items-center text-xs text-muted">正在读取更长区间的 K 线…</div>
+            : <ZoomChart key={`${zoom.symbol}/${zoom.date}`} bars={zoomBars.bars} lead={zoomBars.lead}
+                spec={eventSpec(zoom)} />}
+          <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted">
+            <span>入场 {zoom.entry_day ?? '—'} 开盘价</span>
+            <span>出场 {zoom.end_day ?? '—'} 收盘价</span>
+            {zoomBars && zoomBars.bars.length > 0 && <span className="tabular-nums">
+              {zoomBars.bars[zoomBars.lead].date} ~ {zoomBars.bars[zoomBars.bars.length - 1].date}</span>}
+            <span>上涨为红、下跌为绿（A 股配色），价格为复权价，成交量单位与行情源一致。</span>
+          </div>
         </div>
       </>}
+    </dialog>
   </div>
 }
 
-function VersionDetail({ kind, id, initial, independent = false }: { kind: Kind; id: string; initial?: string; independent?: boolean }) {
+function Stat({ label, text, tone, hint }: { label: string; text: string; tone?: string; hint?: string }) {
+  return <div className="min-w-0 rounded-card border border-border/70 bg-elevated/30 px-2.5 py-2">
+    <div className="flex items-center gap-0.5 truncate text-[11px] leading-4 text-muted">
+      <span className="truncate">{label}</span>{hint && <FieldHint text={hint} />}
+    </div>
+    <div className={`mt-0.5 truncate text-lg font-semibold leading-6 tabular-nums ${tone ?? ''}`}>{text}</div>
+  </div>
+}
+
+/** 分组标题：左侧小标题 + 右侧口径说明。 */
+function GroupTitle({ title, note }: { title: string; note: string }) {
+  return <div className="mb-1.5 flex items-baseline justify-between gap-2">
+    <h3 className="text-sm font-medium">{title}</h3>
+    <span className="text-[11px] text-muted">{note}</span>
+  </div>
+}
+
+/** 单周期表现卡：3 日为主口径并高亮，1 / 5 日作旁证，替代原来的横向表格。 */
+function HorizonCard({ horizon, metrics, primary }: {
+  horizon: string; metrics?: HorizonMetrics[string]; primary?: boolean
+}) {
+  const rows: [string, string, string][] = [
+    ['上涨占比', percent(metrics?.up_share), ''],
+    ['下跌占比', percent(metrics?.down_share), ''],
+    ['上涨均幅', signed(metrics?.up_avg), sign(metrics?.up_avg)],
+    ['下跌均幅', signed(metrics?.down_avg), sign(metrics?.down_avg)],
+    ['涨跌比', ratio(metrics?.up_down_ratio), ''],
+    ['事件数', metrics?.valid_events == null ? '—' : metrics.valid_events.toLocaleString('zh-CN'), ''],
+  ]
+  return <div className={`rounded-card border px-3 py-2.5 ${primary ? 'border-accent/50 bg-accent/[0.07]' : 'border-border/70 bg-elevated/20'}`}>
+    <div className="flex items-baseline justify-between gap-2">
+      <span className={`text-xs ${primary ? 'font-medium text-foreground' : 'text-muted'}`}>{horizon} 日</span>
+      <span className={`text-[10px] tracking-wide ${primary ? 'text-accent' : 'text-muted/70'}`}>{primary ? '主口径' : '旁证'}</span>
+    </div>
+    <div className="mt-0.5 flex items-baseline gap-1.5">
+      <span className={`text-2xl font-semibold leading-8 tabular-nums ${sign(metrics?.mean)}`}>{signed(metrics?.mean)}</span>
+      <span className="text-[11px] text-muted">平均涨跌</span>
+    </div>
+    <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 border-t border-border/60 pt-2 text-[11px] leading-4 xl:grid-cols-3">
+      {rows.map(([label, text, tone]) => <div key={label} className="flex items-baseline gap-1.5">
+        <dt className="truncate text-muted">{label}</dt>
+        <dd className={`shrink-0 tabular-nums ${tone}`}>{text}</dd>
+      </div>)}
+    </dl>
+  </div>
+}
+
+function VersionDetail({ kind, id, initial }: { kind: Kind; id: string; initial?: string }) {
   const { data, error, loading } = useRead<{ versions: Row[] }>(`${API}/versions/${kind}/${encodeURIComponent(id)}`)
   const [selected, setSelected] = useState(initial)
-  const [showEvents, setShowEvents] = useState(false)
-  if (loading) return <p role="status">正在读取计算版本…</p>
-  if (error) return <p role="alert">{error}</p>
+  if (loading) return <p role="status" className="text-sm text-muted">正在读取计算版本…</p>
+  if (error) return <p role="alert" className="text-sm text-danger">{error}</p>
   const row = data?.versions.find(r => r.version === selected) ?? data?.versions.find(r => r.current)
-  if (!row) return <p>没有可用计算版本。</p>
+  if (!row) return <p className="text-sm text-muted">没有可用计算版本。</p>
   const hasReport = row.assessment_report_available ?? (row.assessment_status === 'succeeded')
-  return <section className="space-y-4">
-    <h2 className="break-words text-lg font-semibold">{row.name}</h2>
-    <label className="flex flex-wrap items-center gap-2">计算版本
-      <select className={select} value={row.version} onChange={e => { setShowEvents(false); setSelected(e.target.value) }}>
-        {data?.versions.map(v => <option key={v.version} value={v.version}>#{v.version} · {stamp(v.created_at)}{v.current && '（当前）'}</option>)}
-      </select>
-    </label>
-    <div className="rounded border border-border p-3">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1"><Status value={row.assessment_status} prefix={row.research_only ? '研究初检：' : '初检：'} /><span className="text-xs text-muted">基准版本：{row.baseline_version ?? '—'}</span></div>
-      <p className="text-muted">{row.assessment_reason}</p>
-      {row.assessment_job_id && <Link reloadDocument={kind === 'signal' && hasReport} className="text-accent underline" to={!hasReport ? '/backtest-tasks' : kind === 'signal'
-        ? `/api/backtest-jobs/${encodeURIComponent(row.assessment_job_id)}/result`
-        : `/backtest?tab=strategy&job_id=${encodeURIComponent(row.assessment_job_id)}`}>
-        {hasReport ? (row.research_only ? '查看研究初检报告' : '查看正式初检报告') : '查看任务池'}</Link>}
+  // 基准版本号形如 local:strategy:<hash>，只显示哈希前 10 位；完整值留在 title 里。
+  const baseline = row.baseline_version ? (row.baseline_version.split(':').pop() ?? '').slice(0, 10) : '—'
+  return <section className="space-y-5">
+    {/* 顶部只保留一行身份信息：名称 + 计算版本 + 报告入口；状态与基准压到下面一行小字。 */}
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border/60 pb-2.5">
+      <h2 className="min-w-0 break-words text-lg font-semibold">{row.name}</h2>
+      {kind === 'signal' && row.definition && <span
+        className="min-w-0 max-w-[min(40rem,100%)] truncate text-xs leading-5 text-muted sm:border-l sm:border-border sm:pl-3"
+        title={`信号定义：${row.definition}`}>
+        <span className="mr-1.5 select-none text-[11px] text-muted/70">定义</span>{row.definition}
+      </span>}
+      <label className="flex items-center gap-1.5 text-[11px] text-muted">计算版本
+        <select className={select} value={row.version} onChange={e => setSelected(e.target.value)}>
+          {data?.versions.map(v => <option key={v.version} value={v.version}>#{v.version} · {stamp(v.created_at)}{v.current && '（当前）'}</option>)}
+        </select>
+      </label>
+      {row.assessment_job_id && <Link reloadDocument={kind === 'signal' && hasReport}
+        className="ml-auto shrink-0 text-xs text-accent hover:underline"
+        to={!hasReport ? '/backtest-tasks' : kind === 'signal'
+          ? `/api/backtest-jobs/${encodeURIComponent(row.assessment_job_id)}/result`
+          : `/backtest?tab=strategy&job_id=${encodeURIComponent(row.assessment_job_id)}`}>
+        {hasReport ? (row.research_only ? '研究初检报告' : '正式初检报告') : '任务池'} →
+      </Link>}
     </div>
-    {row.scan_job_id && <p>扫参：{statusLabel(row.research_status)} {row.research_status === 'succeeded' &&
-      <a className="text-accent underline" href={`/api/backtest-jobs/${encodeURIComponent(row.scan_job_id)}/result`}>查看独立复核结果</a>}</p>}
-    <h3 className="font-medium">{kind === 'signal' ? '信号预测表现' : '全量独立执行表现（非账户净值）'}</h3>
-    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">{COLS[kind].map(([k, label]) => <div key={k}><dt className="text-muted">{label}</dt><dd>{value(row, k)}</dd></div>)}</dl>
-    {kind === 'signal' && row.horizons && <div className="overflow-x-auto text-sm">
-      <table className="w-full text-left">
-        <caption className="text-left font-medium">统计区间表现（3 日主指标，1 / 5 日旁证；不含基准的绝对涨跌，按事件等权）</caption>
-        <thead><tr>{['周期', '平均涨跌', '上涨占比', '下跌占比', '上涨均幅', '下跌均幅', '涨跌比', '事件数'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
-        <tbody>{['1', '3', '5'].map(horizon => {
-          const metrics = row.horizons?.[horizon]
-          const pct = (key: 'mean' | 'up_share' | 'down_share' | 'up_avg' | 'down_avg') =>
-            metrics?.[key] == null ? '—' : `${(Number(metrics[key]) * 100).toFixed(2)}%`
-          return <tr key={horizon} className="border-t border-border"><th scope="row">{horizon} 日</th>
-            <td className={metrics?.mean == null ? '' : metrics.mean > 0 ? 'text-bull' : metrics.mean < 0 ? 'text-bear' : ''}>{pct('mean')}</td>
-            <td>{pct('up_share')}</td><td>{pct('down_share')}</td><td>{pct('up_avg')}</td><td>{pct('down_avg')}</td>
-            <td>{metrics?.up_down_ratio == null ? '—' : Number(metrics.up_down_ratio).toFixed(2)}</td>
-            <td>{metrics?.valid_events ?? '—'}</td>
-          </tr>
-        })}</tbody>
-      </table>
+    <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] leading-5 text-muted">
+      <Status value={row.assessment_status} prefix={row.research_only ? '研究初检：' : '初检：'} />
+      <span className="tabular-nums" title={row.baseline_version ?? undefined}>基准 {baseline}</span>
+      {row.scan_job_id && <span className="flex items-center gap-1.5">扫参<Status value={row.research_status} />
+        {row.research_status === 'succeeded' && <a className={action}
+          href={`/api/backtest-jobs/${encodeURIComponent(row.scan_job_id)}/result`}>复核结果</a>}</span>}
+      {row.assessment_reason && <span className="min-w-0 text-muted/80">{row.assessment_reason}</span>}
+    </p>
+
+    {kind === 'signal' ? <div className="space-y-4">
+      <div>
+        <GroupTitle title="触发后表现" note="事件等权 · 不含基准 · 3 日为主口径" />
+        <div className="grid gap-2 sm:grid-cols-3">
+          {['1', '3', '5'].map(horizon => <HorizonCard key={horizon} horizon={horizon}
+            metrics={row.horizons?.[horizon]} primary={horizon === '3'} />)}
+        </div>
+      </div>
+      {(row.segments?.length ?? 0) > 1 && <div>
+        <GroupTitle title="分段表现" note="仅作描述，不参与状态判定" />
+        <div className="divide-y divide-border/60 overflow-hidden rounded-card border border-border text-xs">
+          {row.segments?.map(segment => <div key={segment.start} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-2 py-1.5">
+            <span className="tabular-nums text-muted">{segment.start} ~ {segment.end}</span>
+            <span className={`ml-auto tabular-nums ${sign(segment.mean)}`}>{percent(segment.mean)}</span>
+            <span className="w-12 text-right tabular-nums text-muted" title="上涨占比">{percent(segment.up_share)}</span>
+            <span className="w-14 text-right tabular-nums text-muted" title="有效事件数">{segment.valid_events} 次</span>
+            {segment.thin && <span className="text-[11px] text-warning">样本少</span>}
+          </div>)}
+        </div>
+      </div>}
+    </div> : <div>
+      <GroupTitle title="全量独立执行表现" note="每笔独立计算，非账户净值" />
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
+        {COLS.strategy.map(([k, label, hint]) => <Stat key={k} label={label} text={value(row, k)} hint={hint}
+          tone={RETURNS.has(k) ? sign(row.metrics?.[k]) : undefined} />)}
+      </div>
     </div>}
-    {kind === 'signal' && (row.segments?.length ?? 0) > 1 && <div className="overflow-x-auto text-sm">
-      <table className="w-full text-left">
-        <caption className="text-left font-medium">分段表现（描述性参考，不参与状态判定）</caption>
-        <thead><tr>{['区间', '平均涨跌', '上涨占比', '事件数', '备注'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
-        <tbody>{row.segments?.map(segment => <tr key={segment.start} className="border-t border-border">
-          <th scope="row">{segment.start} ~ {segment.end}</th>
-          <td className={segment.mean == null ? '' : segment.mean > 0 ? 'text-bull' : segment.mean < 0 ? 'text-bear' : ''}>
-            {segment.mean == null ? '—' : `${(segment.mean * 100).toFixed(2)}%`}</td>
-          <td>{segment.up_share == null ? '—' : `${(segment.up_share * 100).toFixed(1)}%`}</td>
-          <td>{segment.valid_events}</td>
-          <td className="text-muted">{segment.thin ? '事件偏少，仅供参考' : ''}</td>
-        </tr>)}</tbody>
-      </table>
+
+    {/* 明细始终展开：详情页就是来看触发个案的，不再折叠。 */}
+    {kind === 'signal' && hasReport && row.assessment_job_id && <div className="border-t border-border/60 pt-4">
+      <GroupTitle title="逐条触发明细" note="黄线触发 · 蓝线入场 · 紫线出场 · 红底持有期 · 点击放大" />
+      <SignalEvents key={row.assessment_job_id} jobId={row.assessment_job_id} />
     </div>}
-    {kind === 'signal' && hasReport && row.assessment_job_id && <div className="space-y-2">
-      <button className={button} aria-expanded={showEvents} onClick={() => setShowEvents(!showEvents)}>{showEvents ? '收起' : '查看'}逐条触发明细</button>
-      {showEvents && <SignalEvents key={row.assessment_job_id} jobId={row.assessment_job_id} />}
-    </div>}
-    <div className="flex flex-wrap gap-4"><Link className="text-accent underline" to={manual(kind)}>打开现有手动回测</Link>
-      {!independent && <Link className="text-accent underline" to={path(kind, id, row.version)}>打开独立详情</Link>}</div>
   </section>
 }
 
@@ -215,17 +371,19 @@ export function PerformanceDetail() {
   const [query] = useSearchParams()
   const kind = query.get('kind')
   const objectId = query.get('id')
-  return <main>
-    <PageHeader title="回测详情" right={<Link className={button} to={ROOT}><ArrowLeft size={14} />返回列表</Link>} />
-    <div className="max-w-4xl p-5">
-    {objectId && (kind === 'signal' || kind === 'strategy')
-      ? <VersionDetail key={`${kind}/${objectId}/${query.get('version')}`} kind={kind} id={objectId} independent initial={query.get('version') ?? undefined} />
-      : <p role="alert">该详情不存在。</p>}
+  return <main className="flex h-full min-h-0 flex-col">
+    <PageHeader className="shrink-0" title="回测详情" right={<Link className={button} to={ROOT}><ArrowLeft size={14} />返回列表</Link>} />
+    <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">
+      <div className="mx-auto w-full max-w-[1560px]">
+        {objectId && (kind === 'signal' || kind === 'strategy')
+          ? <VersionDetail key={`${kind}/${objectId}/${query.get('version')}`} kind={kind} id={objectId} initial={query.get('version') ?? undefined} />
+          : <p role="alert">该详情不存在。</p>}
+      </div>
     </div>
   </main>
 }
 
-const defaults = { period: 'daily', status: 'all', order: 'new', page: 1, sortKey: '', sortDir: 'desc' as 'desc' | 'asc' }
+const defaults = { period: 'daily', status: 'all', order: 'new', page: 1, sortKey: '', sortDir: 'desc' as 'desc' | 'asc', query: '' }
 export function PerformanceResearch() {
   const [tab, setTab] = useState<Tab>('signal')
   const [settings, setSettings] = useState({ signal: { ...defaults }, strategy: { ...defaults } })
@@ -279,8 +437,6 @@ export function PerformanceResearch() {
       setBusy(false)
     }
   }
-  const [detail, setDetail] = useState<Row | null>(null)
-  const dialog = useRef<HTMLDialogElement>(null)
   const { data, error, loading } = useRead<Catalog>(API, revision)
   const [baselineMessage, setBaselineMessage] = useState('')
   const [baselineBusy, setBaselineBusy] = useState(false)
@@ -313,8 +469,11 @@ export function PerformanceResearch() {
   function sortBy(key: string) {
     adjust({ sortKey: key, sortDir: filter.sortKey === key && filter.sortDir === 'desc' ? 'asc' : 'desc', page: 1 })
   }
+  // 名称筛选只影响列表本身：分页、排序、快看的「上一条/下一条」都跟着过滤后的集合走。
+  const keyword = filter.query.trim().toLowerCase()
   const rows = (data?.objects ?? []).filter(r => r.kind === tab && (filter.period === 'all' || filter.period === r.timeframe)
-    && (filter.status === 'all' || filter.status === r.assessment_status))
+    && (filter.status === 'all' || filter.status === r.assessment_status)
+    && matchesName(r.name, r.id, filter.query))
   const key = filter.sortKey
   const sorted = key
     ? [...rows].sort((a, b) => {
@@ -329,20 +488,24 @@ export function PerformanceResearch() {
   const total = Math.max(1, Math.ceil(sorted.length / size))
   const page = Math.min(total, filter.page)
   const visible = sorted.slice((page - 1) * size, page * size)
-  const index = visible.findIndex(row => row.id === detail?.id)
   const cols = tab === 'candidate' ? [] : COLS[tab].filter(([key]) => tab === 'signal' || strategyCols.includes(key))
-  useEffect(() => {
-    if (detail && !dialog.current?.open) dialog.current?.showModal()
-    if (!detail && dialog.current?.open) dialog.current.close()
-  }, [detail])
   return <main className="flex h-full min-h-0 min-w-0 flex-col">
     <PageHeader className="shrink-0" title="回测表现" subtitle="信号 / 策略 / 候选" right={<Link to="/backtest-tasks" className={button}>回测任务池</Link>} />
     <nav aria-label="表现分类" className="flex shrink-0 gap-5 border-b border-border px-4 sm:px-5">{(Object.keys(LABEL) as Tab[]).map(kind =>
       <button type="button" key={kind} aria-pressed={tab === kind} className={`border-b-2 px-1 py-2.5 text-sm ${tab === kind ? 'border-accent font-semibold text-accent' : 'border-transparent text-muted hover:text-foreground'}`}
-        onClick={() => { setTab(kind); setDetail(null); setAssessMessage(''); setScanMessage('') }}>{LABEL[kind]}</button>)}</nav>
+        onClick={() => { setTab(kind); setAssessMessage(''); setScanMessage('') }}>{LABEL[kind]}</button>)}</nav>
     {/* 工具栏里的下拉弹框（基准区间 / 列设置）要盖住下方 sticky 表头，这一层必须高于 thead 的 z-20。 */}
     <div className="relative z-40 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border/60 px-4 py-2 text-xs text-muted sm:px-5">
       {tab !== 'candidate' && <>
+        <label className="flex items-center gap-1.5">名称
+          <span className="relative inline-flex">
+            <input type="text" value={filter.query} onChange={event => adjust({ query: event.target.value, page: 1 })}
+              placeholder="搜索名称或编号" aria-label={`按名称筛选${LABEL[tab]}`}
+              className={`${select} w-40 pr-6`} />
+            {filter.query && <button type="button" aria-label="清除名称筛选" onClick={() => adjust({ query: '', page: 1 })}
+              className="absolute right-1 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-muted hover:text-foreground"><X size={12} /></button>}
+          </span>
+        </label>
         <label className="flex items-center gap-1.5">周期<select className={select} value={filter.period} onChange={e => adjust({ period: e.target.value, page: 1 })}>
           <option value="daily">日线</option><option value="minute">分钟</option><option value="all">全部</option>
         </select></label>
@@ -410,7 +573,8 @@ export function PerformanceResearch() {
             : ` · 信号统计 ${data.baseline.assessed.start} ~ ${data.baseline.assessed.end}（${data.baseline.assessed.days} 个交易日）`)}
         </p>}
         {tab === 'candidate' ? <div className="min-h-0 flex-1 overflow-auto p-4 sm:px-5"><CandidateReview candidates={data.candidates} refresh={() => setRevision(n => n + 1)} /></div>
-          : visible.length === 0 ? <p className="py-12 text-center text-sm text-muted">没有符合筛选条件的{LABEL[tab]}。</p> : <>
+          : visible.length === 0 ? <p className="py-12 text-center text-sm text-muted">
+            {keyword ? `没有名称包含「${filter.query.trim()}」的${LABEL[tab]}。` : `没有符合筛选条件的${LABEL[tab]}。`}</p> : <>
           <div className="min-h-0 flex-1 overflow-auto">
             <table className="w-full table-fixed whitespace-nowrap text-left text-sm" aria-label={`${LABEL[tab]}回测表现`}>
               <colgroup>
@@ -443,7 +607,8 @@ export function PerformanceResearch() {
               </tr></thead>
               <tbody className="divide-y divide-border/60">{visible.map(row => <tr className="group hover:bg-elevated/50" key={row.id}>
                 <th className="sticky left-0 z-10 bg-base px-3 py-2 font-normal" scope="row">
-                  <button type="button" className="block max-w-36 truncate text-left font-medium hover:text-accent hover:underline sm:max-w-64" title={row.name} onClick={() => setDetail(row)}>{row.name}</button>
+                  <Link to={path(row.kind, row.id, row.version)} target="_blank" rel="noreferrer"
+                    className="block max-w-36 truncate text-left font-medium hover:text-accent hover:underline sm:max-w-64" title={`${row.name}（在新标签页打开）`}>{row.name}</Link>
                   <span className="mt-0.5 block text-xs tabular-nums text-muted" title={stamp(row.created_at)}>#{row.version} · {row.timeframe === 'daily' ? '日线' : '分钟'}</span>
                 </th>
                 {cols.map(([key]) => {
@@ -458,7 +623,8 @@ export function PerformanceResearch() {
                 </td>
                 <td className="px-2"><Status value={row.research_status} /></td>
                 <td className="px-2"><div className="flex items-center gap-1">
-                  <button type="button" className={action} onClick={() => setDetail(row)} aria-label={`查看 ${row.name}`}>快看</button>
+                  <Link className={action} to={path(row.kind, row.id, row.version)} target="_blank" rel="noreferrer"
+                    aria-label={`在新标签页查看 ${row.name}`}>快看</Link>
                   <button type="button" className={action}
                     disabled={busy || ['queued', 'running', 'cancelling'].includes(row.assessment_status)}
                     onClick={() => void assess(row)}>{['queued', 'running', 'cancelling'].includes(row.assessment_status) ? '初检中' : '初检'}</button>
@@ -481,14 +647,5 @@ export function PerformanceResearch() {
         </>}
       </>}
     </div>
-    <dialog ref={dialog} aria-label="回测表现快看" onClose={() => setDetail(null)} className="fixed inset-y-0 right-0 left-auto m-0 h-full max-h-none w-full max-w-lg overflow-y-auto border-l border-border bg-surface p-0 text-foreground shadow-xl backdrop:bg-black/40">
-      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-border bg-surface px-4 py-2.5">
-        <span className="mr-auto text-sm font-semibold">回测快看</span>
-        <button className={button} disabled={index <= 0} onClick={() => setDetail(visible[index - 1])}>上一条</button>
-        <button className={button} disabled={index < 0 || index + 1 >= visible.length} onClick={() => setDetail(visible[index + 1])}>下一条</button>
-        <button className={button} aria-label="关闭快看" onClick={() => setDetail(null)}><X size={15} /></button>
-      </div>
-      <div className="p-4 sm:p-5">{detail && <VersionDetail key={`${detail.kind}/${detail.id}/${detail.version}`} kind={detail.kind} id={detail.id} initial={detail.version} />}</div>
-    </dialog>
   </main>
 }
