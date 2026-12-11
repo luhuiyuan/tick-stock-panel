@@ -1,0 +1,79 @@
+"""Explicit local research bridge; the ordinary stdio bridge is unchanged."""
+import asyncio
+import os
+from ipaddress import ip_address
+from urllib.parse import urlsplit
+
+import httpx
+from mcp.server.mcpserver.exceptions import ToolError
+
+from .research_tools import make_research_server
+
+
+def _local_base(base: str) -> str:
+    url = urlsplit(base)
+    try:
+        local = ip_address(url.hostname or '').is_loopback
+        port = url.port
+    except ValueError:
+        local, port = False, None
+    if (url.scheme not in {'http', 'https'} or not local or port == 0 or url.username is not None
+            or url.path not in {'', '/'} or url.query or url.fragment):
+        raise ValueError('TSP_RESEARCH_BASE must be a loopback HTTP(S) origin')
+    return base.rstrip('/')
+
+
+async def run(base: str, token: str) -> None:
+    async with httpx.AsyncClient(base_url=_local_base(base), trust_env=False, timeout=30,
+                                 headers={'Authorization': f'Bearer {token}'}) as client:
+        async def call(_ctx, operation, **args):
+            method, path, query, body = 'GET', '/tasks', None, None
+            if operation == 'capabilities':
+                path = '/capabilities'
+            elif operation == 'list_inputs':
+                path, query = '/inputs', args
+            elif operation == 'strategy_parameters':
+                path = f"/strategies/{args['strategy_id']}/parameters"
+            elif operation == 'factor_inputs':
+                method, path, body = 'POST', '/factor-inputs', args['pool_probe'] or {}
+            elif operation == 'preflight':
+                method, path, body = 'POST', '/preflight', args['request']
+            elif operation == 'submit':
+                method, body = 'POST', args
+            elif operation == 'history':
+                query = args
+            else:
+                path += '/' + args.pop('job_id')
+                if operation == 'result':
+                    path, query = path + '/result', args
+                elif operation == 'cancel':
+                    method, path = 'POST', path + '/cancel'
+            try:
+                response = await client.request(method, '/api/research/v1' + path, params=query, json=body)
+                value = response.json()
+            except (httpx.HTTPError, ValueError):
+                raise ToolError('RESEARCH_UNAVAILABLE') from None
+            if not response.is_success:
+                detail = value.get('detail') if isinstance(value, dict) else None
+                code = detail.get('code') if isinstance(detail, dict) else None
+                if not isinstance(code, str) or not code.isascii() or not code.replace('_', '').isalpha() or not code.isupper() or len(code) > 64:
+                    code = 'INVALID_RESEARCH_REQUEST' if response.status_code == 422 else 'RESEARCH_UNAVAILABLE'
+                raise ToolError(code)
+            if not isinstance(value, dict):
+                raise ToolError('RESEARCH_UNAVAILABLE')
+            if operation == 'capabilities':
+                value['transports']['research_stdio'] = True
+            return value
+
+        await make_research_server(call).run_stdio_async()
+
+
+def main() -> None:
+    token = os.environ.get('TSP_RESEARCH_TOKEN', '')
+    if not token.startswith('tsp_'):
+        raise SystemExit('TSP_RESEARCH_TOKEN must be a local research credential')
+    asyncio.run(run(os.environ.get('TSP_RESEARCH_BASE', 'http://127.0.0.1:3018'), token))
+
+
+if __name__ == '__main__':
+    main()

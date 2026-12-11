@@ -62,7 +62,7 @@ class SnapshotDailySource:
         if config.symbols and set(config.symbols) - set(self.scope.symbols.values()):
             raise ValueError("回测标的必须在快照范围内")
 
-    def read_panel(self, repo, symbols, start, end, fields) -> pl.DataFrame:
+    def read_panel(self, repo, symbols, start, end, fields, *, allow_missing_symbols=False) -> pl.DataFrame:
         bindings = self.scope.symbols
         if symbols:
             wanted_symbols = set(symbols)
@@ -89,7 +89,7 @@ class SnapshotDailySource:
         except TiveloError as exc:
             raise ValueError("固定日K或复权因子校验失败，请检查研究任务") from exc
         missing = set(bindings.values()) - set(panel["symbol"].unique())
-        if missing:
+        if missing and not allow_missing_symbols:
             raise ValueError(f"所选区间缺少部分标的的日K（{', '.join(sorted(missing))}）")
 
         # These enriched columns are calculated from pinned bars and the usual

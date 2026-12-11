@@ -1,0 +1,158 @@
+"""Internal credential and ownership checks for the research boundary."""
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from app.services import api_gateway, api_tokens
+from app.services.backtest_job_store import AGENT_RESEARCH_KIND, BacktestJobError, BacktestJobStore
+from app.services.research_discovery import contract
+from app.services.research_plan import FrozenResearchPlan, ResearchPlanAdmission
+from app.services.research_results import read_research_result_page
+
+
+def _research_identity(data_dir: Path, plaintext: str, *, client_ip: str | None, scope: str) -> tuple[str, list[str]]:
+    # A future transport must supply the verified client IP, not a request field.
+    if not api_gateway.is_local_network(client_ip):
+        raise BacktestJobError("RESEARCH_NETWORK_DENIED", "研究凭据仅接受本机或内网请求")
+    record = api_tokens.verify_token(data_dir, plaintext)
+    return research_record_identity(record, scope=scope, charge=True)
+
+
+def research_record_identity(record: dict | None, *, scope: str | None, charge: bool) -> tuple[str, list[str]]:
+    if not record:
+        raise BacktestJobError("INVALID_CREDENTIAL", "凭据无效或已吊销")
+    subject = record.get("research_subject")
+    scopes = api_tokens.RESEARCH_SCOPES.intersection(record["scopes"])
+    if not subject or not scopes or (scope is not None and scope not in scopes):
+        raise BacktestJobError("RESEARCH_FORBIDDEN", "凭据缺少研究权限")
+    if charge and not api_gateway.consume_rate_limit(subject, api_gateway.rate_limit_per_min())[0]:
+        raise BacktestJobError("RESEARCH_RATE_LIMIT", "研究请求超过每分钟限额")
+    return subject, sorted(scopes)
+
+
+def authorize_research(data_dir: Path, plaintext: str, *, client_ip: str | None, scope: str) -> str:
+    return _research_identity(data_dir, plaintext, client_ip=client_ip, scope=scope)[0]
+
+
+class ResearchTasks:
+    """The transport supplies credentials and trusted source, never a subject override."""
+
+    def __init__(
+        self, store: BacktestJobStore, data_dir: Path, *, admission: ResearchPlanAdmission | None = None,
+        describe_strategy: Callable[[str], dict[str, Any]] | None = None,
+        describe_factors: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        discover_inputs: Callable[[str, str], Any] | None = None,
+        runner_ready: Callable[[], bool] | None = None,
+    ) -> None:
+        self.store = store
+        self.data_dir = data_dir
+        self.admission = admission
+        self.describe_strategy = describe_strategy
+        self.describe_factors = describe_factors
+        self.discover_inputs = discover_inputs
+        self.runner_ready = runner_ready
+
+    def _can_submit(self) -> bool:
+        return self.admission is not None and (self.runner_ready is None or self.runner_ready())
+
+    def capabilities(self, token: str, *, client_ip: str | None) -> dict[str, Any]:
+        _, scopes = self._identity(token, client_ip, "read:research")
+        may_submit = self._can_submit() and "submit:research" in scopes
+        return {
+            **contract(),
+            "version": 1, "scopes": scopes, "page_limit": 100,
+            "submission_enabled": may_submit,
+            "operations": {
+                "list_inputs": self.discover_inputs is not None,
+                "strategy_parameters": self.describe_strategy is not None,
+                "factor_inputs": self.describe_factors is not None,
+                "preflight": may_submit, "submit": may_submit,
+                "status": True, "history": True, "result": True,
+                "cancel": "cancel:research" in scopes,
+            },
+            "execution_advertised": self.runner_ready is not None and may_submit,
+            "transports": {"local_http": True, "research_stdio": False, "public_mcp": False},
+        }
+
+    def list_inputs(self, token: str, *, kind: str, offset: int = 0, limit: int = 50,
+                    client_ip: str | None) -> dict[str, Any]:
+        from itertools import islice
+
+        subject = self._subject(token, client_ip, "read:research")
+        if kind not in {"strategy", "snapshot"} or offset < 0 or not 1 <= limit <= 100:
+            raise ValueError("Invalid research discovery request")
+        if self.discover_inputs is None:
+            return {"items": [], "next_offset": None}
+        page = list(islice(self.discover_inputs(subject, kind), offset, offset + limit + 1))
+        return {"items": page[:limit], "next_offset": offset + limit if len(page) > limit else None}
+
+    def strategy_parameters(self, token: str, strategy_id: str, *, client_ip: str | None) -> dict[str, Any]:
+        self._subject(token, client_ip, "read:research")
+        if self.describe_strategy is None:
+            raise BacktestJobError("RESEARCH_UNAVAILABLE", "策略参数发现尚未启用")
+        return self.describe_strategy(strategy_id)
+
+    def factor_inputs(self, token: str, *, pool_probe: dict[str, Any] | None = None, client_ip: str | None) -> dict[str, Any]:
+        self._subject(token, client_ip, "read:research")
+        if self.describe_factors is None:
+            raise BacktestJobError("RESEARCH_UNAVAILABLE", "因子输入发现尚未启用")
+        return self.describe_factors(pool_probe or {})
+
+    def _identity(self, token: str, client_ip: str | None, scope: str) -> tuple[str, list[str]]:
+        return _research_identity(self.data_dir, token, client_ip=client_ip, scope=scope)
+
+    def _subject(self, token: str, client_ip: str | None, scope: str) -> str:
+        return self._identity(token, client_ip, scope)[0]
+
+    def preflight(self, token: str, request: dict[str, Any], *, client_ip: str | None) -> tuple[str, FrozenResearchPlan]:
+        subject = self._subject(token, client_ip, "submit:research")
+        if not self._can_submit():
+            raise BacktestJobError("RESEARCH_UNAVAILABLE", "研究预检尚未启用")
+        return self.admission.preflight(subject=subject, request=request)
+
+    def submit(self, token: str, plan_id: str, idempotency_key: str, *, client_ip: str | None) -> dict[str, Any]:
+        subject = self._subject(token, client_ip, "submit:research")
+        if not self._can_submit():
+            raise BacktestJobError("RESEARCH_UNAVAILABLE", "研究任务提交尚未启用")
+        return self._status(self.admission.submit(subject=subject, plan_id=plan_id, idempotency_key=idempotency_key))
+
+    def history(self, token: str, *, client_ip: str | None, offset: int = 0, limit: int = 50):
+        subject = self._subject(token, client_ip, "read:research")
+        rows, total = self.store.list_page(
+            kind=AGENT_RESEARCH_KIND, include_agent_research=True,
+            research_subject=subject, offset=offset, limit=limit,
+        )
+        return [self._status(row) for row in rows], total
+
+    @staticmethod
+    def _status(row):
+        status = {k: row[k] for k in ("id", "state", "created_at", "started_at", "finished_at")}
+        error_code = {"cancelled": "RESEARCH_CANCELLED", "interrupted": "RESEARCH_INTERRUPTED"}.get(row["state"])
+        if row["state"] == "failed":
+            known = {"PLAN_INPUT_DRIFT", "RESEARCH_DEADLINE", "RESEARCH_BUDGET"}
+            error_code = row["error"] if row["error"] in known else "RESEARCH_EXECUTION_FAILED"
+        metrics = row["metrics"] or {}
+        stress = metrics.get("stress_coverage")
+        if stress is not None:
+            status["stress_coverage"] = [
+                {**stage, "reason": error_code if stage["reason"] == "NOT_RUN" and error_code else stage["reason"]}
+                for stage in stress
+            ]
+        return {**status, "stop_reason": error_code, "evaluation_calls": metrics.get("evaluation_calls", 0)}
+
+    def _owned(self, job_id: str, subject: str):
+        row = self.store.get(job_id)
+        if not row or row["kind"] != AGENT_RESEARCH_KIND or row["config"]["subject"] != subject:
+            raise BacktestJobError("NOT_FOUND", "研究任务不存在")
+        return row
+
+    def status(self, token: str, job_id: str, *, client_ip: str | None):
+        return self._status(self._owned(job_id, self._subject(token, client_ip, "read:research")))
+
+    def result(self, token: str, job_id: str, *, client_ip: str | None, offset: int = 0, limit: int = 50):
+        subject = self._subject(token, client_ip, "read:research")
+        return read_research_result_page(self.store, subject=subject, job_id=job_id, offset=offset, limit=limit)
+
+    def cancel(self, token: str, job_id: str, *, client_ip: str | None) -> bool:
+        subject = self._subject(token, client_ip, "cancel:research")
+        return self.store.cancel_research_as_owner(job_id, subject)

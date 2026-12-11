@@ -29,6 +29,7 @@ from app.config import settings
 from app.market_time import cn_today
 from app.services.backtest_job_store import (
     ACTIVE,
+    AGENT_RESEARCH_KIND,
     KINDS,
     FORMAL_KEY_PREFIX,
     RESEARCH_KEY_PREFIX,
@@ -58,6 +59,7 @@ SLOT_WAIT_TIMEOUT_S = 1800
 _store: BacktestJobStore | None = None
 _owner_lock_stream = None
 _owner_thread: threading.Thread | None = None
+_owner_has_research = False
 _stop_event = threading.Event()
 _cancel_events: dict[str, threading.Event] = {}
 _cancel_lock = threading.Lock()
@@ -528,7 +530,7 @@ def _extract_metrics(
     return _json_safe(metrics)
 
 
-def _owner_loop(signal_inputs=None) -> None:
+def _owner_loop(signal_inputs=None, research_runner=None) -> None:
     global _store
     store = get_store()
     next_reconcile = 0.0
@@ -540,20 +542,29 @@ def _owner_loop(signal_inputs=None) -> None:
                     signal_inputs(store)
                 except Exception:
                     logger.exception("标准信号初检对账失败")
-            job = store.next_queued()
+            job = store.next_queued(research_enabled=research_runner is not None)
             if job is None:
                 _stop_event.wait(1.0)
                 continue
-            _run_job(job, store)
+            if job["kind"] == AGENT_RESEARCH_KIND:
+                research_runner(job, store)
+            else:
+                _run_job(job, store)
             store.cleanup()
         except Exception:
             logger.exception("backtest job owner loop error")
             _stop_event.wait(1.0)
 
 
-def start_owner(signal_inputs=None) -> None:
+def research_owner_ready() -> bool:
+    thread = _owner_thread
+    return bool(_owner_has_research and _owner_lock_stream is not None
+                and not _stop_event.is_set() and thread is not None and thread.is_alive())
+
+
+def start_owner(signal_inputs=None, *, research_runner=None) -> None:
     """Start the single owner thread if this process holds the owner lock."""
-    global _owner_lock_stream, _owner_thread, _store
+    global _owner_lock_stream, _owner_thread, _owner_has_research, _store
     _store = get_store()
     lock_path = Path(settings.data_dir) / "backtest_jobs" / ".owner.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -575,16 +586,26 @@ def start_owner(signal_inputs=None) -> None:
     _owner_lock_stream = stream
     os.set_inheritable(stream.fileno(), False)
     _stop_event.clear()
-    _owner_thread = threading.Thread(target=_owner_loop, args=(signal_inputs,), name="backtest-job-owner", daemon=True)
-    _owner_thread.start()
+    _owner_thread = threading.Thread(target=_owner_loop, args=(signal_inputs, research_runner), name="backtest-job-owner", daemon=True)
+    try:
+        _owner_thread.start()
+    except BaseException:
+        shutdown_owner()
+        raise
+    _owner_has_research = research_runner is not None
     logger.info("backtest job owner started")
 
 
 def shutdown_owner() -> None:
-    global _owner_lock_stream, _owner_thread
+    global _owner_lock_stream, _owner_thread, _owner_has_research
+    _owner_has_research = False
     _stop_event.set()
     if _owner_thread and _owner_thread.is_alive():
         _owner_thread.join(timeout=5.0)
+        if _owner_thread.is_alive():
+            logger.warning("backtest job owner still running; retaining owner lock")
+            return
+    _owner_thread = None
     if _owner_lock_stream is not None:
         try:
             fcntl.flock(_owner_lock_stream.fileno(), fcntl.LOCK_UN)
@@ -732,7 +753,7 @@ def list_jobs(
 @router.get("/{job_id}")
 def get_job(job_id: str, request: Request):
     job = get_store().get(job_id)
-    if not job:
+    if not job or job["kind"] == AGENT_RESEARCH_KIND:
         raise HTTPException(404, "任务不存在")
     return {**_public_job(job, _strategy_names(request)), "progress": job.get("progress") or []}
 
@@ -741,7 +762,7 @@ def get_job(job_id: str, request: Request):
 def get_result(job_id: str, request: Request):
     store = get_store()
     job = store.get(job_id)
-    if not job:
+    if not job or job["kind"] == AGENT_RESEARCH_KIND:
         raise HTTPException(404, "任务不存在")
     if job["state"] != "succeeded":
         raise HTTPException(409, f"任务尚未成功完成 (状态: {job['state']})")
@@ -756,7 +777,7 @@ def get_result(job_id: str, request: Request):
 def cancel_job(job_id: str, request: Request):
     store = get_store()
     job = store.get(job_id)
-    if not job:
+    if not job or job["kind"] == AGENT_RESEARCH_KIND:
         raise HTTPException(404, "任务不存在")
     if job["state"] not in ACTIVE:
         return {"ok": False, "message": "任务不在运行状态"}
@@ -771,7 +792,7 @@ def retry_job(job_id: str, request: Request):
     admit_request(request, COOKIE_NAME)
     store = get_store()
     job = store.get(job_id)
-    if not job:
+    if not job or job["kind"] == AGENT_RESEARCH_KIND:
         raise HTTPException(404, "任务不存在")
     if job["state"] in ACTIVE:
         raise HTTPException(409, "任务正在运行, 无法重跑")
@@ -821,7 +842,7 @@ def retry_job(job_id: str, request: Request):
 def delete_job(job_id: str, request: Request):
     store = get_store()
     job = store.get(job_id)
-    if not job:
+    if not job or job["kind"] == AGENT_RESEARCH_KIND:
         raise HTTPException(404, "任务不存在")
     if job["state"] in ACTIVE:
         raise HTTPException(409, "运行中的任务无法删除, 请先取消")

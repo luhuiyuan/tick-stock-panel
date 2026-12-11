@@ -370,13 +370,21 @@ export function JobDetail({
                       {backtestScope.start} 至 {backtestScope.end}
                     </p>
                   </div>
-                  <Link
-                    to={`/backtest?${new URLSearchParams({ snapshotJob: id, snapshotNode: selectedNode })}`}
-                    className={cn(buttonClass('primary'), 'shrink-0')}
-                  >
-                    用此快照回测
-                    <ArrowUpRight aria-hidden="true" className="size-3.5" />
-                  </Link>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Link
+                      to={`/backtest?${new URLSearchParams({ snapshotJob: id, snapshotNode: selectedNode })}`}
+                      className={cn(buttonClass('primary'), 'shrink-0')}
+                    >
+                      用此快照回测
+                      <ArrowUpRight aria-hidden="true" className="size-3.5" />
+                    </Link>
+                    <Link to={`/backtest?${new URLSearchParams({ view: 'evolution', snapshotJob: id, snapshotNode: selectedNode })}`} className={buttonClass()}>
+                      用此快照做策略进化
+                    </Link>
+                    <Link to={`/factors?${new URLSearchParams({ tab: 'discover', view: 'research', snapshotJob: id, snapshotNode: selectedNode })}`} className={buttonClass()}>
+                      用此快照做因子研究
+                    </Link>
+                  </div>
                 </div>
               )}
               {!backtestScope && capture.datasets.some(item => item.kind === 'tsp_repository_factors') && (

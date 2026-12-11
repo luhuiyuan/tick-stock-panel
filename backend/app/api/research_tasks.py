@@ -1,0 +1,220 @@
+"""Versioned, opt-in local research transport and panel routes."""
+from collections.abc import Callable
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.services.backtest_job_store import (
+    AGENT_RESEARCH_KIND,
+    PANEL_RESEARCH_SUBJECT,
+    BacktestJobError,
+    BacktestJobStore,
+)
+from app.services.research_access import ResearchTasks
+from app.services.research_plan import ResearchPlanAdmission
+from app.services.research_results import read_research_result_page
+
+
+class Submission(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    plan_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    idempotency_key: str = Field(min_length=1, max_length=128, pattern=r"\S")
+
+
+_STATUS = {
+    "INVALID_CREDENTIAL": 401,
+    "RESEARCH_FORBIDDEN": 403,
+    "RESEARCH_NETWORK_DENIED": 403,
+    "NOT_FOUND": 404,
+    "PLAN_NOT_FOUND": 404,
+    "IDEMPOTENCY_CONFLICT": 409,
+    "PLAN_INPUT_DRIFT": 409,
+    "RESEARCH_HOLDOUT_REUSE": 409,
+    "RESULT_NOT_READY": 409,
+    "RESEARCH_TASK_EXPIRED": 410,
+    "INVALID_PAGE": 422,
+    "RESEARCH_CALENDAR_UNVERIFIED": 422,
+    "RESEARCH_DSL_INVALID": 422,
+    "RESEARCH_MEMBERSHIP_UNVERIFIED": 422,
+    "RESEARCH_DEPENDENCIES_UNVERIFIED": 422,
+    "RESEARCH_RATE_LIMIT": 429,
+    "RESULT_UNAVAILABLE": 503,
+    "RESEARCH_UNAVAILABLE": 503,
+}
+
+
+def invoke(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except BacktestJobError as exc:
+        code = _STATUS.get(exc.code)
+        if code is None:
+            raise
+        raise HTTPException(code, detail={"code": exc.code, "message": str(exc)}) from exc
+    except ValueError as exc:
+        raise HTTPException(422, detail={"code": "INVALID_RESEARCH_REQUEST"}) from exc
+
+
+def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], str | None]) -> APIRouter:
+    router = APIRouter(prefix="/api/research/v1")
+    bearer = HTTPBearer(auto_error=False)
+
+    def credentials(request: Request, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        return (auth.credentials if auth else ""), client_ip(request)
+
+    caller_dep = Annotated[tuple[str, str | None], Depends(credentials)]
+    page_offset = Annotated[int, Query(ge=0)]
+    page_limit = Annotated[int, Query(ge=1, le=100)]
+
+    @router.get("/capabilities")
+    def capabilities(caller: caller_dep):
+        token, source = caller
+        return invoke(tasks.capabilities, token, client_ip=source)
+
+    @router.get("/inputs")
+    def list_inputs(caller: caller_dep, kind: Literal["strategy", "snapshot"],
+                    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
+        token, source = caller
+        return invoke(tasks.list_inputs, token, kind=kind, offset=offset, limit=limit, client_ip=source)
+
+    @router.get("/strategies/{strategy_id}/parameters")
+    def strategy_parameters(strategy_id: str, caller: caller_dep):
+        token, source = caller
+        return invoke(tasks.strategy_parameters, token, strategy_id, client_ip=source)
+
+    @router.post("/factor-inputs")
+    def factor_inputs(caller: caller_dep, body: dict[str, Any]):
+        token, source = caller
+        return invoke(tasks.factor_inputs, token, pool_probe=body, client_ip=source)
+
+    @router.post("/preflight")
+    def preflight(body: dict[str, Any], caller: caller_dep):
+        token, source = caller
+        plan_id, plan = invoke(tasks.preflight, token, body, client_ip=source)
+        return {"plan_id": plan_id, **plan.snapshot(), "evaluation_calls": plan.budget.total_calls}
+
+    @router.post("/tasks", status_code=202)
+    def submit(body: Submission, caller: caller_dep):
+        token, source = caller
+        return invoke(tasks.submit, token, body.plan_id, body.idempotency_key, client_ip=source)
+
+    @router.get("/tasks")
+    def history(caller: caller_dep, offset: page_offset = 0, limit: page_limit = 50):
+        token, source = caller
+        items, total = invoke(tasks.history, token, client_ip=source, offset=offset, limit=limit)
+        return {"items": items, "total": total}
+
+    @router.get("/tasks/{job_id}")
+    def status(job_id: str, caller: caller_dep):
+        token, source = caller
+        return invoke(tasks.status, token, job_id, client_ip=source)
+
+    @router.get("/tasks/{job_id}/result")
+    def result(job_id: str, caller: caller_dep, offset: page_offset = 0, limit: page_limit = 50):
+        token, source = caller
+        return invoke(tasks.result, token, job_id, client_ip=source, offset=offset, limit=limit)
+
+    @router.post("/tasks/{job_id}/cancel")
+    def cancel(job_id: str, caller: caller_dep):
+        token, source = caller
+        return {"accepted": invoke(tasks.cancel, token, job_id, client_ip=source)}
+
+    return router
+
+
+def make_panel_research_router(
+    store: BacktestJobStore, *, valid_session: Callable[[Request], bool],
+    allow_cancel: Callable[[Request], bool],
+    allow_submit: Callable[[Request], bool] | None = None,
+    admission: ResearchPlanAdmission | None = None,
+    runner_ready: Callable[[], bool] = lambda: False,
+    describe_strategy: Callable | None = None,
+) -> APIRouter:
+    """Unmounted panel routes; host supplies session and CSRF-aware write checks."""
+    router = APIRouter(prefix="/api/panel/research/v1")
+
+    def require_session(request: Request) -> None:
+        if request.headers.get("authorization") or not valid_session(request):
+            raise HTTPException(401, detail={"code": "PANEL_SESSION_REQUIRED"})
+
+    def get_job(job_id: str):
+        row = store.get(job_id)
+        if not row or row["kind"] != AGENT_RESEARCH_KIND:
+            raise HTTPException(404, detail={"code": "NOT_FOUND"})
+        return row
+
+    def can_submit():
+        return admission is not None and allow_submit is not None and runner_ready()
+
+    def require_submit(request: Request):
+        if allow_submit is not None and not allow_submit(request):
+            raise HTTPException(403, detail={"code": "PANEL_SUBMIT_FORBIDDEN"})
+        if not can_submit():
+            raise HTTPException(503, detail={"code": "RESEARCH_UNAVAILABLE"})
+
+    def project(row):
+        config = row["config"]
+        inputs = config.get("request", {}).get("request", {})
+        return {**ResearchTasks._status(row),
+                "source": "panel" if config["subject"] == PANEL_RESEARCH_SUBJECT else "external",
+                "category": "strategy" if inputs.get("strategy_id") else "factor",
+                **({"candidate_method": "explicit" if "candidates" in inputs else inputs.get("search_method")}
+                   if inputs.get("strategy_id") else {}),
+                **{k: inputs[k] for k in ("strategy_id", "factor_ids", "factor_mode", "start", "end") if k in inputs}}
+
+    @router.get("/capabilities", dependencies=[Depends(require_session)])
+    def capabilities(request: Request):
+        return {"submission_enabled": can_submit(), "cancel_enabled": allow_cancel(request)}
+
+    @router.get("/strategies/{strategy_id}/parameters", dependencies=[Depends(require_session)])
+    def parameters(strategy_id: str):
+        if not can_submit() or describe_strategy is None:
+            raise HTTPException(503, detail={"code": "RESEARCH_UNAVAILABLE"})
+        return invoke(describe_strategy, strategy_id)
+
+    @router.post("/preflight", dependencies=[Depends(require_session), Depends(require_submit)])
+    def preflight(body: dict[str, Any]):
+        settings = body.get("factor_exploration")
+        if isinstance(settings, dict) and "drafts" in settings:
+            raise HTTPException(422, detail={"code": "PANEL_DSL_NOT_ALLOWED"})
+        plan_id, plan = invoke(admission.preflight, subject=PANEL_RESEARCH_SUBJECT, request=body)
+        return {"plan_id": plan_id, **plan.snapshot(), "evaluation_calls": plan.budget.total_calls}
+
+    @router.post("/tasks", status_code=202, dependencies=[Depends(require_session), Depends(require_submit)])
+    def submit(body: Submission):
+        return project(invoke(admission.submit, subject=PANEL_RESEARCH_SUBJECT,
+                              plan_id=body.plan_id, idempotency_key=body.idempotency_key))
+
+    @router.get("/tasks", dependencies=[Depends(require_session)])
+    def history(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100),
+                source: Literal["panel", "external"] | None = None,
+                category: Literal["strategy", "factor"] | None = None,
+                status: Literal["queued", "running", "cancelling", "succeeded", "failed", "cancelled", "interrupted"] | None = None):
+        rows, total = store.list_page(kind=AGENT_RESEARCH_KIND, include_agent_research=True,
+                                      research_source=source, research_category=category,
+                                      status=status, offset=offset, limit=limit)
+        return {"items": [project(row) for row in rows], "total": total}
+
+    @router.get("/tasks/{job_id}", dependencies=[Depends(require_session)])
+    def status(job_id: str):
+        return project(get_job(job_id))
+
+    @router.get("/tasks/{job_id}/result", dependencies=[Depends(require_session)])
+    def result(job_id: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
+        row = get_job(job_id)
+        result = invoke(read_research_result_page, store, subject=row["config"]["subject"],
+                        job_id=job_id, offset=offset, limit=limit)
+        # Display external DSL only from the original public request, never the internal execution payload.
+        inputs = row["config"].get("request", {}).get("request", {})
+        drafts = (inputs.get("factor_exploration") or {}).get("drafts", {})
+        return {**result, "drafts": drafts}
+
+    @router.post("/tasks/{job_id}/cancel", dependencies=[Depends(require_session)])
+    def cancel(job_id: str, request: Request):
+        if not allow_cancel(request):
+            raise HTTPException(403, detail={"code": "PANEL_CANCEL_FORBIDDEN"})
+        return {"accepted": invoke(store.cancel_research_as_admin, job_id)}
+
+    return router

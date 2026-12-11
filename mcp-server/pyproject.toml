@@ -11,6 +11,7 @@ dependencies = [
 
 [project.scripts]
 tsp-mcp-server = "tsp_mcp_server.server:main"
+tsp-research-mcp-server = "tsp_mcp_server.research_stdio:main"
 
 [build-system]
 requires = ["hatchling"]

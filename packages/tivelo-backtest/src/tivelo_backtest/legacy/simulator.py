@@ -188,6 +188,27 @@ class SimResult:
 
 
 @dataclass(frozen=True)
+class AccountActivityEvent:
+    kind: Literal["buy", "sell", "terminal_settlement", "open_position"]
+    date: str
+    symbol: str
+    reason: str | None = None
+    deferred: bool = False
+    price_date: str | None = None
+    pnl_amount: float | None = None
+    price: float | None = None
+    quantity: float | None = None
+
+
+@dataclass(frozen=True)
+class AccountActivity:
+    """Evidence from the ordinary Matrix matcher, never from native trade counts."""
+
+    dates: tuple[str, ...]
+    events: tuple[AccountActivityEvent, ...]
+
+
+@dataclass(frozen=True)
 class SimulationOptions:
     """Controls expensive result materialization without changing matching semantics."""
 
@@ -196,6 +217,7 @@ class SimulationOptions:
     include_trades: bool = True
     include_per_symbol_stats: bool = True
     include_return_distribution: bool = True
+    activity_sink: Callable[[AccountActivity], None] | None = None
 
 
 def _resolve_signal_id(panel: pl.DataFrame, idx: int, signal_ids: list[str] | None) -> str | None:
@@ -1435,6 +1457,9 @@ class LegacySimulator:
     ) -> SimResult:
         """Run the production Python matcher on a prebuilt MarketMatrix."""
         if not matrix.entry.any():
+            if (options and options.activity_sink is not None and matrix.timestamp_labels
+                    and not (cancel_event and cancel_event.is_set())):
+                options.activity_sink(AccountActivity(tuple(label[:10] for label in matrix.timestamp_labels), ()))
             return self._empty_result()
         return self._simulate_portfolio_matrix(matrix, config, progress_cb, cancel_event, options)
 
@@ -1459,6 +1484,7 @@ class LegacySimulator:
         positions: dict[int, dict] = {}
         last_close = np.full(asset_count, np.nan, dtype=np.float64)
         trades: list[TradeRecord] = []
+        activity = [] if options.activity_sink is not None else None
         equity_curve: list[dict] = []
         drawdown_curve: list[dict] = []
         equity_values: list[float] = []
@@ -1632,6 +1658,8 @@ class LegacySimulator:
             signal_date: str,
             sold_today: set[int],
             override: float | None = None,
+            *,
+            terminal_settlement: bool = False,
         ) -> None:
             nonlocal cash
             pos = positions.pop(asset_id)
@@ -1677,6 +1705,19 @@ class LegacySimulator:
                     else None,
                 )
             )
+
+            if activity is not None:
+                price_date = matrix.timestamp_labels[time_id][:10]
+                activity.append(AccountActivityEvent(
+                    "terminal_settlement" if terminal_settlement else "sell",
+                    matrix.timestamp_labels[-1][:10] if terminal_settlement else price_date,
+                    matrix.symbols[asset_id], reason,
+                    deferred=bool(pos["blocked_exit_days"]) and not terminal_settlement,
+                    price_date=price_date if terminal_settlement else None,
+                    pnl_amount=None if terminal_settlement else float(pnl_amount),
+                    price=round(exit_price / matrix.scale_at(time_id, asset_id), 4),
+                    quantity=round(float(pos["lots"]) * 100, 4),
+                ))
 
         def _try_sell(
             time_id: int,
@@ -1945,6 +1986,11 @@ class LegacySimulator:
                                 "pending_exit_next_open": False,
                                 "blocked_exit_days": 0,
                             }
+                            if activity is not None:
+                                activity.append(AccountActivityEvent(
+                                    "buy", date_text, matrix.symbols[asset_id],
+                                    price=round(float(fill_price), 4), quantity=round(float(lots) * 100, 4),
+                                ))
 
             for asset_id, pos in positions.items():
                 high_price = float(matrix.high[time_id, asset_id])
@@ -2005,6 +2051,7 @@ class LegacySimulator:
                 str(positions[asset_id].get("pending_exit_reason") or "end"),
                 matrix.timestamp_labels[last_time][:10],
                 set(),
+                terminal_settlement=True,
             )
 
         if len(trades) > trades_before_settlement:
@@ -2036,6 +2083,13 @@ class LegacySimulator:
         stats["terminal_settlement_count"] = len(trades) - trades_before_settlement
         stats["market_matrix_shape"] = [time_count, asset_count]
         stats["market_matrix_bytes"] = matrix.nbytes
+        if (activity is not None and options.activity_sink is not None and len(equity_values) == time_count
+                and time_count and not (cancel_event and cancel_event.is_set())):
+            activity.extend(
+                AccountActivityEvent("open_position", matrix.timestamp_labels[-1][:10], matrix.symbols[asset])
+                for asset in positions
+            )
+            options.activity_sink(AccountActivity(tuple(label[:10] for label in matrix.timestamp_labels), tuple(activity)))
         return SimResult(
             equity_curve=equity_curve if options.include_curves else [],
             drawdown_curve=drawdown_curve if options.include_curves else [],

@@ -21,6 +21,7 @@ from typing import Any, Literal
 
 import numpy as np
 import polars as pl
+from tivelo_backtest.legacy.simulator import AccountActivity
 from tivelo_backtest.research.matrix import LEGACY_PRICE_SCALE
 
 from app.backtest.chan_center import CenterPolicy
@@ -38,6 +39,7 @@ from app.backtest.entry_inputs import EntryFilters, EntryInputData
 from app.backtest.fundamentals import FUNDAMENTAL_FACTOR_NAMES
 from app.backtest.matrix import (
     MarketDataMatrix,
+    MarketMatrix,
     MatrixCacheProfile,
     MatrixComputeCache,
     MatrixPipelineConfig,
@@ -656,6 +658,27 @@ def _resolve_base_columns(features: set[str]) -> frozenset[str]:
     return frozenset(base & storage)
 
 
+
+def _apply_research_embargo(matrix: MarketMatrix, allowed: np.ndarray) -> MarketMatrix:
+    # A sparse per-symbol delay can jump over the entire gap. Clear the
+    # execution and signal metadata, without masking prices or risk exits.
+    partition = np.cumsum(~allowed)
+    changes = {}
+    for side in ("entry", "exit"):
+        signal_time = getattr(matrix, f"{side}_signal_time")
+        source = signal_time.clip(min=0)
+        blocked = ~allowed[:, None] | ((signal_time >= 0) & (
+            ~allowed[source] | (partition[source] != partition[:, None])
+        ))
+        for suffix, blank in (("", 0), ("_signal_time", -1), ("_signal_code", -1)):
+            name = side + suffix
+            values = getattr(matrix, name).copy()
+            values[blocked] = blank
+            values.flags.writeable = False
+            changes[name] = values
+    return replace(matrix, **changes)
+
+
 @dataclass
 class StrategyBacktestConfig:
     strategy_id: str
@@ -775,6 +798,8 @@ class BacktestResultPolicy:
     include_return_distribution: bool = True
     include_benchmark: bool = True
     include_strategy_info: bool = True
+    activity_sink: Callable[[AccountActivity], None] | None = None
+    research_embargo_dates: frozenset[str] = frozenset()
 
     @classmethod
     def optimizer_trial(cls, objective: str) -> BacktestResultPolicy:
@@ -798,6 +823,7 @@ class BacktestResultPolicy:
             include_trades=self.include_trades,
             include_per_symbol_stats=self.include_per_symbol_stats,
             include_return_distribution=self.include_return_distribution,
+            activity_sink=self.activity_sink,
         )
 
     def select_stats(self, stats: dict) -> dict:
@@ -2232,6 +2258,10 @@ class StrategyBacktestService:
                 entry_time_mask[start_id:stop_id],
                 exit_time_mask[start_id:stop_id],
             )
+            if result_policy.research_embargo_dates:
+                allowed = np.array([label[:10] not in result_policy.research_embargo_dates
+                                    for label in sim_market_data.timestamp_labels], dtype=bool)
+                sim_signal_matrix = apply_time_masks(sim_signal_matrix, allowed, allowed)
             # 叠加条件: 在矩阵 fields (依赖已并入 feature_plan) 上按 (时间, 标的)
             # 评估, AND 进 entry; exit 不动 — 已持仓卖出不受影响。
             if overlay_conditions:
@@ -2292,6 +2322,12 @@ class StrategyBacktestService:
                         )
                     return _err("在指定区间内未产生买入信号")
             elif not sim_signal_matrix.entry.any():
+                if (result_policy.activity_sink is not None and config.mode == "position"
+                        and not s.meta.get("scaled_execution") and center_policy is None):
+                    # Completed decision stage with no entries on a prepared account date axis.
+                    result_policy.activity_sink(AccountActivity(
+                        tuple(label[:10] for label in sim_market_data.timestamp_labels), (),
+                    ))
                 return _err("在指定区间内未产生买入信号")
 
             raw_candidates = int(sim_signal_matrix.entry.sum())
@@ -2313,6 +2349,8 @@ class StrategyBacktestService:
                 minute_exit_trigger=matcher_config.exit_fill == "signal_next_minute",
                 exit_price_override=overnight_exit_price,
             )
+            if result_policy.research_embargo_dates:
+                market_matrix = _apply_research_embargo(market_matrix, allowed)
             timing_ms["matrix_build"] = round((time.perf_counter() - t_matrix) * 1000, 1)
             del sim_market_data, sim_signal_matrix
         else:

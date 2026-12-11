@@ -36,6 +36,7 @@ SCOPES = (
 )
 
 TOKEN_PREFIX = "tsp_"
+RESEARCH_MCP_PREFIX = "tspmcp_"
 
 _LOCK = threading.Lock()
 # last_used_at 落盘节流: (token_id, 上次落盘时间); 内存即可, 重启丢失无害
@@ -109,6 +110,46 @@ def create_token(data_dir: Path, name: str, scopes: list[str]) -> tuple[dict, st
     return view, plaintext
 
 
+RESEARCH_SCOPES = frozenset({"read:research", "submit:research", "cancel:research"})
+
+
+def issue_research_token(
+    data_dir: Path, name: str, scopes: list[str], *, rotate_token_id: str | None = None,
+    mcp_https: bool = False,
+) -> tuple[dict, str]:
+    """Internal only: provision a dedicated subject, or rotate an existing credential."""
+    if not scopes or not set(scopes) <= RESEARCH_SCOPES:
+        raise ValueError("研究凭据必须使用独立的研究 scope")
+    plaintext = (RESEARCH_MCP_PREFIX if mcp_https else TOKEN_PREFIX) + secrets.token_hex(32)
+    with _LOCK:
+        tokens = load_tokens(data_dir)
+        old = None
+        if rotate_token_id is not None:
+            old = next((t for t in tokens if t["id"] == rotate_token_id), None)
+            if (not old or old.get("revoked") or not old.get("research_subject")
+                    or bool(old.get("research_mcp_https")) != mcp_https):
+                raise ValueError("可轮换的研究凭据不存在")
+            if not set(scopes) <= set(old["scopes"]):
+                raise ValueError("轮换不能扩大凭据权限")
+        record = {
+            "id": f"tok_{secrets.token_hex(16)}",
+            "name": name.strip() or "未命名",
+            "token_hash": _hash(plaintext),
+            "scopes": sorted(set(scopes)),
+            "created_at": cn_now().isoformat(timespec="seconds"),
+            "last_used_at": None,
+            "revoked": False,
+            "research_subject": old["research_subject"] if old else f"research_{secrets.token_hex(16)}",
+        }
+        if mcp_https:
+            record["research_mcp_https"] = True
+        if old is not None:
+            old["revoked"] = True
+        tokens.append(record)
+        _save(data_dir, tokens)
+    return {k: v for k, v in record.items() if k != "token_hash"}, plaintext
+
+
 def revoke_token(data_dir: Path, token_id: str) -> bool:
     with _LOCK:
         tokens = load_tokens(data_dir)
@@ -122,16 +163,17 @@ def revoke_token(data_dir: Path, token_id: str) -> bool:
         return hit
 
 
-def verify_token(data_dir: Path, plaintext: str) -> dict | None:
+def verify_token(data_dir: Path, plaintext: str, *, mcp_https: bool = False) -> dict | None:
     """明文 → 有效记录 (revoked/不匹配/哈希对不上 → None)。
 
     命中时节流更新 last_used_at (内存立即, 落盘 ≥60s 一次)。
     """
-    if not plaintext.startswith(TOKEN_PREFIX):
+    if not plaintext.startswith(RESEARCH_MCP_PREFIX if mcp_https else TOKEN_PREFIX):
         return None
     h = _hash(plaintext)
     for t in load_tokens(data_dir):
-        if t.get("token_hash") == h and not t.get("revoked"):
+        if (t.get("token_hash") == h and not t.get("revoked")
+                and bool(t.get("research_mcp_https")) == mcp_https):
             now = cn_now()
             if _should_persist(t["id"], now):
                 _touch(data_dir, t, now)

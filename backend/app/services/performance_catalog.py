@@ -66,28 +66,43 @@ def collect_signals(data_dir):
     yield from _signal_entries(*_collect_signals(data_dir))
 
 
+def _strategy_entry(data_dir, strategy, inputs):
+    meta = strategy.meta
+    key = meta["id"]
+    overrides = config.load_override(data_dir, key)
+    columns = [*strategy.entry_signals, *strategy.exit_signals, *strategy.required_features]
+    for field in ("entry_signals", "exit_signals"):
+        if isinstance(overrides.get(field), list):
+            columns.extend(overrides[field])
+    signal_columns = {col if col.startswith(("csg_", "signal_")) else f"signal_{col}" for col in columns}
+    try:
+        source = _source(strategy.file_path)
+    except (OSError, SyntaxError):
+        source = None
+    return ("strategy", key, meta["name"], "1d" in meta.get("timeframes", ("1d",)), {
+        "source": source, "meta": {k: v for k, v in meta.items() if k not in _METADATA},
+        "overrides": overrides, "signals": {k: inputs[k] for k in sorted(signal_columns & inputs.keys())},
+    })
+
+
+def strategy_definition_version(data_dir, engine, strategy_id: str) -> str:
+    """Observe the catalog's calculation fingerprint without updating catalog state."""
+    strategy = engine.get(strategy_id)
+    if strategy.meta.get("research_only"):
+        raise ValueError("策略未登记为正式定义")
+    _, inputs = _collect_signals(data_dir)
+    _, _, _, daily, payload = _strategy_entry(data_dir, strategy, inputs)
+    if not daily or not payload["source"]:
+        raise ValueError("无法验证已登记的日线策略定义")
+    return _digest([daily, payload])
+
+
 def collect_objects(data_dir, engine):
     signals, inputs = _collect_signals(data_dir)
     yield from _signal_entries(signals, inputs)
     for strategy in engine.strategy_definitions():
-        meta = strategy.meta
-        if meta.get("research_only"):
-            continue
-        key = meta["id"]
-        overrides = config.load_override(data_dir, key)
-        columns = [*strategy.entry_signals, *strategy.exit_signals, *strategy.required_features]
-        for field in ("entry_signals", "exit_signals"):
-            if isinstance(overrides.get(field), list):
-                columns.extend(overrides[field])
-        signal_columns = {col if col.startswith(("csg_", "signal_")) else f"signal_{col}" for col in columns}
-        try:
-            source = _source(strategy.file_path)
-        except (OSError, SyntaxError):
-            source = None
-        yield ("strategy", key, meta["name"], "1d" in meta.get("timeframes", ("1d",)), {
-            "source": source, "meta": {k: v for k, v in meta.items() if k not in _METADATA},
-            "overrides": overrides, "signals": {k: inputs[k] for k in sorted(signal_columns & inputs.keys())},
-        })
+        if not strategy.meta.get("research_only"):
+            yield _strategy_entry(data_dir, strategy, inputs)
 
 
 class PerformanceCatalog:

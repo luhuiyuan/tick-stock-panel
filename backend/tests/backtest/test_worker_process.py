@@ -51,10 +51,10 @@ class AlwaysEntry:
         return 1
 
     def compute_signals(self, market, params):
-        return make_signal_matrix(
-            market.shape,
-            entry=np.ones(market.shape, dtype=np.uint8),
-        )
+        entries = np.ones(market.shape, dtype=np.uint8)
+        if params.get("gate", 1) == 2:
+            entries[0, :] = 0
+        return make_signal_matrix(market.shape, entry=entries)
 
 MATRIX_STRATEGY = AlwaysEntry()
 """,
@@ -166,14 +166,30 @@ def _write_mining_market_data(
 
 def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tmp_path, monkeypatch):
     import json
+    from time import monotonic
 
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from app.api import backtest, engine_jobs
+    from app.api.research_tasks import make_research_router
+    from app.backtest.factor import FactorBacktestService
+    from app.backtest.strategy import StrategyBacktestService
     from app.config import settings
+    from app.factors import store as factor_store
+    from app.factors.registry import isolated_registry
     from app.services import heavy_job_limiter
+    from app.services.api_tokens import issue_research_token
+    from app.services.backtest_job_store import BacktestJobStore
     from app.services.engine_jobs.manager import EngineJobManager
+    from app.services.research_access import ResearchTasks
+    from app.services.research_execution import execute_claimed_research
+    from app.services.research_native_adapters import NativeResearchAdapters
+    from app.services.research_plan import ResearchPlanAdmission
+    from app.services.research_snapshot import open_research_daily_snapshot
+    from app.services.research_strategy_parameters import describe_strategy_parameters
+    from app.strategy.config import save_override
+    from app.strategy.engine import StrategyEngine
     from app.tickflow.repository import DataStore, KlineRepository
 
     monkeypatch.setattr(settings, "data_dir", tmp_path)
@@ -193,6 +209,12 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
     repo = KlineRepository(DataStore(tmp_path))
     try:
         repo.append_daily(raw)
+        instruments_file = tmp_path / "instruments" / "part.parquet"
+        pl.DataFrame({"symbol": ["600000.SH"], "name": ["Snapshot instrument"]}).write_parquet(instruments_file)
+        save_override(tmp_path, "worker_always_entry", {"basic_filter": {"enabled": False}})
+        factor_id = "uf_snapshot_integration"
+        definition = {"id": factor_id, "label": "snapshot", "formula": "close * 2", "version": 1}
+        factor_store.save_one(tmp_path, definition)
         factor_file = tmp_path / "adj_factor" / "all.parquet"
         factor_file.parent.mkdir(exist_ok=True)
         factors = pl.DataFrame({
@@ -233,8 +255,31 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
         app.state.engine_job_manager = manager
         app.include_router(engine_jobs.router)
         app.include_router(backtest.router)
+        engine = StrategyEngine([tmp_path / "strategies" / "custom"])
+        store = BacktestJobStore(tmp_path)
+        adapters = NativeResearchAdapters(tmp_path, engine, repo)
+        resolver = adapters.resolve
+        evaluated = []
+        native_strategy = StrategyBacktestService.run
+        native_factor = FactorBacktestService._compute_missing_factors
+
+        def observe_strategy(*args, **kwargs):
+            evaluated.append('strategy')
+            return native_strategy(*args, **kwargs)
+
+        def observe_factor(*args, **kwargs):
+            evaluated.append('factor')
+            return native_factor(*args, **kwargs)
+
+        monkeypatch.setattr(StrategyBacktestService, "run", observe_strategy)
+        monkeypatch.setattr(FactorBacktestService, "_compute_missing_factors", staticmethod(observe_factor))
+        app.include_router(make_research_router(ResearchTasks(
+            store, tmp_path, admission=ResearchPlanAdmission(store, resolver),
+            describe_strategy=lambda key: describe_strategy_parameters(tmp_path, engine, key),
+        ), lambda request: request.client.host if request.client else None))
         try:
-            with TestClient(app) as api:
+            with isolated_registry(), TestClient(app, client=("127.0.0.1", 12345)) as api:
+                factor_store.register_definition(definition)
                 endpoint = "/api/engine-jobs"
                 preview = api.post(endpoint + "/preview", json=plan)
                 assert preview.status_code == 200, preview.text
@@ -250,6 +295,60 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
                     "symbols": ["600000.SH"], "start": "2025-07-01", "end": "2025-07-04",
                 }
                 ref = {"job_id": job_id, "node_id": "prices", "snapshot_id": snapshot["snapshot_id"]}
+
+                def reopen_research(ref_to_open=ref):
+                    return open_research_daily_snapshot(
+                        tmp_path, snapshot_ref=ref_to_open, start=days[0], end=days[-1], symbols=["600000.SH"],
+                    )
+
+                frozen_source = reopen_research()
+                frozen_prices = frozen_source.read_panel(repo, ["600000.SH"], days[0], days[-1], {"close"})
+                assert frozen_prices.sort("date")["close"].to_list() == pytest.approx([5.0, 5.2, 5.4, 5.6])
+                _, token = issue_research_token(tmp_path, "snapshot-reader", ["read:research", "submit:research"])
+                headers = {"Authorization": f"Bearer {token}"}
+                research = "/api/research/v1"
+                discovered = api.get(f"{research}/strategies/worker_always_entry/parameters", headers=headers)
+                assert discovered.status_code == 200, discovered.text
+                common = {"snapshot_ref": ref, "start": days[0].isoformat(), "end": days[-1].isoformat(),
+                          "symbols": ["600000.SH"]}
+                strategy_request = {**common, "strategy_id": "worker_always_entry", "candidates": [{"gate": 2}],
+                                    "expected_strategy_version": discovered.json()["strategy_version"]}
+                factor_request = {**common, "factor_ids": [factor_id], "factor_mode": "exploration"}
+
+                def preflight(request):
+                    response = api.post(f"{research}/preflight", headers=headers, json=request)
+                    assert response.status_code == 200, response.text
+                    assert "execution_payload" not in response.json()
+                    return response.json()["plan_id"]
+
+                def submit(plan_id, key, status=202):
+                    response = api.post(f"{research}/tasks", headers=headers, json={
+                        "plan_id": plan_id, "idempotency_key": key,
+                    })
+                    assert response.status_code == status, response.text
+                    return response.json()
+
+                strict_request = {**factor_request, "factor_mode": "independent_confirmation"}
+                missing_calendar = api.post(f"{research}/preflight", headers=headers, json=strict_request)
+                assert missing_calendar.status_code == 422
+                assert missing_calendar.json()["detail"]["code"] == "RESEARCH_CALENDAR_UNVERIFIED"
+                (tmp_path / "trading_calendar.json").write_text(json.dumps([day.isoformat() for day in days]))
+                bare_calendar = api.post(f"{research}/preflight", headers=headers, json=strict_request)
+                assert bare_calendar.status_code == 422
+                assert bare_calendar.json()["detail"]["code"] == "RESEARCH_CALENDAR_UNVERIFIED"
+                group_factor = {**definition, "id": "uf_snapshot_industry", "formula": "group_rank(close, industry)"}
+                factor_store.save_one(tmp_path, group_factor)
+                factor_store.register_definition(group_factor)
+                no_industry = api.post(f"{research}/preflight", headers=headers, json={
+                    **factor_request, "factor_ids": [group_factor["id"]],
+                })
+                assert no_industry.status_code == 422
+                assert no_industry.json()["detail"]["code"] == "RESEARCH_DEPENDENCIES_UNVERIFIED"
+                strategy_plan, factor_plan = preflight(strategy_request), preflight(factor_request)
+                assert store.pending_count() == 0
+                assert not evaluated
+                research_job = submit(strategy_plan, "snapshot-native-strategy")["id"]
+                factor_job = submit(factor_plan, "snapshot-native-factor")["id"]
                 stream_params = {
                     "strategy_id": "worker_always_entry",
                     "start": "2025-07-01", "end": "2025-07-04",
@@ -273,6 +372,82 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
                 repo.append_daily(raw.with_columns(pl.col("close", "open", "high", "low") * 2))
                 factors.with_columns(ex_factor=pl.lit(4.0)).write_parquet(factor_file)
                 monkeypatch.setattr(backtest, "_daily_data_revisions", lambda: {"stock": "after"})
+                reopened = reopen_research()
+                assert reopened.read_panel(repo, ["600000.SH"], days[0], days[-1], {"close"}).equals(frozen_prices)
+                with pytest.raises(ValueError, match="快照标识已改变"):
+                    reopen_research({**ref, "snapshot_id": "0" * 64})
+                assert store.next_queued() is None
+                reopened_store = BacktestJobStore(tmp_path)
+                reopened_adapters = NativeResearchAdapters(tmp_path, engine, repo)
+
+                def execute(job):
+                    assert reopened_store.next_queued(research_enabled=True)["id"] == job
+                    execute_claimed_research(reopened_store, job, deadline=monotonic() + 60,
+                                             resolve=reopened_adapters.resolve, run=reopened_adapters.run)
+                    return api.get(f"{research}/tasks/{job}", headers=headers).json()
+
+                def results(job):
+                    response = api.get(f"{research}/tasks/{job}/result", headers=headers)
+                    assert response.status_code == 200, response.text
+                    return response.json()["items"]
+
+                completed = execute(research_job)
+                assert (completed["state"], completed["evaluation_calls"]) == ("succeeded", 5), completed
+                baseline, candidate = results(research_job)
+                assert baseline["kind"] == "baseline" and baseline["trades"][0]["entry_price"] == pytest.approx(5.2)
+                assert baseline["config"]["snapshot"] == ref
+                assert baseline["equity_curve"] != candidate["equity_curve"]
+                assert candidate["kind"] == "candidate"
+                assert candidate["trades"][0]["entry_price"] == pytest.approx(5.4)
+                for item in (baseline, candidate):
+                    activity = item["account_activity"]
+                    assert activity["source"] == "matrix_account_simulation"
+                    assert activity["coverage"] == "complete"
+                    assert activity["closed_trades"] == item["stats"]["n_trades"]
+                    assert activity["successful_executions"] >= activity["closed_trades"]
+                    assert activity["dates"] == [day.isoformat() for day in days]
+                    assert item["qd_scoring"]["score"] is not None
+                    assert item["qd_scoring"]["inputs"]["activity"] == activity["activity"]
+                completed = execute(factor_job)
+                assert (completed["state"], completed["evaluation_calls"]) == ("succeeded", 1), completed
+                item, = results(factor_job)
+                assert item["kind"] == "native_factor_values" and item["snapshot_id"] == ref["snapshot_id"]
+                assert [row[factor_id] for row in item["rows"]] == pytest.approx([10, 10.4, 10.8, 11.2])
+                assert evaluated == ["strategy"] * 5 + ["factor"]
+
+                # A stale in-process registration must not mask disk drift.
+                factor_drift = submit(factor_plan, "factor-claim-drift")["id"]
+                factor_store.save_one(tmp_path, {**definition, "formula": "close * 3", "version": 2})
+                assert submit(factor_plan, "factor-submit-drift", 409)["detail"]["code"] == "PLAN_INPUT_DRIFT"
+                failed = execute(factor_drift)
+                assert (failed["stop_reason"], failed["evaluation_calls"]) == ("PLAN_INPUT_DRIFT", 0)
+                factor_store.save_one(tmp_path, definition)
+
+                strategy_drift = submit(strategy_plan, "strategy-claim-drift")["id"]
+                strategy_file = engine.get("worker_always_entry").file_path
+                original = strategy_file.read_text()
+                strategy_file.write_text(original.replace("MAX_HOLD_DAYS = 1", "MAX_HOLD_DAYS = 2"))
+                assert submit(strategy_plan, "strategy-submit-drift", 409)["detail"]["code"] == "PLAN_INPUT_DRIFT"
+                failed = execute(strategy_drift)
+                assert (failed["stop_reason"], failed["evaluation_calls"]) == ("PLAN_INPUT_DRIFT", 0)
+                strategy_file.write_text(original)
+
+                missing_dependency = submit(strategy_plan, "strategy-missing-instruments")["id"]
+                instruments_file.unlink()
+                assert submit(strategy_plan, "strategy-submit-missing", 409)["detail"]["code"] == "PLAN_INPUT_DRIFT"
+                failed = execute(missing_dependency)
+                assert (failed["stop_reason"], failed["evaluation_calls"]) == ("PLAN_INPUT_DRIFT", 0)
+                pl.DataFrame({"symbol": ["600000.SH"], "name": ["Snapshot instrument"]}).write_parquet(instruments_file)
+                missing_market = submit(factor_plan, "factor-missing-snapshot")["id"]
+                moved = reopened.path.with_name("test-hidden-snapshot")
+                reopened.path.rename(moved)
+                try:
+                    assert submit(factor_plan, "factor-submit-missing-snapshot", 409)["detail"]["code"] == "PLAN_INPUT_DRIFT"
+                    failed = execute(missing_market)
+                    assert (failed["stop_reason"], failed["evaluation_calls"]) == ("PLAN_INPUT_DRIFT", 0)
+                finally:
+                    moved.rename(reopened.path)
+                assert evaluated == ["strategy"] * 5 + ["factor"]
                 event, second = run()
                 assert event == "event: done", second
                 assert second["run_id"] != first["run_id"]
@@ -283,6 +458,43 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
                 assert event == "event: error" and "日期必须在快照范围内" in error["message"]
                 event, error = run(snapshot=json.dumps({**ref, "snapshot_id": "0" * 64}))
                 assert event == "event: error" and "快照标识已改变" in error["message"]
+
+                # All methods share the frozen account evaluator. The finite
+                # two-point domain contains one non-baseline choice.
+                auto = {k: v for k, v in strategy_request.items() if k != "candidates"}
+                for method in ("grid", "random", "tpe"):
+                    plan_id = preflight({**auto, "search_parameters": ["gate"], "search_method": method,
+                                         "trials": 8, "seed": 0, "objective": "return"})
+                    job = submit(plan_id, "auto-" + method)["id"]
+                    status = execute(job)
+                    assert (status["state"], status["evaluation_calls"]) == ("succeeded", 5), status
+                    base, best = results(job)
+                    assert base["search_summary"]["evaluated_candidates"] == 1
+                    assert best["parameters"]["gate"] == 2
+                    assert best["qd_scoring"]["rank"] == 1
+
+                # One-symbol snapshot: exercise the entire C1 contract without
+                # treating an uncomputable Rank IC as zero or a confirmation.
+                exploration = {**factor_request, "factor_exploration": {
+                    "holding_period": 1,
+                    "directions": {factor_id: "positive", "draft_open": "negative"},
+                    "drafts": {"draft_open": {"formula": "open * p_scale", "parameters": {"p_scale": 2}}},
+                    "combinations": [{factor_id: 1, "draft_open": 2}, {factor_id: 2, "draft_open": 4}],
+                }}
+                response = api.post(f"{research}/preflight", headers=headers, json=exploration)
+                assert response.status_code == 200, response.text
+                frozen = response.json()
+                assert "execution_payload" not in frozen and frozen["evaluation_calls"] == 3
+                assert frozen["factor_exploration_plan"]["duplicate_combinations"] == 1
+                job = submit(frozen["plan_id"], "factor-exploration")['id']
+                assert execute(job)["evaluation_calls"] == 3
+                meta, *items = results(job)
+                assert meta["plan"] == frozen["factor_exploration_plan"]
+                assert all(item["mean_rank_ic"] is None and item["status"] == "insufficient" for item in items)
+                draft = next(item for item in items if item["candidate"].get("factor_id") == "draft_open")
+                assert draft["periods"][0]["factor_values"]["600000.SH"] == pytest.approx(-10)
+                assert draft["periods"][0]["exit"] == str(days[2])
+                assert factor_store.load_one(tmp_path, "draft_open") is None
         finally:
             assert manager.shutdown()
     finally:

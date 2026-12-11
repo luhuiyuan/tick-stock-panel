@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
+import { ResearchTasksView } from '@/pages/research/ResearchTasksView'
 import {
   Activity, AlertTriangle, ArrowUpRight, Ban, CalendarRange, CheckCircle2,
   Clock3, Loader2, Play, RefreshCw, RotateCcw, Search, Trash2, XCircle,
@@ -106,6 +107,12 @@ function fmtDuration(ms: number | null): string {
 }
 
 export function BacktestTasks() {
+  const [params] = useSearchParams()
+  if (params.get('view') === 'research') return <ResearchTasksView />
+  return <><Link className="inline-block px-3 pt-2 text-sm text-accent" to="/backtest-tasks?view=research">研究任务</Link><LegacyBacktestTasks /></>
+}
+
+function LegacyBacktestTasks() {
   const [kind, setKind] = useState<BacktestJobKind>('strategy')
   const [status, setStatus] = useState('')
   // 每个 tab 各自记住搜索词，切换 tab 只显示该 tab 的内容，不串味。

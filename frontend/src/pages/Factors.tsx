@@ -6,7 +6,7 @@
  * 映射继续工作 (router 的 /mining 与回测页重定向不受影响)。
  */
 import { useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { BookmarkCheck, FlaskConical, LibrarySquare, Search } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { ResourceTransferButton } from '@/components/ResourceTransferDialog'
@@ -15,6 +15,7 @@ import { FactorComposite } from './factors/FactorComposite'
 import { FactorEditor } from './factors/FactorEditor'
 import { FactorLibrary } from './factors/FactorLibrary'
 import { ResearchCandidatesDialog } from './backtest/ResearchCandidatesDialog'
+import { ResearchLaunch } from './research/ResearchLaunch'
 
 type Tab = 'discover' | 'create' | 'library'
 type CreateMode = 'editor' | 'composite'
@@ -118,9 +119,11 @@ export function Factors() {
       />
 
       <main className="min-h-0 flex-1 px-3 pb-3 pt-3 lg:px-4 lg:pb-4 xl:overflow-hidden">
-        {activeTab === 'discover' && (
-          <FactorDiscovery focusFactor={focusFactor} initialView={discoverView} />
-        )}
+        {activeTab === 'discover' && (searchParams.get('view') === 'research' ? (
+          <div className="h-full overflow-auto"><Link className="px-3 text-sm text-accent" to="/factors?tab=discover">返回因子发现</Link><ResearchLaunch category="factor" /></div>
+        ) : (
+          <div className="flex h-full min-h-0 flex-col"><Link className="shrink-0 self-start px-3 pb-2 text-sm text-accent" to="/factors?tab=discover&view=research">因子研究</Link><div className="min-h-0 flex-1"><FactorDiscovery focusFactor={focusFactor} initialView={discoverView} /></div></div>
+        ))}
         {activeTab === 'create' && (
           <div className="flex h-full min-h-0 flex-col gap-3">
             <div className="flex shrink-0 items-center px-1">

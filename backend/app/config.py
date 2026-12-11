@@ -261,6 +261,12 @@ class Settings(BaseSettings):
     backtest_matrix_cache_prewarm_years: int = 5
     # 低内存服务器默认可关闭启动期 enriched/矩阵重型预热；显式任务仍可执行。
     startup_heavy_warmup: bool = True
+    research_enabled: bool = False
+    research_snapshot_publications: str = "[]"
+    research_calendar_version: str = ""
+    research_calendar_sha256: str = ""
+    research_membership_file: str = ""
+    research_membership_sha256: str = ""
 
     # polars collect 并发闸 — polars 共享执行器在多线程并发 collect 下存在死锁
     # (上游 #24448/#25754 同族), 限流并发是社区验证的缓解手段。background 限额

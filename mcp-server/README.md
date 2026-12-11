@@ -71,3 +71,11 @@ uv --directory mcp-server run --frozen python smoke_test.py
 - 更底层的 REST 契约与示例见 [examples/open-api](../examples/open-api/README.md) 与 [docs/features.md → 开放接口](../docs/features.md)
 
 如果工具可见但返回 403，分别核对 Token scope、`TSP_BASE` 和开放接口网络门禁。部署问题或要让 AI 开发扩展，见 [AI 接入指南](../docs/ai-integration.md)。
+
+## 研究 MCP（隔离验收阶段）
+
+研究桥是独立命令 `tsp-research-mcp-server`，不改变上面的普通 stdio 配置。仅在已显式装配研究 HTTP 的隔离宿主使用：`TSP_RESEARCH_BASE` 指向环回 IP 的 HTTP(S) origin，`TSP_RESEARCH_TOKEN` 使用该宿主签发的本机研究凭据。先调用 `research_capabilities`、`research_strategy_parameters` 或 `research_factor_inputs`，再调用 `research_preflight`；确认后才用 `research_submit` 提交返回的 `plan_id` 与幂等键。状态、历史、分页结果和取消分别由对应 `research_*` 工具处理。因子仅评估明确候选或固定权重组合；独立确认缺少日历或逐日资格会拒绝，不会改为探索。
+
+HTTPS Streamable HTTP 仅在本机隔离验证：`make_research_mcp_https` 默认关闭，不挂载到普通工作台。隔离宿主在后端进程中加载本包和锁定 MCP SDK，显式注入研究服务、Host 与 socket 对端白名单，仅使用直连 TLS（关闭 ASGI 代理头解析，不配置转发代理），并使用独立的 HTTPS 研究凭据。真实 Codex CLI/Claude Code 连接及任何远程启用不属于本机验收结论。参见[实施台账](../openspec/changes/qd-style-research-mcp/implementation-plan.md)。
+
+`research_list_inputs(kind="strategy"|"snapshot", offset=0, limit=50)` 返回 `items` 和 `next_offset`。快照仅显示管理员为当前研究主体发布的条目；空列表不代表引擎无历史。策略列表是普通 Matrix 的待预检定义，输入、参数和依赖仍以预检为准。`research_capabilities` 公布 `limits`、`request_schemas` 和 `examples`；从快照条目取 `snapshot_ref`，在 `start` 至 `max_research_end`（含）之间显式选择起止日，并从 `symbols` 选择标的；`max_research_end: null` 表示无可预检日期区间。`end` 仍是快照的物理覆盖上界，不一定可用于预检。请求 schema 区分显式候选和自动搜索、因子探索和独立确认；日期、参数有效域和历史证据仍由预检核验，先预检后提交。策略预检的 `recommendation_budget` 只说明预算能否达到试验数门槛，不表示推荐通过。

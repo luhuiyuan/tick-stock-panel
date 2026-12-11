@@ -1,0 +1,612 @@
+"""Isolated native research evaluation; not a live runner."""
+from __future__ import annotations
+
+import ast
+import math
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import date
+from functools import partial
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+import polars as pl
+from tivelo_backtest.legacy import simulator
+
+from app.backtest import factor as factor_backtest
+from app.backtest.engine import BacktestEngine
+from app.backtest.evidence import json_digest, runtime_version
+from app.backtest.strategy import (
+    BacktestResultPolicy,
+    StrategyBacktestConfig,
+    StrategyBacktestService,
+    StrategyDependencyResolver,
+)
+from app.backtest.worker import _decode_backtest_config, encode_backtest_config
+from app.factors import dsl, registry
+from app.factors import store as factor_store
+from app.factors.registry import factor_calculation_order, get_factor, isolated_registry
+from app.indicators.pipeline import INDICATOR_COLUMNS
+from app.repository import KlineRepository
+from app.services import (
+    research_account_activity,
+    research_qd_factor_stats,
+    research_qd_objectives,
+    research_qd_search,
+    research_strategy_search,
+)
+from app.services import research_factor_confirmation as confirmation
+from app.services import research_factor_evidence as evidence
+from app.services import research_factor_exploration as factors
+from app.services import (
+    research_strategy_windows as windows,
+)
+from app.services.backtest import _json_safe as json_scalar
+from app.services.backtest_job_store import BacktestJobError
+from app.services.research_account_activity import project_account_activity
+from app.services.research_definition_versions import registered_factor_version
+from app.services.research_discovery import MAX_SYMBOLS as _MAX_SYMBOLS
+from app.services.research_discovery import SNAPSHOT_SPAN_EXCLUSIVE_DAYS as _MAX_DAYS
+from app.services.research_discovery import latest_research_end
+from app.services.research_input_resolver import (
+    FactorPoolProbe,
+    ResearchInputs,
+    make_research_input_resolver,
+)
+from app.services.research_plan import EvaluationBudget
+from app.services.research_snapshot import open_research_daily_snapshot
+from app.services.research_strategy_parameters import strategy_parameter_domain
+from app.services.research_strategy_search import (
+    MAX_CANDIDATES,
+    SEARCH_KEYS,
+    attach_ranking,
+    auto_search,
+    strategy_search_plan,
+)
+from app.strategy import config as strategy_config
+from app.strategy.engine import StrategyDataContext, StrategyEngine
+
+_CONTRACT = "native-research-inputs:v4"
+_BARS = frozenset({"symbol", "date", "open", "high", "low", "close", "volume", "amount",
+                   "raw_open", "raw_high", "raw_low", "raw_close"})
+_INSTRUMENTS = {"symbol": pl.String, "name": pl.String, "as_of": pl.String,
+                "limit_up": pl.Float64, "limit_down": pl.Float64}
+_IMPORTS = {"__future__", "datetime", "numpy", "polars", "app.backtest.matrix"}
+
+
+def _runtime_id() -> str:
+    # Supplement the native strategy evidence fingerprint with the calculation
+    # code for this seam, factor formulas, and the actual account simulator.
+    paths = [__file__, factor_backtest.__file__, dsl.__file__, registry.__file__, simulator.__file__,
+             research_account_activity.__file__, research_qd_objectives.__file__, research_qd_search.__file__,
+             research_strategy_search.__file__, windows.__file__, factors.__file__,
+             confirmation.__file__, evidence.__file__, research_qd_factor_stats.__file__]
+    try:
+        extra = [sha256(Path(path).read_bytes()).hexdigest() for path in paths]
+    except OSError as exc:
+        raise _unverified() from exc
+    return json_digest([runtime_version(), extra])
+
+
+def _unverified():
+    return BacktestJobError("RESEARCH_DEPENDENCIES_UNVERIFIED", "此隔离评价路径缺少可核查的冻结执行依赖")
+
+
+def _strategy_source(path):
+    if path is None:
+        raise _unverified()
+    try:
+        with path.open(encoding="utf-8") as stream:
+            source = stream.read(256_001)
+        if len(source) > 256_000:
+            raise ValueError
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import) and any(alias.name not in _IMPORTS for alias in node.names):
+                raise ValueError
+            if isinstance(node, ast.ImportFrom) and (node.level or node.module not in _IMPORTS):
+                raise ValueError
+    except (ValueError, OSError, SyntaxError) as exc:
+        raise _unverified() from exc
+    return {"filename": path.name, "source": source}
+
+
+def _reopen_strategy(saved):
+    filename = saved["filename"]
+    if Path(filename).name != filename or not filename.endswith(".py"):
+        raise _unverified()
+    with TemporaryDirectory(prefix="tsp-research-strategy-") as directory:
+        path = Path(directory) / filename
+        path.write_text(saved["source"], encoding="utf-8")
+        return StrategyEngine.from_frozen_file(path)
+
+
+def _matrix_candidate(strategy):
+    return not (strategy.execution_backend != "matrix_native" or strategy.meta.get("research_only")
+            or strategy.meta.get("performance_research") or strategy.meta.get("backtest_exploratory_param")
+            or strategy.meta.get("scaled_execution")
+            or strategy.meta.get("backtest_block_reason") or strategy.regime_phases
+            or strategy.meta["id"] in {"overnight_tail_hold", "chan_center_range"})
+
+
+def _require_matrix_dependencies(strategy, config):
+    if not _matrix_candidate(strategy):
+        raise _unverified()
+    StrategyEngine.validate_context(strategy, StrategyDataContext("stock", "1d", config.end))
+    overrides = config.overrides or {}
+    if StrategyEngine._effective_overlay(overrides) or StrategyBacktestService._has_matrix_signal_override(strategy, overrides):
+        raise _unverified()
+    plan = StrategyDependencyResolver().resolve(
+        strategy, params=StrategyBacktestService._normalize_params(config.params or {}, strategy),
+        basic_filter=StrategyBacktestService._effective_basic_filter(strategy, overrides),
+        entry_signals=strategy.entry_signals, exit_signals=strategy.exit_signals, overrides=overrides,
+    )
+    if (plan.fundamental_columns or plan.instrument_columns - {"name"}
+            or plan.matrix_columns - _BARS - {"name", "signal_limit_up", "signal_limit_down"}):
+        raise _unverified()
+    # The native resolver can expand fields or omit unknown fields. Neither may
+    # let a missing explicitly declared dependency through this price-only path.
+    needed = set(strategy.required_features) | set(strategy.matrix_strategy.required_fields())
+    parameter_fields = getattr(strategy.matrix_strategy, "required_fields_for_params", None)
+    if callable(parameter_fields):
+        needed.update(parameter_fields(StrategyBacktestService._normalize_params(config.params or {}, strategy)))
+    if needed - _BARS - {"name", "signal_limit_up", "signal_limit_down"}:
+        raise _unverified()
+
+
+def _instrument_rows(repo, symbols):
+    # A short-lived repository view avoids using stale process-cached dimensions.
+    instruments = KlineRepository(repo.store).get_instruments_asset("stock")
+    if not {"symbol", "name"} <= set(instruments.columns):
+        raise _unverified()
+    try:
+        rows = (instruments.filter(pl.col("symbol").is_in(symbols)).select(
+            *(pl.col(col).cast(dtype) if col in instruments.columns else pl.lit(None, dtype=dtype).alias(col)
+              for col, dtype in _INSTRUMENTS.items())
+        ).sort("symbol").to_dicts())
+    except pl.exceptions.PolarsError as exc:
+        raise _unverified() from exc
+    if len(rows) != len(symbols) or any(not row["name"] for row in rows):
+        raise _unverified()
+    if any(value is not None and not math.isfinite(value)
+           for row in rows for value in (row["limit_up"], row["limit_down"])):
+        raise _unverified()
+    return rows
+
+
+class _FrozenInstruments:
+    """Only the strategy matrix reader's stock dimension; no mutable repo fallback."""
+
+    def __init__(self, data_dir, rows):
+        self.store = SimpleNamespace(data_dir=data_dir)
+        self._frame = pl.DataFrame(rows, schema=_INSTRUMENTS)
+
+    def get_instruments_asset(self, asset_type):
+        if asset_type != "stock":
+            raise _unverified()
+        return self._frame
+
+
+def _factor_definitions(data_dir, factor_ids):
+    definitions = []
+    for name in factor_calculation_order(factor_ids):
+        spec = get_factor(name)
+        if name.startswith("uf_"):
+            definition = factor_store.load_one(data_dir, name)
+            if not isinstance(definition, dict) or definition.get("id") != name:
+                raise _unverified()
+            definitions.append(definition)
+        elif name not in _BARS | INDICATOR_COLUMNS or (spec is not None and spec.kind != "base"):
+            raise _unverified()
+    return definitions
+
+
+@contextmanager
+def _reopen_factors(factor_ids, definitions):
+    with isolated_registry() as registry:
+        # Do not allow a missing persisted custom factor to resolve through a live entry.
+        for key in [key for key in registry if key.startswith(("uf_", "cf_"))]:
+            del registry[key]
+        for definition in definitions:
+            if (definition.get("lang", "dsl") != "dsl" or definition.get("data_contract") is not None
+                    or definition.get("kind", "custom") != "custom"):
+                raise _unverified()
+            spec = factor_store.register_definition(definition)
+            # Group keys are implicit runtime reads, not regular DSL column dependencies.
+            if dsl.compile_formula(spec.formula_text).group_keys:
+                raise _unverified()
+        saved_ids = {item["id"] for item in definitions}
+        for name in factor_calculation_order(factor_ids):
+            spec = get_factor(name)
+            if name in _BARS | INDICATOR_COLUMNS and (spec is None or (spec.kind == "base" and not spec.pit)):
+                continue
+            if spec is None or name not in saved_ids or "stock" not in spec.asset_types:
+                raise _unverified()
+        yield
+
+
+class NativeResearchAdapters:
+    """Bounded TSP-native execution over frozen research inputs."""
+
+    def __init__(self, data_dir: Path, engine: StrategyEngine, repo: KlineRepository,
+                 *, factor_evidence: evidence.FactorEvidenceSource | None = None):
+        self.data_dir = data_dir
+        self.engine = engine
+        self.repo = repo
+        self.factor_evidence = factor_evidence
+
+    def discover_strategies(self):
+        for strategy in sorted(self.engine.strategy_definitions(), key=lambda s: s.meta['id']):
+            if _matrix_candidate(strategy):
+                yield {'id': strategy.meta['id'], 'label': strategy.meta.get('name', strategy.meta['id']),
+                       'preflight_required': True}
+
+    def describe_factors(self, pool_probe):
+        """Discover reopenable definitions, never infer pool history from snapshot symbols."""
+        pool = None
+        if pool_probe:
+            probe = FactorPoolProbe.model_validate(pool_probe)
+            if not 0 <= (probe.end - probe.start).days <= _MAX_DAYS or len(set(probe.symbols)) != len(probe.symbols):
+                raise ValueError("Invalid pool window or symbols")
+            open_research_daily_snapshot(self.data_dir, snapshot_ref=probe.snapshot_ref.model_dump(), symbols=probe.symbols,
+                                         start=probe.start, end=probe.end)
+            axis, calendar_ref = evidence.calendar(self.factor_evidence, probe.start, probe.end)
+            signals = [d.isoformat() for d in probe.signal_dates]
+            if sorted(set(signals)) != signals or not set(signals) <= set(axis):
+                raise ValueError("Signal dates must be distinct ordered trading sessions")
+            _, membership_ref = evidence.membership(self.factor_evidence, probe.research_series, signals, probe.symbols)
+            pool = {"research_series": probe.research_series, "snapshot_ref": probe.snapshot_ref.model_dump(mode="json"),
+                    "signal_dates": signals, "calendar": calendar_ref, "historical_membership": membership_ref}
+        items = []
+        for spec in registry.all_factors(asset_type="stock"):
+            try:
+                definitions = _factor_definitions(self.data_dir, [spec.id])
+                version = registered_factor_version([spec.id])
+                with _reopen_factors([spec.id], definitions):
+                    if registered_factor_version([spec.id]) != version:
+                        continue
+            except (BacktestJobError, ValueError):
+                continue
+            items.append({"id": spec.id, "label": spec.label, "definition_version": version})
+        return {"items": items, "verified_pool": pool, "pool_verification_available": self.factor_evidence is not None}
+
+    def resolve(self, request):
+        strict_plan = None
+
+        def dependencies(inputs):
+            nonlocal strict_plan
+            versions = {"execution_inputs": _CONTRACT}
+            if inputs.factor_mode == "independent_confirmation":
+                axis, calendar_ref = evidence.calendar(self.factor_evidence, inputs.start, inputs.end)
+                if inputs.factor_exploration is None or inputs.research_series is None:
+                    raise ValueError("独立确认须显式提交研究系列及因子候选设置")
+                strict_plan = factors.prepare(inputs.factor_exploration, inputs.factor_ids or [], inputs.symbols, axis)
+                eligible, membership_ref = evidence.membership(
+                    self.factor_evidence, inputs.research_series,
+                    [label["signal"] for label in strict_plan["labels"]], inputs.symbols,
+                )
+                strict_plan = confirmation.freeze(strict_plan, inputs.research_series, eligible, calendar_ref, membership_ref)
+                versions.update(calendar=calendar_ref["content_version"], historical_membership=membership_ref["content_version"])
+            return versions
+
+        def capture(inputs, snapshot):
+            return self._capture(request, inputs, snapshot, strict_plan)
+
+        def budget(payload):
+            if "factor_exploration_plan" in payload:
+                return EvaluationBudget(len(payload["factor_exploration_plan"]["candidates"]), 1, 0, 0, 0,
+                                        factors.MAX_CANDIDATES)
+            if "search" not in payload:
+                return EvaluationBudget(1, 1, 0, 0, 0, 2)
+            final = 2 if payload["strategy_windows"]["blind"] else 0
+            return EvaluationBudget(payload["search"]["trials"], 1, 1, final, 3, MAX_CANDIDATES + 6)
+
+        return make_research_input_resolver(
+            self.data_dir, self.engine, plan_payload_budget=budget, resolve_dependencies=dependencies,
+            capture_execution_payload=capture,
+        )(request)
+
+    def _capture(self, request, inputs, snapshot, strict_plan):
+        if (not 1 <= len(inputs.symbols) <= _MAX_SYMBOLS or len(set(inputs.symbols)) != len(inputs.symbols)
+                or inputs.end > latest_research_end(snapshot)):
+            raise ValueError("隔离评价超出样本范围")
+        payload = {"inputs": inputs.model_dump(mode="json"), "contract": _CONTRACT, "runtime": _runtime_id()}
+        if inputs.strategy_id is None:
+            if inputs.research_series is not None:
+                payload["factor_series_window"] = {
+                    "series": inputs.research_series,
+                    "start": inputs.start.isoformat(), "end": inputs.end.isoformat(),
+                    "holdout_start": strict_plan["holdout"]["start"] if strict_plan is not None else None,
+                    "holdout_end": strict_plan["holdout"]["end"] if strict_plan is not None else None,
+                }
+            if inputs.factor_exploration is not None:
+                if set(request) - set(ResearchInputs.model_fields):
+                    raise ValueError("探索不支持搜索或未知因子设置")
+                return self._capture_exploration(inputs, snapshot, payload, strict_plan)
+            if set(request) - set(ResearchInputs.model_fields) or len(inputs.factor_ids) != 1:
+                raise ValueError("隔离评价仅支持显式提交一个已有因子")
+            definitions = _factor_definitions(self.data_dir, inputs.factor_ids)
+            version = registered_factor_version(inputs.factor_ids)
+            with _reopen_factors(inputs.factor_ids, definitions):
+                if registered_factor_version(inputs.factor_ids) != version:
+                    raise _unverified()
+            return {**payload, "factor_definitions": definitions, "factor_version": version}
+
+        if set(request) - (set(ResearchInputs.model_fields) | SEARCH_KEYS | windows.WINDOW_KEYS):
+            raise ValueError("包含未知的策略研究设置")
+        saved = _strategy_source(self.engine.get(inputs.strategy_id).file_path)
+        strategy = _reopen_strategy(saved).get(inputs.strategy_id)
+        domain = strategy_parameter_domain(self.data_dir, strategy)
+        if domain != strategy_parameter_domain(self.data_dir, self.engine.get(inputs.strategy_id)):
+            raise _unverified()
+        search = strategy_search_plan(request, domain)
+        overrides = strategy_config.load_override(self.data_dir, inputs.strategy_id)
+        baseline = StrategyBacktestService._normalize_params(
+            StrategyEngine.resolve_params(strategy, overrides=overrides), strategy,
+        )
+        configs = []
+        warmup = 0
+        accepted: set[str] = set()
+        for index, candidate in enumerate(({}, *request.get("candidates", []))):
+            parameters = _effective_candidate(strategy, baseline, candidate)
+            key = json_digest(parameters)
+            if key in accepted or (index and parameters == baseline):
+                raise ValueError("显式候选经原生参数归一化后与基线相同或重复")
+            accepted.add(key)
+            config = StrategyBacktestConfig(
+                strategy_id=inputs.strategy_id, symbols=inputs.symbols, start=inputs.start, end=inputs.end,
+                mode="position", snapshot=inputs.snapshot_ref, params=parameters, overrides=overrides,
+            )
+            _require_matrix_dependencies(strategy, config)
+            warmup = max(warmup, int(strategy.matrix_strategy.required_warmup_bars(parameters)))
+            configs.append(encode_backtest_config(config))
+        panel = snapshot.read_panel(None, inputs.symbols, inputs.start, inputs.end, set())
+        axis = sorted(map(str, panel["date"].unique()))
+        window_plan = windows.freeze_windows(windows.evaluation_settings(request), axis, warmup)
+        config = _decode_backtest_config(configs[0])
+        window_plan["stress"]["fees"] = [windows.cost_schedule(config, m) for m in windows.MULTIPLIERS]
+        return {**payload, "strategy": saved, "configs": configs, "search": search, "domain": domain,
+                "strategy_windows": window_plan,
+                "instruments": _instrument_rows(self.repo, inputs.symbols)}
+
+    def _capture_exploration(self, inputs, snapshot, payload, plan):
+        settings = inputs.factor_exploration
+        roots = inputs.factor_ids or []
+        if plan is None:
+            panel = snapshot.read_panel(None, inputs.symbols, inputs.start, inputs.end, set())
+            axis = sorted(map(str, panel["date"].unique()))
+            plan = factors.prepare(settings, roots, inputs.symbols, axis)
+        drafts = settings.model_dump(mode="json")["drafts"]
+        if any(get_factor(name) is not None for name in drafts):
+            raise ValueError("草稿不得覆盖已登记因子")
+        compiled, dependencies = factors.compile_drafts(drafts, _BARS | INDICATOR_COLUMNS)
+        names = sorted(set(roots) | dependencies)
+        definitions = _factor_definitions(self.data_dir, names)
+        if plan["mode"] == "independent_confirmation" and (
+            any(item.cross_sectional for item in compiled.values())
+            or any(dsl.compile_formula(item["formula"]).cross_sectional for item in definitions)
+        ):
+            # Native cross-sectional DSL materializes across all loaded symbols,
+            # not point-in-time eligible sets. Fixed combination ranks below do
+            # use those sets. Do not silently admit a different DSL population.
+            raise BacktestJobError("RESEARCH_DEPENDENCIES_UNVERIFIED", "严格确认暂不支持无法按历史资格计算的截面 DSL")
+        version = _factor_exploration_version(names, drafts)
+        with _reopen_factors(names, definitions):
+            if _factor_exploration_version(names, drafts) != version:
+                raise _unverified()
+        plan["definition_version"] = version
+        return {**payload, "factor_definitions": definitions, "factor_materialization": names,
+                "factor_exploration_plan": plan, "factor_exploration_version": version}
+
+    def _run_exploration(self, payload, panel, formal, snapshot_id, guard):
+        plan = payload["factor_exploration_plan"]
+        names, settings = payload["factor_materialization"], payload["inputs"]["factor_exploration"]
+        drafts = settings["drafts"]
+        strict = plan["mode"] == "independent_confirmation"
+        if not strict and sorted(map(str, formal["date"].unique())) != plan["observation_axis"]:
+            raise BacktestJobError("PLAN_INPUT_DRIFT", "冻结因子观测轴已变化")
+        values = None
+        with _reopen_factors(names, payload["factor_definitions"]):
+            if _factor_exploration_version(names, drafts) != payload["factor_exploration_version"]:
+                raise BacktestJobError("PLAN_INPUT_DRIFT", "无法重开已冻结的因子版本")
+            compiled, required = factors.compile_drafts(drafts, _BARS | INDICATOR_COLUMNS)
+            if not required <= set(names):
+                raise _unverified()
+
+            def evaluate(candidate):
+                nonlocal values
+                if values is None and panel.is_empty():
+                    values = {}
+                if values is None:
+                    frame = factor_backtest.FactorBacktestService._compute_missing_factors(
+                        panel.sort(["symbol", "date"]), set(names), assume_sorted=True,
+                    )
+                    if set(names) - set(frame.columns):
+                        raise BacktestJobError("RESEARCH_EXECUTION_FAILED", "冻结因子值未物化")
+                    frame = factors.open_values(frame, compiled)
+                    selected = sorted({row["factor_id"] for row in plan["candidates"] if row["kind"] == "single"})
+                    start, end = map(date.fromisoformat, (plan["observation_axis"][0], plan["observation_axis"][-1]))
+                    values = factors.prepare_rows(frame.filter(pl.col("date").is_between(start, end))
+                                                  .select("symbol", "date", *sorted({"open", *selected})))
+                evaluator = confirmation.evaluate if strict else factors.evaluate
+                return evaluator(candidate, plan, values)
+
+            items = [guard.evaluate(partial(evaluate, row)) for row in plan["candidates"]]
+        if strict:
+            return [{"kind": "factor_confirmation_plan", "snapshot_id": snapshot_id, "plan": plan,
+                     "confirmation_summary": confirmation.adjust(items)}, *items]
+        return [{"kind": "factor_exploration_plan", "snapshot_id": snapshot_id, "plan": plan}, *items]
+
+    def run(self, plan, guard):
+        payload = plan.execution_payload()
+        if (not payload or payload.get("contract") != _CONTRACT
+                or payload.get("runtime") != _runtime_id()):
+            raise BacktestJobError("PLAN_INPUT_DRIFT", "无法重开冻结执行版本")
+        inputs = ResearchInputs.model_validate(payload["inputs"])
+        try:
+            source = open_research_daily_snapshot(
+                self.data_dir, snapshot_ref=payload["inputs"]["snapshot_ref"], start=inputs.start,
+                end=inputs.end, symbols=inputs.symbols,
+            )
+            # Read before reserving an evaluation so missing/corrupt snapshot
+            # data cannot enter either evaluator. Keep the same frame for execution.
+            strict = inputs.factor_mode == "independent_confirmation"
+            options = {"allow_missing_symbols": True} if strict else {}
+            panel = source.read_panel(None, inputs.symbols, source.scope.start, inputs.end, set(), **options)
+            formal = panel.filter(pl.col("date").is_between(inputs.start, inputs.end))
+            if strict and set(map(str, formal["date"].unique())) - set(payload["factor_exploration_plan"]["observation_axis"]):
+                raise ValueError("冻结行情含有核查日历之外的交易日")
+            if not strict and set(formal["symbol"].unique()) != set(inputs.symbols):
+                raise ValueError("研究区间缺少所选标的行情")
+        except (ValueError, OSError) as exc:
+            raise BacktestJobError("PLAN_INPUT_DRIFT", "无法重开已冻结的行情") from exc
+        if inputs.strategy_id is None:
+            if "factor_exploration_plan" in payload:
+                return self._run_exploration(payload, panel, formal, source.ref.snapshot_id, guard)
+            with _reopen_factors(inputs.factor_ids, payload["factor_definitions"]):
+                if registered_factor_version(inputs.factor_ids) != payload["factor_version"]:
+                    raise BacktestJobError("PLAN_INPUT_DRIFT", "无法重开已冻结的因子版本")
+                result = guard.evaluate(lambda: factor_backtest.FactorBacktestService._compute_missing_factors(
+                    panel, set(inputs.factor_ids), assume_sorted=True,
+                ))
+            return [{"kind": "native_factor_values", "snapshot_id": source.ref.snapshot_id,
+                     "rows": _json_value(result.filter(pl.col("date").is_between(inputs.start, inputs.end))
+                     .select("symbol", pl.col("date").cast(pl.String), *inputs.factor_ids).to_dicts())}]
+
+        frozen_repo = _FrozenInstruments(self.data_dir, payload["instruments"])
+        engine = _reopen_strategy(payload["strategy"])
+        frozen_source = _OpenedPanel(source, panel)
+        service = StrategyBacktestService(BacktestEngine(frozen_repo, snapshot=frozen_source), engine)
+        config_list = [_decode_backtest_config(raw) for raw in payload["configs"]]
+        strategy = engine.get(inputs.strategy_id)
+        for config in config_list:
+            _require_matrix_dependencies(strategy, config)
+        policy = BacktestResultPolicy(
+            include_benchmark=False, include_monte_carlo=False, include_strategy_info=False,
+            include_per_symbol_stats=False, include_return_distribution=False,
+        )
+        expected_dates = tuple(map(str, formal["date"].unique().sort().to_list()))
+        search = payload["search"]
+
+        window_plan = payload["strategy_windows"]
+        if list(expected_dates) != window_plan["axis"]:
+            raise BacktestJobError("PLAN_INPUT_DRIFT", "冻结账户日期轴已变化")
+
+        # Each call has an isolated account; only the two slices of one
+        # development call share positions and cash.
+        def evaluate(config, kind="candidate", embargo=()):
+            evidence: list[simulator.AccountActivity] = []
+            run_policy = replace(policy, activity_sink=evidence.append, research_embargo_dates=frozenset(embargo))
+            result = guard.evaluate(partial(service.run, config, result_policy=run_policy))
+            activity = project_account_activity(
+                evidence[0] if len(evidence) == 1 else None, start=str(config.start), end=str(config.end),
+                expected_dates=expected_dates,
+            )
+            no_signal = (result.error in {"在指定区间内未产生买入信号", "no data or no signals"}
+                         and activity["successful_executions"] == 0)
+            if not no_signal and (result.error or not result.equity_curve):
+                raise BacktestJobError("RESEARCH_EXECUTION_FAILED", "原生账户权益评价未完成")
+            # Native no-signal output intentionally remains empty. A completed
+            # zero-entry axis proves this separate research-only cash path.
+            research_curve = ([{"date": day, "value": config.initial_capital} for day in activity["dates"]]
+                              if no_signal else result.equity_curve)
+            scoring = research_qd_objectives.score_account(search["objective"], research_curve,
+                                                         config.initial_capital, activity)
+            return {"kind": kind, "run_id": result.run_id, "config": result.config, "parameters": config.params,
+                    "stats": _json_value(result.stats), "equity_curve": _json_value(result.equity_curve),
+                    **({"research_cash_curve": research_curve} if no_signal else {}),
+                    "trades": _json_value(result.trades), "account_activity": {
+                        **activity, "schema_version": 1, "source": "matrix_account_simulation",
+                    }, "qd_scoring": scoring, **({"native_error": result.error} if no_signal else {})}
+
+        segmented = window_plan["train"] is not None
+        embargo = window_plan["embargo_dates"]
+
+        def development_config(config):
+            # Keep the original start (including a requested non-trading day).
+            return replace(config, end=date.fromisoformat(window_plan["development"]["end"])) if segmented else config
+
+        def development(config, kind="candidate"):
+            row = evaluate(development_config(config), kind, embargo)
+            if segmented:
+                windows.score_development(row, window_plan, search["objective"])
+            else:
+                row["qd_scoring"]["account_path"] = "independent_start"
+            return row
+
+        guard.note_diagnostics(windows.pending_stress(window_plan))
+        template = config_list[0]
+        results = [development(template, "baseline")]
+        if search["method"] == "explicit":
+            results.extend(development(config) for config in config_list[1:])
+            counts = {"attempted": len(config_list) - 1, "duplicate_or_baseline": 0, "rejected": 0}
+        else:
+            def prepare(overrides):
+                try:
+                    parameters = _effective_candidate(strategy, template.params, overrides)
+                except ValueError:
+                    return None
+                if parameters == template.params:
+                    return None
+                if segmented:
+                    warmup = int(strategy.matrix_strategy.required_warmup_bars(parameters))
+                    if min(120, warmup) > window_plan["train"]["bars"]:
+                        return None
+                config = replace(template, params=parameters)
+                try:
+                    _require_matrix_dependencies(strategy, development_config(config))
+                except BacktestJobError as exc:
+                    if exc.code != "RESEARCH_DEPENDENCIES_UNVERIFIED":
+                        raise
+                    return None
+                return config
+            candidates, counts = auto_search(search, payload["domain"], development, prepare, guard.checkpoint)
+            results.extend(candidates)
+        if segmented:
+            ranked = windows.select_development(results, window_plan)
+            windows.attach_segmented_summary(results, ranked, search, counts)
+        else:
+            attach_ranking(results, search, counts)
+            ranked = sorted((row for row in results[1:] if row["qd_scoring"]["rank"] is not None),
+                            key=lambda row: row["qd_scoring"]["rank"])
+        results[0]["window_report"] = windows.run_diagnostics(
+            search, window_plan, ranked, results, development_config(template), evaluate, guard,
+        )
+        return results
+
+
+def _factor_exploration_version(names, drafts):
+    registered = [name for name in names if get_factor(name) is not None]
+    return json_digest({"registered": registered_factor_version(registered) if registered else None,
+                        "materialization": names, "drafts": drafts})
+
+
+def _effective_candidate(strategy, baseline, overrides):
+    params = StrategyBacktestService._normalize_params({**baseline, **overrides}, strategy)
+    if any(params[name] != value for name, value in overrides.items()):
+        raise ValueError("候选值无法按提交口径传入原生评价器")
+    return params
+
+
+def _json_value(value):
+    if isinstance(value, dict):
+        return {key: _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    return json_scalar(value)
+
+
+class _OpenedPanel:
+    """Pin materialized daily inputs across all calls in one claim."""
+
+    def __init__(self, source, panel):
+        self.ref = source.ref
+        self.scope = source.scope
+        self.validate_config = source.validate_config
+        self._panel = panel
+
+    def read_panel(self, _repo, symbols, start, end, fields):
+        if set(fields) - set(self._panel.columns) - {"name", "signal_limit_up", "signal_limit_down"}:
+            raise _unverified()
+        return self._panel.filter(pl.col("symbol").is_in(symbols), pl.col("date").is_between(start, end))

@@ -8,6 +8,7 @@ import { StrategyBacktest } from './backtest/StrategyBacktest'
 import { useQuery } from '@tanstack/react-query'
 import { api, type ResearchCandidate } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { ResearchLaunch } from './research/ResearchLaunch'
 
 type Tab = 'strategy' | 'robustness'
 
@@ -38,9 +39,9 @@ function SnapshotBacktest({ jobId, nodeId }: { jobId: string; nodeId: string }) 
       <PageHeader
         title="快照回测"
         className="flex-wrap gap-y-2 px-3 lg:px-5"
-        right={<Link to={jobLink} className="inline-flex min-h-9 items-center gap-1.5 rounded-btn border border-border bg-surface px-3 text-sm text-secondary hover:text-accent focus-visible:outline focus-visible:outline-accent">
+        right={<div className="flex gap-2"><Link to={`/backtest?${new URLSearchParams({ view: 'evolution', snapshotJob: jobId, snapshotNode: nodeId })}`} className="px-3 py-2 text-sm text-accent">策略进化</Link><Link to={jobLink} className="inline-flex min-h-9 items-center gap-1.5 rounded-btn border border-border bg-surface px-3 text-sm text-secondary hover:text-accent focus-visible:outline focus-visible:outline-accent">
           <ArrowLeft aria-hidden="true" className="size-4" />返回数据快照
-        </Link>}
+        </Link></div>}
       />
       <main className="min-h-0 flex-1 p-3 lg:p-4">
         {snapshot.isFetching && !data ? (
@@ -76,6 +77,8 @@ export function Backtest() {
     setPendingLoad(stateCandidate)
     navigate({ pathname: location.pathname, search: location.search }, { replace: true })
   }, [stateCandidate, location.pathname, location.search, navigate])
+
+  if (searchParams.get('view') === 'evolution') return <><PageHeader title="回测" right={<Link to="/backtest">返回策略回测</Link>} /><ResearchLaunch category="strategy" /></>
 
   if (searchParams.has('snapshotJob') || searchParams.has('snapshotNode')) {
     return <SnapshotBacktest jobId={searchParams.get('snapshotJob') ?? ''} nodeId={searchParams.get('snapshotNode') ?? ''} />
@@ -124,6 +127,7 @@ export function Backtest() {
               <BookmarkCheck className="h-3.5 w-3.5" />
               <span>候选方案</span>
             </button>
+            {activeTab === 'strategy' && <Link className="shrink-0 px-2 text-sm text-accent" to="/backtest?view=evolution">策略进化</Link>}
             <span className="h-5 w-px shrink-0 bg-border" aria-hidden="true" />
             <nav className="min-w-0 flex-1 overflow-x-auto lg:flex-none" aria-label="回测视图">
               <div className="inline-flex min-w-max items-center gap-0.5 rounded-btn border border-border bg-surface/80 p-0.5">

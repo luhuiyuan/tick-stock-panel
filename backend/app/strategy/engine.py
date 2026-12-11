@@ -487,9 +487,9 @@ class StrategyEngine:
         return code, dependency_names
 
     @staticmethod
-    def _load_file(path: Path) -> StrategyDef:
+    def _load_file(path: Path, *, isolated: bool = False) -> StrategyDef:
         """从 Python 文件加载策略定义"""
-        _, dependency_names = StrategyEngine._validate_file(path)
+        code, dependency_names = StrategyEngine._validate_file(path)
 
         spec = importlib.util.spec_from_file_location(path.stem, path)
         if spec is None or spec.loader is None:
@@ -503,7 +503,11 @@ class StrategyEngine:
             try:
                 for dependency_name in dependency_names:
                     sys.modules.pop(dependency_name, None)
-                spec.loader.exec_module(mod)
+                if isolated:
+                    # Research stages an exact source copy; never reuse a bytecode cache.
+                    exec(compile(code, str(path), "exec"), mod.__dict__)
+                else:
+                    spec.loader.exec_module(mod)
             except Exception:
                 if previous_module is None:
                     sys.modules.pop(spec.name, None)
@@ -511,6 +515,11 @@ class StrategyEngine:
                     sys.modules[spec.name] = previous_module
                 raise
             finally:
+                if isolated:
+                    if previous_module is None:
+                        sys.modules.pop(spec.name, None)
+                    else:
+                        sys.modules[spec.name] = previous_module
                 try:
                     sys.path.remove(inserted_path)
                 except ValueError:
@@ -685,6 +694,16 @@ class StrategyEngine:
             regime_phases=_parse_regime_phases(getattr(mod, "REGIME_PHASES", None), path),
             scoring_columns=scoring_columns,
         )
+
+    @classmethod
+    def from_frozen_file(cls, path: Path) -> StrategyEngine:
+        """Open one trusted, staged strategy without registering it in the host."""
+        if any(path.parent.glob("_*.py")):
+            raise ValueError("冻结策略不支持本地辅助模块")
+        engine = cls()
+        definition = cls._load_file(path, isolated=True)
+        engine._strategies[definition.meta["id"]] = definition
+        return engine
 
     def reload(self) -> None:
         """原子热重载；任一策略失败时保留上一版注册表。"""

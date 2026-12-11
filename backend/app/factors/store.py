@@ -39,6 +39,10 @@ def load_all(data_dir: Path) -> list[dict]:
     return _STORE.load_all(data_dir)
 
 
+def load_one(data_dir: Path, factor_id: str) -> dict | None:
+    return _STORE.load_one(data_dir, factor_id)
+
+
 def save_one(data_dir: Path, definition: dict) -> None:
     _STORE.save_one(data_dir, definition)
 

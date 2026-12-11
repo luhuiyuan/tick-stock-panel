@@ -653,7 +653,14 @@ async def _application_lifespan(app: FastAPI):
                 formal_inputs=read_formal_initial_checks(store.data_dir, baseline),
             )
 
-        _start_backtest_owner(reconcile_performance_checks)
+        research_host = getattr(app.state, "research_host", None)
+        research_runner = None
+        if research_host is not None:
+            try:
+                research_runner = research_host.make_runner(strategy_engine, repo)
+            except Exception:  # noqa: BLE001 — optional research must not disable the existing queue
+                logger.exception("研究执行器初始化失败")
+        _start_backtest_owner(reconcile_performance_checks, research_runner=research_runner)
     except Exception:  # noqa: BLE001 — queue failure must not disable the host
         logger.error("回测任务队列启动失败，已有功能继续运行", exc_info=True)
     try:
@@ -814,6 +821,12 @@ async def auth_middleware(request: Request, call_next):
     if path.startswith(_AUTH_WHITELIST_PREFIX) or path in _AUTH_WHITELIST_EXACT:
         return await call_next(request)
 
+    # Only the registered research HTTP endpoints perform their own credential,
+    # source, scope and subject-rate checks. Do not relax the ordinary API gateway.
+    research_host = getattr(request.app.state, "research_host", None)
+    if research_host is not None and research_host.owns_external_request(request):
+        return await call_next(request)
+
     # ── API Token 通道 (外部调用方; 与密码会话并行, 见 open-platform-plan §4) ──
     if authz.startswith("Bearer "):
         from app.services import api_gateway
@@ -881,6 +894,13 @@ app.include_router(watchlist.router)
 app.include_router(screener.router)
 app.include_router(backtest.router)
 app.include_router(backtest_jobs.router)
+if settings.research_enabled:
+    from app.api.research_host import ResearchHost
+
+    try:
+        app.state.research_host = ResearchHost(app, allowed_origins=_CORS_ALLOW_ORIGINS)
+    except Exception:  # noqa: BLE001 — optional research must not prevent the host from starting
+        logger.exception("研究路由初始化失败")
 app.include_router(performance_research.router)
 app.include_router(factors.router)
 app.include_router(definitions.router)

@@ -1,0 +1,160 @@
+"""Evaluation admission for the single research task owner."""
+import logging
+from collections.abc import Callable
+from time import monotonic
+from typing import Any, TypeVar
+from uuid import uuid4
+
+from app.services.backtest_job_store import (
+    AGENT_RESEARCH_KIND,
+    BacktestJobError,
+    BacktestJobStore,
+    now,
+)
+from app.services.research_plan import (
+    UNVERIFIED_INPUT_CODES,
+    EvaluationBudget,
+    FrozenResearchPlan,
+    ResearchResolver,
+    resolve_research_inputs,
+)
+
+T = TypeVar("T")
+logger = logging.getLogger(__name__)
+
+
+class ResearchExecution:
+    """Reserve one call before invoking the evaluator; failed calls count too.
+
+    A reservation made before cancellation may finish. Cancellation prevents
+    further reservations, not interruption of an evaluator already admitted.
+    """
+
+    def __init__(
+        self, store: BacktestJobStore, job_id: str, *, deadline: float,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
+        self.store = store
+        self.job_id = job_id
+        self.deadline = deadline
+        self.clock = clock
+
+    def _check(self, job) -> None:
+        if not job or job["kind"] != AGENT_RESEARCH_KIND:
+            raise BacktestJobError("BAD_KIND", "任务不是 Agent 研究")
+        if job["state"] in {"cancelling", "cancelled"}:
+            raise BacktestJobError("RESEARCH_CANCELLED", "研究已取消")
+        if job["state"] != "running":
+            raise BacktestJobError("RESEARCH_NOT_RUNNING", "研究任务未运行")
+        if self.clock() >= self.deadline:
+            raise BacktestJobError("RESEARCH_DEADLINE", "研究已达到执行期限")
+
+    def checkpoint(self) -> None:
+        """Check stop intent before candidate generation without charging an evaluation."""
+        self._check(self.store.get(self.job_id))
+
+    def note_diagnostics(self, stress: list[dict]) -> None:
+        """Persist only stage completion metadata, never a partial result archive."""
+        with self.store.transaction(self.job_id) as job:
+            metrics = dict(job["metrics"] or {})
+            metrics["stress_coverage"] = [{key: stage[key] for key in ("multiplier", "status", "reason")}
+                                          for stage in stress]
+            job["metrics"] = metrics
+
+    def evaluate(self, evaluate: Callable[[], T]) -> T:
+        with self.store.transaction(self.job_id) as job:
+            self._check(job)
+            budget = EvaluationBudget(**job["config"]["request"]["budget"])
+            metrics = dict(job["metrics"] or {})
+            used = metrics.get("evaluation_calls", 0)
+            if used >= budget.total_calls:
+                raise BacktestJobError("RESEARCH_BUDGET", "研究已用完评价预算")
+            metrics["evaluation_calls"] = used + 1
+            job["metrics"] = metrics
+        return evaluate()
+
+
+def execute_claimed_research(
+    store: BacktestJobStore,
+    job_id: str,
+    *,
+    deadline: float,
+    resolve: ResearchResolver,
+    run: Callable[[FrozenResearchPlan, ResearchExecution], list[Any]],
+    clock: Callable[[], float] = monotonic,
+) -> None:
+    """Run a claimed job once. The caller owns the shared worker slot.
+
+    The domain adapter must use the exact versioned inputs in the plan and
+    route every evaluation through the guard. This function does not claim jobs.
+    """
+    job = store.get(job_id)
+    if not job or job["kind"] != AGENT_RESEARCH_KIND or job["state"] not in {"running", "cancelling"}:
+        raise BacktestJobError("RESEARCH_NOT_RUNNING", "研究任务未领取")
+    guard = ResearchExecution(store, job_id, deadline=deadline, clock=clock)
+    result_path = None
+    error = None
+    try:
+        if job["state"] == "cancelling":
+            raise BacktestJobError("RESEARCH_CANCELLED", "研究已取消")
+        if clock() >= deadline:
+            raise BacktestJobError("RESEARCH_DEADLINE", "研究已达到执行期限")
+        snapshot = job["config"]["request"]
+        plan = FrozenResearchPlan.restore(snapshot)
+        try:
+            plan.verify_resolution(resolve_research_inputs(resolve, plan.request()))
+            if plan.fingerprint != job["config"]["plan_fingerprint"]:
+                raise ValueError("Research plan has changed")
+        except (ValueError, BacktestJobError) as exc:
+            if isinstance(exc, BacktestJobError) and exc.code not in UNVERIFIED_INPUT_CODES:
+                raise
+            raise BacktestJobError("PLAN_INPUT_DRIFT", "无法验证已冻结的研究输入或预算") from exc
+        items = run(plan, guard)
+        if not isinstance(items, list):
+            raise ValueError("Research result items must be a list")
+        result_path = store.write_result(job_id, {"result_id": uuid4().hex, "items": items})
+    except BacktestJobError as exc:
+        error = exc.code
+    except Exception:  # noqa: BLE001 - task boundary; keep adapter details out of responses
+        logger.error("Research job %s failed", job_id)
+        error = "RESEARCH_EXECUTION_FAILED"
+
+    published = False
+    try:
+        with store.transaction(job_id) as row:
+            if row["state"] == "cancelling":
+                row.update(state="cancelled", error="RESEARCH_CANCELLED", finished_at=now())
+            elif row["state"] == "running":
+                if not error and clock() >= deadline:
+                    error = "RESEARCH_DEADLINE"
+                if error:
+                    row.update(state="failed", error=error, finished_at=now())
+                else:
+                    row.update(state="succeeded", result_path=result_path, finished_at=now())
+            publish = row["state"] == "succeeded" and row["result_path"] == result_path
+        published = publish
+    finally:
+        if result_path and not published:
+            store.result_path(job_id).unlink(missing_ok=True)
+
+
+def make_isolated_research_runner(adapter, *, timeout_seconds: float = 120):
+    """Build the bounded runner for an explicitly opted-in host."""
+    from app.services.heavy_job_limiter import HeavyJobLimitTimeoutError, shared_heavy_job_limiter
+
+    if not 0 < timeout_seconds <= 1800:
+        raise ValueError('Invalid research deadline')
+
+    def run(job, store):
+        deadline = monotonic() + timeout_seconds
+        try:
+            with shared_heavy_job_limiter.slot('normal', timeout=timeout_seconds):
+                execute_claimed_research(store, job['id'], deadline=deadline, resolve=adapter.resolve, run=adapter.run)
+        except HeavyJobLimitTimeoutError:
+            with store.transaction(job['id']) as row:
+                if row['state'] == 'cancelling':
+                    row.update(state='cancelled', error='RESEARCH_CANCELLED', finished_at=now())
+                elif row['state'] == 'running':
+                    row.update(state='failed', error='RESEARCH_DEADLINE', finished_at=now())
+
+    return run

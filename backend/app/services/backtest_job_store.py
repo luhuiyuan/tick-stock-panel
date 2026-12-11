@@ -10,6 +10,7 @@ the DB row keeps only a relative result_path plus metadata and progress.
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -21,6 +22,8 @@ RESEARCH_KEY_PREFIX = "confirmed-research:"
 FORMAL_KEY_PREFIX = RESEARCH_KEY_PREFIX + "formal:"
 SIGNAL_KEY_PREFIX = RESEARCH_KEY_PREFIX + "signal:"
 STRATEGY_ASSESSMENT_KEY_PREFIX = "performance-strategy-assessment:"
+AGENT_RESEARCH_KIND = "agent_research"
+PANEL_RESEARCH_SUBJECT = "panel-admin-research"
 SIGNAL_JOB_KINDS = ("signal_assessment", "signal_scan")
 KINDS = ("strategy", "robust_optimize", "walkforward")
 TERMINAL = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
@@ -127,6 +130,25 @@ class BacktestJobStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC)"
             )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS agent_research_plans ("
+                "id TEXT PRIMARY KEY, subject TEXT NOT NULL, snapshot TEXT NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS research_cancel_audit ("
+                "job_id TEXT NOT NULL, actor TEXT NOT NULL, subject TEXT NOT NULL, "
+                "created_at TEXT NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS expired_research_keys (request_key TEXT PRIMARY KEY)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS research_factor_windows ("
+                "job_id TEXT PRIMARY KEY, subject TEXT NOT NULL, series TEXT NOT NULL, "
+                "start TEXT NOT NULL, end TEXT NOT NULL, holdout_start TEXT, holdout_end TEXT, "
+                "revealed INTEGER NOT NULL DEFAULT 0)"
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_factor_series ON research_factor_windows(subject, series)")
             conn.execute("PRAGMA user_version=1")
             conn.commit()
 
@@ -194,6 +216,26 @@ class BacktestJobStore:
             ),
         )
 
+        if data["kind"] == AGENT_RESEARCH_KIND:
+            if data["state"] == "succeeded" and data.get("result_path"):
+                conn.execute("UPDATE research_factor_windows SET revealed=1 WHERE job_id=?", (data["id"],))
+            elif data["state"] not in ACTIVE:
+                conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (data["id"],))
+
+    @staticmethod
+    def _check_factor_window(conn, subject, window):
+        # Any reported training or exploration can expose this holdout. While
+        # active, also prevent the reverse overlap (a new task exposing it).
+        blocked = conn.execute(
+            "SELECT 1 FROM research_factor_windows w LEFT JOIN jobs j ON w.job_id=j.id "
+            "WHERE w.subject=? AND w.series=? AND ("
+            "(w.start<=? AND w.end>=? AND (w.revealed=1 OR j.state IN ('queued','running','cancelling'))) "
+            "OR (w.holdout_start<=? AND w.holdout_end>=? AND j.state IN ('queued','running','cancelling'))) LIMIT 1",
+            (subject, window["series"], window["holdout_end"], window["holdout_start"], window["end"], window["start"]),
+        ).fetchone()
+        if blocked:
+            raise BacktestJobError("RESEARCH_HOLDOUT_REUSE", "同系列留出与已揭示或执行中的研究区间重叠")
+
     def create(
         self,
         *,
@@ -205,6 +247,50 @@ class BacktestJobStore:
         """Create a queued job. Returns existing row if request_key already present (idempotent)."""
         if kind not in KINDS:
             raise BacktestJobError("BAD_KIND", f"未知任务类型: {kind}")
+        return self._create(request_key, kind, config, data_revisions)
+
+    def submit_research(
+        self, *, subject: str, idempotency_key: str, plan_fingerprint: str,
+        config: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Internal admission for a server-verified plan, not a public submit path."""
+        if not subject.strip() or not idempotency_key.strip() or not plan_fingerprint.strip():
+            raise ValueError("Research subject, idempotency key and plan fingerprint are required")
+        key = self.research_request_key(subject, idempotency_key)
+        snapshot = {"subject": subject, "plan_fingerprint": plan_fingerprint, "request": config}
+        return self._create(key, AGENT_RESEARCH_KIND, snapshot, None, strict_replay=True)
+
+    @staticmethod
+    def research_request_key(subject: str, idempotency_key: str) -> str:
+        identity = json.dumps([subject, idempotency_key], separators=(",", ":"))
+        return "agent-research:" + sha256(identity.encode()).hexdigest()
+
+    def save_research_plan(self, subject: str, snapshot: dict[str, Any]) -> str:
+        plan_id = uuid.uuid4().hex
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            window = (snapshot.get("execution_payload") or {}).get("factor_series_window")
+            if window:
+                self._check_factor_window(conn, subject, window)
+            conn.execute(
+                "INSERT INTO agent_research_plans (id, subject, snapshot) VALUES (?, ?, ?)",
+                (plan_id, subject, json.dumps(snapshot, allow_nan=False)),
+            )
+            conn.commit()
+        return plan_id
+
+    def get_research_plan(self, subject: str, plan_id: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT snapshot FROM agent_research_plans WHERE id=? AND subject=?",
+                (plan_id, subject),
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _create(
+        self, request_key: str, kind: str, config: dict[str, Any],
+        data_revisions: dict[str, str] | None, *, strict_replay: bool = False,
+    ) -> dict[str, Any]:
         job_id = uuid.uuid4().hex[:20]
         created = now()
         with self.connection() as conn:
@@ -213,9 +299,25 @@ class BacktestJobStore:
                 "SELECT * FROM jobs WHERE request_key=?", (request_key,)
             ).fetchone()
             if existing is not None:
-                row = existing
+                row = self._row_to_dict(existing)
                 conn.rollback()
-                return self._row_to_dict(row)
+                if strict_replay and (
+                    row["kind"] != kind
+                    or json.dumps(row["config"], sort_keys=True) != json.dumps(config, sort_keys=True)
+                ):
+                    raise BacktestJobError("IDEMPOTENCY_CONFLICT", "幂等键已用于不同的研究计划")
+                return row
+            if strict_replay and self._research_key_expired(conn, request_key):
+                raise BacktestJobError("RESEARCH_TASK_EXPIRED", "该幂等键对应的研究任务已过保留期")
+            if strict_replay:
+                window = (config["request"].get("execution_payload") or {}).get("factor_series_window")
+                if window:
+                    self._check_factor_window(conn, config["subject"], window)
+                    conn.execute(
+                        "INSERT INTO research_factor_windows (job_id,subject,series,start,end,holdout_start,holdout_end) "
+                        "VALUES (?,?,?,?,?,?,?)",
+                        (job_id, config["subject"], *(window[k] for k in ("series", "start", "end", "holdout_start", "holdout_end"))),
+                    )
             conn.execute(
                 "INSERT INTO jobs (id, request_key, kind, state, config, progress, "
                 "data_revisions, created_at) VALUES (?,?,?,?,?,?,?,?)",
@@ -238,6 +340,16 @@ class BacktestJobStore:
             ).fetchone()
         return self._row_to_dict(row) if row else None
 
+    @staticmethod
+    def _research_key_expired(conn: sqlite3.Connection, request_key: str) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM expired_research_keys WHERE request_key=?", (request_key,),
+        ).fetchone() is not None
+
+    def research_key_expired(self, request_key: str) -> bool:
+        with self.connection() as conn:
+            return self._research_key_expired(conn, request_key)
+
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self.connection() as conn:
             row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -254,8 +366,8 @@ class BacktestJobStore:
         limit: int = 100,
         names: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
-        clauses: list[str] = []
-        params: list[Any] = []
+        clauses: list[str] = ["kind<>?"]
+        params: list[Any] = [AGENT_RESEARCH_KIND]
         if kind:
             clauses.append("kind=?")
             params.append(kind)
@@ -302,6 +414,10 @@ class BacktestJobStore:
         limit: int = 100,
         offset: int = 0,
         names: dict[str, str] | None = None,
+        include_agent_research: bool = False,
+        research_subject: str | None = None,
+        research_source: str | None = None,
+        research_category: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """分页查询，返回 (当前页任务, 过滤后总数)。
 
@@ -312,6 +428,20 @@ class BacktestJobStore:
         offset = max(0, int(offset))
         clauses: list[str] = []
         params: list[Any] = []
+        if not include_agent_research:
+            clauses.append("kind<>?")
+            params.append(AGENT_RESEARCH_KIND)
+        if research_source is not None:
+            operator = "=" if research_source == "panel" else "<>"
+            clauses.append(f"kind=? AND json_extract(config, '$.subject'){operator}?")
+            params.extend((AGENT_RESEARCH_KIND, PANEL_RESEARCH_SUBJECT))
+        if research_category is not None:
+            operator = "IS NOT NULL" if research_category == "strategy" else "IS NULL"
+            clauses.append(f"kind=? AND json_extract(config, '$.request.request.strategy_id') {operator}")
+            params.append(AGENT_RESEARCH_KIND)
+        if research_subject is not None:
+            clauses.append("kind=? AND json_extract(config, '$.subject')=?")
+            params.extend((AGENT_RESEARCH_KIND, research_subject))
         if kind:
             clauses.append("kind=?")
             params.append(kind)
@@ -346,16 +476,17 @@ class BacktestJobStore:
             items = [i for i in items if in_range(i)]
         return items[offset:offset + limit], len(items)
 
-    def next_queued(self) -> dict[str, Any] | None:
+    def next_queued(self, *, research_enabled: bool = False) -> dict[str, Any] | None:
         """Atomically claim the oldest queued job (mark running) for the single owner."""
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT * FROM jobs WHERE state='queued' "
+                "SELECT * FROM jobs WHERE state='queued' AND (? OR kind<>?) "
                 "ORDER BY CASE WHEN request_key LIKE ? OR request_key LIKE ? OR kind='signal_assessment' THEN 0 "
                 "WHEN request_key LIKE ? THEN 2 ELSE 1 END, "
                 "created_at ASC, rowid ASC LIMIT 1",
-                (FORMAL_KEY_PREFIX + "%", STRATEGY_ASSESSMENT_KEY_PREFIX + "%", RESEARCH_KEY_PREFIX + "%"),
+                (research_enabled, AGENT_RESEARCH_KIND, FORMAL_KEY_PREFIX + "%",
+                 STRATEGY_ASSESSMENT_KEY_PREFIX + "%", RESEARCH_KEY_PREFIX + "%"),
             ).fetchone()
             if row is None:
                 conn.rollback()
@@ -386,15 +517,43 @@ class BacktestJobStore:
         to 'cancelling' and wait for the worker to observe the cancel_event.
         """
         with self.transaction(job_id) as data:
-            if data["state"] == "queued":
-                data["state"] = "cancelled"
-                data["error"] = "任务已取消"
-                data["finished_at"] = now()
-                return True
-            if data["state"] == "running":
-                data["state"] = "cancelling"
-                return True
+            return self._request_cancel(data)
+
+    @staticmethod
+    def _request_cancel(data: dict[str, Any]) -> bool:
+        if data["state"] == "queued":
+            data.update(state="cancelled", error="任务已取消", finished_at=now())
+            return True
+        if data["state"] == "running":
+            data["state"] = "cancelling"
+            return True
         return False
+
+    def cancel_research_as_admin(self, job_id: str) -> bool:
+        # This deployment has one authenticated panel administrator. Never store the session token.
+        return self._cancel_research(job_id, actor="panel-admin", owner=None)
+
+    def cancel_research_as_owner(self, job_id: str, subject: str) -> bool:
+        return self._cancel_research(job_id, actor=subject, owner=subject)
+
+    def _cancel_research(self, job_id: str, *, actor: str, owner: str | None) -> bool:
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM jobs WHERE id=? AND kind=?", (job_id, AGENT_RESEARCH_KIND)).fetchone()
+            if row is None:
+                raise BacktestJobError("NOT_FOUND", "研究任务不存在")
+            data = self._row_to_dict(row)
+            if owner is not None and data["config"]["subject"] != owner:
+                raise BacktestJobError("NOT_FOUND", "研究任务不存在")
+            if not self._request_cancel(data):
+                return False
+            self._update(conn, data)
+            conn.execute(
+                "INSERT INTO research_cancel_audit (job_id, actor, subject, created_at) VALUES (?, ?, ?, ?)",
+                (job_id, actor, data["config"]["subject"], now()),
+            )
+            conn.commit()
+            return True
 
     def recover_interrupted(self) -> int:
         """On startup, mark any active job interrupted (its worker is gone)."""
@@ -411,6 +570,7 @@ class BacktestJobStore:
                     "UPDATE jobs SET state='interrupted', error=?, finished_at=? WHERE id=?",
                     ("服务重启, 任务被中断, 可重新运行", now(), job_id),
                 )
+                conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (job_id,))
                 count += 1
             conn.commit()
         return count
@@ -450,6 +610,7 @@ class BacktestJobStore:
     def delete(self, job_id: str) -> bool:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (job_id,))
             cur = conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
             deleted = cur.rowcount > 0
             conn.commit()
@@ -466,16 +627,23 @@ class BacktestJobStore:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             old = [r[0] for r in conn.execute(
-                "SELECT id FROM jobs WHERE created_at < ? AND request_key NOT LIKE ? AND request_key NOT LIKE ?",
-                (cutoff, RESEARCH_KEY_PREFIX + "%", STRATEGY_ASSESSMENT_KEY_PREFIX + "%"),
+                "SELECT id FROM jobs WHERE created_at < ? AND request_key NOT LIKE ? AND request_key NOT LIKE ? "
+                "AND NOT (kind=? AND state IN ('queued','running','cancelling'))",
+                (cutoff, RESEARCH_KEY_PREFIX + "%", STRATEGY_ASSESSMENT_KEY_PREFIX + "%", AGENT_RESEARCH_KIND),
             ).fetchall()]
             rows = conn.execute(
-                "SELECT id FROM jobs WHERE request_key NOT LIKE ? AND request_key NOT LIKE ? ORDER BY created_at DESC",
-                (RESEARCH_KEY_PREFIX + "%", STRATEGY_ASSESSMENT_KEY_PREFIX + "%"),
+                "SELECT id FROM jobs WHERE request_key NOT LIKE ? AND request_key NOT LIKE ? "
+                "AND NOT (kind=? AND state IN ('queued','running','cancelling')) ORDER BY created_at DESC, rowid DESC",
+                (RESEARCH_KEY_PREFIX + "%", STRATEGY_ASSESSMENT_KEY_PREFIX + "%", AGENT_RESEARCH_KIND),
             ).fetchall()
             excess = [r[0] for r in rows[self.max_jobs:]]
             remove = set(old) | set(excess)
             for job_id in remove:
+                conn.execute(
+                    "INSERT OR IGNORE INTO expired_research_keys SELECT request_key FROM jobs WHERE id=? AND kind=?",
+                    (job_id, AGENT_RESEARCH_KIND),
+                )
+                conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (job_id,))
                 conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
             conn.commit()
         for job_id in remove:

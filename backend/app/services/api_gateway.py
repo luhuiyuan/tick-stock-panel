@@ -216,7 +216,7 @@ _BUCKETS: dict[str, deque[float]] = {}
 _BUCKET_LOCK = threading.Lock()
 
 
-def _allow(key: str, limit: int) -> tuple[bool, int, int]:
+def consume_rate_limit(key: str, limit: int) -> tuple[bool, int, int]:
     """返回 (是否放行, 剩余额度, 重试等待秒)。"""
     now = time.monotonic()
     with _BUCKET_LOCK:
@@ -253,7 +253,7 @@ def evaluate(data_dir: Path, method: str, path: str, plaintext: str) -> dict:
         }
 
     limit = rate_limit_per_min()
-    ok, remaining, retry = _allow(record["id"], limit)
+    ok, remaining, retry = consume_rate_limit(record["id"], limit)
     if not ok:
         return {
             "status": 429,
