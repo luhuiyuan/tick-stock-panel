@@ -25,6 +25,7 @@ from app.api import (
     config_backup,
     daban_research,
     data,
+    data_backup,
     definitions,
     engine_jobs,
     events,
@@ -905,6 +906,7 @@ app.include_router(analysis.router)
 app.include_router(pipeline.router)
 app.include_router(position_policies.router)
 app.include_router(data.router)
+app.include_router(data_backup.router)
 app.include_router(ext_data.router)
 app.include_router(ext_pages.router)
 app.include_router(task_registry.router)
