@@ -18,6 +18,7 @@ import {
   Info,
   WandSparkles,
   Upload,
+  Archive,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { EndpointTestDialog } from '@/components/EndpointTestDialog'
@@ -49,6 +50,7 @@ import { ExtendHistoryPanel } from '@/components/data/ExtendHistoryPanel'
 import { RepairDailyPanel } from '@/components/data/RepairDailyPanel'
 import { DataIntegrityPanel } from '@/components/data/DataIntegrityPanel'
 import { EnrichedRebuildPanel } from '@/components/data/EnrichedRebuildPanel'
+import { DataBackupDialog } from '@/components/data/DataBackupDialog'
 import { FinancialSyncPanel } from '@/components/data/FinancialSyncPanel'
 import { MinuteSyncConfig } from '@/components/data/MinuteSyncConfig'
 import { AdjFactorSyncConfig } from '@/components/data/AdjFactorSyncConfig'
@@ -176,6 +178,7 @@ export function Data() {
   const [showEndpointTest, setShowEndpointTest] = useState(false)
   const [showCreateExt, setShowCreateExt] = useState(false)
   const [showImportExt, setShowImportExt] = useState(false)
+  const [showBackup, setShowBackup] = useState(false)
   const [showRepair, setShowRepair] = useState(false)
   const [editingExt, setEditingExt] = useState<ExtDataConfig | null>(null)
   const [indexBatchInput, setIndexBatchInput] = useState('100')
@@ -922,11 +925,17 @@ export function Data() {
                 <HardDrive className="h-4 w-4 text-secondary" />
                 <h3 className="text-sm font-medium text-foreground">存储</h3>
               </div>
-              {isLoading ? (
-                <Skeleton w="w-12" />
-              ) : (
-                <span className="font-mono text-xs text-muted">{storage ? `${storage.total_size_mb} MB` : '—'}</span>
-              )}
+              <div className="flex items-center gap-2">
+                {isLoading ? (
+                  <Skeleton w="w-12" />
+                ) : (
+                  <span className="font-mono text-xs text-muted">{storage ? `${storage.total_size_mb} MB` : '—'}</span>
+                )}
+                <button type="button" onClick={() => setShowBackup(true)}
+                  className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border px-2.5 text-[11px] text-secondary transition-colors hover:bg-elevated hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+                  <Archive className="h-3 w-3" aria-hidden="true" />备份 / 恢复
+                </button>
+              </div>
             </div>
             <div className="space-y-2">
               {isLoading ? (
@@ -1053,6 +1062,7 @@ export function Data() {
 
       <AnimatePresence>
         {showImportExt && <ExtConfigImportDialog onClose={() => setShowImportExt(false)} />}
+        {showBackup && <DataBackupDialog onClose={() => setShowBackup(false)} />}
         {showCreateExt && (
           <CreateExtDialog onClose={() => setShowCreateExt(false)} />
         )}

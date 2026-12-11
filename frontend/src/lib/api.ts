@@ -5126,6 +5126,25 @@ export const api = {
   dataClear: () => request<{ deleted_files: number }>('/api/data/clear', { method: 'POST' }),
   refreshCache: () => request<{ ok: boolean }>('/api/data/refresh-cache', { method: 'POST' }),
   enrichedSchema: (table: string) => request<EnrichedField[]>(`/api/data/schema/${table}`),
+  dataBackupEstimate: (tables?: string[]) =>
+    request<DataBackupEstimate>(`/api/data-backup/estimate${tables?.length ? `?tables=${tables.join(',')}` : ''}`),
+  dataBackupExport: (tables: string[]) =>
+    request<{ task_id: string }>('/api/data-backup/export', {
+      method: 'POST', body: JSON.stringify({ tables }),
+    }),
+  dataBackupTask: (id: string) => request<DataBackupTask>(`/api/data-backup/tasks/${id}`),
+  dataBackupTasks: (kind?: 'export' | 'restore') =>
+    request<{ tasks: DataBackupTask[] }>(`/api/data-backup/tasks${kind ? `?kind=${kind}` : ''}`),
+  dataBackupCancel: (id: string) =>
+    request<{ ok: boolean; cancelling?: boolean }>(`/api/data-backup/tasks/${id}`, { method: 'DELETE' }),
+  dataBackupInspect: (uploadId: string) =>
+    request<DataBackupPreview>('/api/data-backup/inspect', {
+      method: 'POST', body: JSON.stringify({ upload_id: uploadId }),
+    }),
+  dataBackupApply: (uploadId: string, tables: string[], mode: 'replace' | 'merge') =>
+    request<{ task_id: string }>('/api/data-backup/apply', {
+      method: 'POST', body: JSON.stringify({ upload_id: uploadId, tables, mode }),
+    }),
 
   testEndpoint: (url: string, rounds?: number) =>
     request<{
@@ -6423,6 +6442,57 @@ interface InstrumentsStats {
   named: number
 }
 
+/** 行情数据备份：单表统计（估算与包检查共用）。 */
+export interface DataBackupTableStat {
+  key: string
+  label: string
+  files: number
+  bytes: number
+  rows?: number
+  range?: [string, string]
+  conflicts?: number
+}
+
+export interface DataBackupEstimate {
+  tables: DataBackupTableStat[]
+  total_files: number
+  total_bytes: number
+  free_bytes: number
+}
+
+export interface DataBackupTask {
+  id: string
+  kind: 'export' | 'restore'
+  state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+  phase: string
+  done: number
+  total: number
+  bytes: number
+  error: string
+  created_at: number
+  result?: {
+    tables?: Record<string, { label: string; written: number; merged: number; rows: number; failed: number }>
+    written?: number
+    merged?: number
+    rows?: number
+    failed?: { name: string; error: string }[]
+    skipped_tables?: { key: string; reason: string }[]
+    rollback_dir?: string
+    [key: string]: unknown
+  } | null
+}
+
+export interface DataBackupPreview {
+  manifest: Record<string, unknown>
+  created_at: string
+  app_version: string
+  format_version?: number
+  tables: DataBackupTableStat[]
+  total_files: number
+  total_bytes: number
+  warnings: string[]
+}
+
 export interface DataStatus {
   daily: TableStats | null
   enriched: TableStats | null
@@ -7219,3 +7289,42 @@ export type WaveFilterSummary = {
   rules:WaveFilterRule[]; rows:WaveRuleStat[]
 }
 export type WaveRebuildMeta = { computed:boolean; total:number; as_of:string }
+
+/** 行情数据备份包上传：XHR 才能拿到上传进度，1.7GB 的包必须给用户可见的百分比。 */
+export function uploadDataBackup(
+  file: File,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<{ upload_id: string; bytes: number; filename: string }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', `${BASE}/api/data-backup/upload`)
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress?.(event.loaded, event.total)
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText))
+        } catch {
+          reject(new ApiError('上传响应解析失败', xhr.status))
+        }
+        return
+      }
+      let detail = `上传失败（${xhr.status}）`
+      try {
+        const body = JSON.parse(xhr.responseText)
+        if (typeof body?.detail === 'string') detail = body.detail
+      } catch {
+        // 非 JSON 响应保持默认文案
+      }
+      reject(new ApiError(detail, xhr.status))
+    }
+    xhr.onerror = () => reject(new ApiError('上传中断，请检查网络后重试', 0))
+    const form = new FormData()
+    form.append('file', file)
+    xhr.send(form)
+  })
+}
+
+/** 备份包下载地址（走浏览器原生下载，避免把 1.7GB 读进内存）。 */
+export const dataBackupDownloadUrl = (taskId: string) => `${BASE}/api/data-backup/tasks/${taskId}/download`
