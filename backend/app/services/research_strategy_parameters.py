@@ -153,6 +153,18 @@ def validate_parameter_request(domain: dict, request: dict) -> None:
             raise ValueError("自动搜索须指定不重复的可优化参数")
 
 
+def inferred_parameter_sources(domain: dict, request: dict) -> dict[str, dict[str, str]]:
+    names = set(request.get("search_parameters", ()))
+    names.update(name for candidate in request.get("candidates", ()) for name in candidate)
+    result = {}
+    for name in sorted(names):
+        row = domain["parameters"].get(name, {})
+        sources = {key: row[key] for key in ("source", "step_source") if key in row}
+        if "qd_inferred" in sources.values():
+            result[name] = sources
+    return result
+
+
 def describe_strategy_parameters(data_dir, engine, strategy_id: str) -> dict[str, Any]:
     """Shared projection for discovery and preflight; no strategy evaluation."""
     version = strategy_definition_version(data_dir, engine, strategy_id)

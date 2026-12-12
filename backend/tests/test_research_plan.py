@@ -130,3 +130,49 @@ def test_execution_payload_is_private_persisted_and_checked(tmp_path):
     payload["settings"]["lag"] = 1
     job = admission.submit(subject="a", plan_id=plan_id, idempotency_key="once")
     assert FrozenResearchPlan.restore(job["config"]["request"]).execution_payload() == payload
+
+
+def test_input_gate_charges_preflight_and_new_submit_but_not_replay(tmp_path, monkeypatch):
+    from app.services import research_plan
+    from app.services.backtest_job_store import BacktestJobError, BacktestJobStore
+
+    now = 0.0
+    monkeypatch.setattr(research_plan, "monotonic", lambda: now)
+    gate = research_plan.ResearchInputGate(per_subject=2, total=3)
+    calls = []
+
+    def resolve(request):
+        calls.append(request)
+        return {"data": "v1"}, EvaluationBudget(1, 1, 0, 0, 0, 1)
+
+    admission = research_plan.ResearchPlanAdmission(BacktestJobStore(tmp_path), resolve, input_gate=gate.acquire)
+    plan_id, _ = admission.preflight(subject="agent", request={})
+    job = admission.submit(subject="agent", plan_id=plan_id, idempotency_key="once")
+    with pytest.raises(BacktestJobError) as blocked:
+        admission.submit(subject="agent", plan_id=plan_id, idempotency_key="new")
+    assert blocked.value.code == "RESEARCH_INPUT_RATE_LIMIT"
+    assert admission.submit(subject="agent", plan_id=plan_id, idempotency_key="once")["id"] == job["id"]
+    admission.preflight(subject="panel", request={})
+    with pytest.raises(BacktestJobError) as blocked:
+        admission.preflight(subject="other", request={})
+    assert blocked.value.code == "RESEARCH_INPUT_RATE_LIMIT" and len(calls) == 3
+    now = 60.0
+    admission.preflight(subject="other", request={})
+    assert len(calls) == 4
+
+
+def test_input_gate_releases_after_failure_without_charging_busy_request():
+    from app.services.backtest_job_store import BacktestJobError
+    from app.services.research_plan import ResearchInputGate
+
+    gate = ResearchInputGate(per_subject=1)
+    with pytest.raises(ValueError, match="failed input"), gate.acquire("agent"):
+        with pytest.raises(BacktestJobError) as busy, gate.acquire("panel"):
+            pytest.fail("concurrent resolution was admitted")
+        assert busy.value.code == "RESEARCH_ADMISSION_BUSY"
+        raise ValueError("failed input")
+    with gate.acquire("panel"):
+        pass
+    with pytest.raises(BacktestJobError) as blocked, gate.acquire("agent"):
+        pytest.fail("failed resolution was not charged")
+    assert blocked.value.code == "RESEARCH_INPUT_RATE_LIMIT"

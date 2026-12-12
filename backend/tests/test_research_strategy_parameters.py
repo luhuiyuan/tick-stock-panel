@@ -80,3 +80,20 @@ def test_registered_strategy_uses_persisted_tsp_baseline(tmp_path):
     assert domain["parameters"]["n_entry"]["default"] == 10
     assert domain["parameters"]["n_entry"]["baseline"] == 15
     validate_parameter_candidate(domain, {"n_entry": 60, "add_atr": 0.3})
+
+
+def test_reports_only_selected_inferred_sources():
+    from app.services.research_strategy_parameters import inferred_parameter_sources
+
+    domain = {"parameters": {
+        "range": {"source": "qd_inferred", "step_source": "declared"},
+        "step": {"source": "declared", "step_source": "qd_inferred"},
+        "other": {"source": "qd_inferred"},
+        "manual": {"source": "declared"},
+    }}
+    assert inferred_parameter_sources(domain, {"search_parameters": ["manual", "range"]}) == {
+        "range": {"source": "qd_inferred", "step_source": "declared"},
+    }
+    assert inferred_parameter_sources(domain, {"candidates": [{"step": 2}]}) == {
+        "step": {"source": "declared", "step_source": "qd_inferred"},
+    }

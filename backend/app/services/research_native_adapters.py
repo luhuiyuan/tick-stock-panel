@@ -57,7 +57,10 @@ from app.services.research_input_resolver import (
 )
 from app.services.research_plan import EvaluationBudget
 from app.services.research_snapshot import open_research_daily_snapshot
-from app.services.research_strategy_parameters import strategy_parameter_domain
+from app.services.research_strategy_parameters import (
+    inferred_parameter_sources,
+    strategy_parameter_domain,
+)
 from app.services.research_strategy_search import (
     MAX_CANDIDATES,
     SEARCH_KEYS,
@@ -570,6 +573,7 @@ class NativeResearchAdapters:
             attach_ranking(results, search, counts)
             ranked = sorted((row for row in results[1:] if row["qd_scoring"]["rank"] is not None),
                             key=lambda row: row["qd_scoring"]["rank"])
+        results[0]["inferred_parameter_sources"] = inferred_parameter_sources(payload["domain"], plan.request())
         results[0]["window_report"] = windows.run_diagnostics(
             search, window_plan, ranked, results, development_config(template), evaluate, guard,
         )

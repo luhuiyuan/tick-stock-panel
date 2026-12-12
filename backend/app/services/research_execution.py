@@ -160,6 +160,8 @@ def make_isolated_research_runner(evidence_pins, *, timeout_seconds: int = 120, 
 
     if type(timeout_seconds) is not int or not 0 < timeout_seconds <= 1800:
         raise ValueError('Invalid research deadline')
+    if type(slot_wait_seconds) is not int or not 0 < slot_wait_seconds <= 1800:
+        raise ValueError('Invalid research slot wait')
 
     def run(job, store):
         job_id = job['id']

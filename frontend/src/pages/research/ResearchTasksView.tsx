@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { JOB_STATUS_LABEL } from '@/lib/backtestJobs'
-import { button, Evidence, field, Field } from './ResearchLaunch'
+import { button, Evidence, field, Field, InferredParameterNotice } from './ResearchLaunch'
 import { FactorOverview, StrategyOverview } from './ResearchOverview'
 import { panelResearch, researchStates, researchUrl, type Point, type Row, type Value } from './panelResearch'
 
@@ -22,6 +22,7 @@ function ReportItem({ row, baseline }: { row: Row; baseline?: Record<string, Val
   const coverage = row.coverage as { end_to_end_coverage?: number | null; valid_factor_and_label?: number; expected?: number } | undefined
   return <article className="grid gap-2 rounded-btn border border-border p-3">
     <h3 className="font-semibold">{({ baseline: '账户基线', candidate: '策略候选', factor_independent_confirmation: '样本外独立确认', factor_exploration: '探索（非独立证据）', factor_confirmation_plan: '独立确认计划', factor_exploration_plan: '冻结探索计划' } as Record<string, string>)[row.kind] ?? row.kind}</h3>
+    <InferredParameterNotice sources={row.inferred_parameter_sources} />
     {row.parameters && <><Curve points={row.equity_curve?.length ? row.equity_curve : row.research_cash_curve} /><Evidence title="参数差异（相对基线）" value={delta} /><Evidence title="账户原生指标" value={row.stats} /><Evidence title="QD 分数与证据" value={row.qd_scoring} /><Evidence title="分段、盲测与费用压力" value={row.window_report} /></>}
     {coverage && <p>端到端覆盖：{coverage.end_to_end_coverage == null ? '不可判定' : `${(coverage.end_to_end_coverage * 100).toFixed(1)}%`}（{coverage.valid_factor_and_label}/{coverage.expected}）</p>}
     {test && <p>{test.testable ? `可检验 · p=${test.p_value} · q=${test.q_value}` : `不可检验 · ${test.reasons?.join('、')}`} · 有效截面 {test.valid_sections}</p>}

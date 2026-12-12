@@ -9,6 +9,12 @@ export const button = 'rounded-btn border border-border bg-surface px-3 py-1.5 h
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="grid gap-1 text-sm">{label}{children}</label>
 }
+export function InferredParameterNotice({ sources }: { sources?: import('./panelResearch').InferredSources }) {
+  const entries = Object.entries(sources ?? {})
+  if (!entries.length) return null
+  return <p>使用 QD 规则推断的参数：{entries.map(([name, source]) => `${name}（${[source.source === 'qd_inferred' && '范围', source.step_source === 'qd_inferred' && '步长'].filter(Boolean).join('、')}）`).join('、')}。推断不代表人工审核。</p>
+}
+
 export function Evidence({ title, value }: { title: string; value: unknown }) {
   if (value == null) return null
   return <details className="rounded-btn border border-border p-2"><summary>{title}</summary><pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(value, null, 2)}</pre></details>
@@ -129,8 +135,9 @@ function FrozenForm({ category, scope, snapshotRef, onResult }: { category: Cate
     {error && <p role="alert" className="text-danger">{error}</p>}
     {plan && <section className="grid gap-2 rounded-btn border border-border p-3" aria-label="冻结计划">
       <strong>冻结计划 · 最多 {plan.evaluation_calls} 次评价</strong>
-      {plan.recommendation_budget?.status === 'budget_below_minimum' && <p role="status">本次预算最多 {plan.recommendation_budget.maximum_trials} 次候选评价，低于推荐所需的 {plan.recommendation_budget.minimum_trials} 次；仍会报告实际验证、盲测与费用压力结果。</p>}
+      {plan.recommendation_budget?.status === 'budget_below_minimum' && <p role="status">当前使用隔离验证配额，本计划最多评价 {plan.recommendation_budget.maximum_trials} 个候选；达到 {plan.recommendation_budget.minimum_trials} 次才进入推荐判定。排名、盲测与费用压力结果仍会报告。</p>}
       <Evidence title="请求、输入版本和预算" value={{ request: plan.request, versions: plan.input_versions, budget: plan.budget }} />
+      <InferredParameterNotice sources={plan.inferred_parameter_sources} />
       <Evidence title="冻结窗口和候选" value={plan.strategy_windows ?? plan.factor_confirmation_plan ?? plan.factor_exploration_plan} />
       <button type="button" className={button} disabled={busy} onClick={() => void confirm()}>确认提交研究</button>
     </section>}

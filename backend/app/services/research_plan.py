@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from hashlib import sha256
+from threading import BoundedSemaphore
+from time import monotonic
 from typing import Any
 
 from app.services.backtest_job_store import AGENT_RESEARCH_KIND, BacktestJobError, BacktestJobStore
@@ -133,6 +137,12 @@ class FrozenResearchPlan:
             from app.services.research_strategy_windows import recommendation_budget
 
             public["recommendation_budget"] = recommendation_budget(payload["search"], payload["strategy_windows"])
+            if self._parameter_domain is not None:
+                from app.services.research_strategy_parameters import inferred_parameter_sources
+
+                public["inferred_parameter_sources"] = inferred_parameter_sources(
+                    json.loads(self._parameter_domain), self.request(),
+                )
         if public.get("factor_exploration_plan", {}).get("mode") == "independent_confirmation":
             public["factor_confirmation_plan"] = public.pop("factor_exploration_plan")
         return {"request": self.request(), "input_versions": json.loads(self._inputs),
@@ -140,6 +150,31 @@ class FrozenResearchPlan:
                 "budget": asdict(self.budget),
                 **({"parameter_domain": json.loads(self._parameter_domain)} if self._parameter_domain else {}),
                 **({"execution_payload": payload} if include_execution_payload and payload is not None else {})}
+
+
+class ResearchInputGate:
+    """Process-local admission for expensive input resolution across transports."""
+
+    def __init__(self, *, per_subject: int = 6, total: int = 20) -> None:
+        self._per_subject = per_subject
+        self._total = total
+        self._gate = BoundedSemaphore(1)
+        self._recent: deque[tuple[float, str]] = deque()
+
+    @contextmanager
+    def acquire(self, subject: str) -> Iterator[None]:
+        if not self._gate.acquire(blocking=False):
+            raise BacktestJobError('RESEARCH_ADMISSION_BUSY', '已有研究输入正在核验，请稍后重试')
+        try:
+            now = monotonic()
+            while self._recent and now - self._recent[0][0] >= 60:
+                self._recent.popleft()
+            if len(self._recent) >= self._total or sum(s == subject for _, s in self._recent) >= self._per_subject:
+                raise BacktestJobError('RESEARCH_INPUT_RATE_LIMIT', '研究输入核验过于频繁，请稍后重试')
+            self._recent.append((now, subject))
+            yield
+        finally:
+            self._gate.release()
 
 
 class ResearchPlanAdmission:
@@ -152,15 +187,21 @@ class ResearchPlanAdmission:
     def __init__(
         self, store: BacktestJobStore,
         resolve: ResearchResolver,
+        *, input_gate: Callable[[str], AbstractContextManager[None]] | None = None,
     ) -> None:
         self.store = store
         self.resolve = resolve
+        self.input_gate = input_gate
+
+    def _resolve(self, subject: str, request: dict[str, Any]) -> ResolvedResearchInputs:
+        with self.input_gate(subject) if self.input_gate is not None else nullcontext():
+            return resolve_research_inputs(self.resolve, request)
 
     def preflight(self, *, subject: str, request: dict[str, Any]) -> tuple[str, FrozenResearchPlan]:
         if not subject.strip():
             raise ValueError("A research subject is required")
         payload = _canonical(request)
-        resolved = resolve_research_inputs(self.resolve, json.loads(payload))
+        resolved = self._resolve(subject, json.loads(payload))
         plan = FrozenResearchPlan.freeze(request=json.loads(payload), input_versions=resolved.versions,
                                          budget=resolved.budget, parameter_domain=resolved.parameter_domain,
                                          execution_payload=resolved.execution_payload)
@@ -190,7 +231,7 @@ class ResearchPlanAdmission:
             raise BacktestJobError("PLAN_NOT_FOUND", "研究计划不存在")
         plan = FrozenResearchPlan.restore(snapshot)
         try:
-            plan.verify_resolution(resolve_research_inputs(self.resolve, plan.request()))
+            plan.verify_resolution(self._resolve(subject, plan.request()))
         except (ValueError, BacktestJobError) as exc:
             if isinstance(exc, BacktestJobError) and exc.code not in UNVERIFIED_INPUT_CODES:
                 raise

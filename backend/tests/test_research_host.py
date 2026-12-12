@@ -224,3 +224,16 @@ def test_spawn_supervisor_reclaims_blocked_research(tmp_path, monkeypatch):
             worker.run_worker_task(task, cancel_event=Intent(), rss_limit_bytes=1 if mode == 'memory' else 1024**3)
         assert failure.value.code == expected
         assert not psutil.pid_exists(int(Path(marker).read_text()))
+
+
+def test_research_timeout_settings_from_environment(monkeypatch):
+    import pytest
+    from pydantic import ValidationError
+
+    monkeypatch.setenv("RESEARCH_SLOT_WAIT_SECONDS", "180")
+    monkeypatch.setenv("RESEARCH_TIMEOUT_SECONDS", "240")
+    configured = Settings(_env_file=None)
+    assert (configured.research_slot_wait_seconds, configured.research_timeout_seconds) == (180, 240)
+    monkeypatch.setenv("RESEARCH_SLOT_WAIT_SECONDS", "0")
+    with pytest.raises(ValidationError, match="research_slot_wait_seconds"):
+        Settings(_env_file=None)

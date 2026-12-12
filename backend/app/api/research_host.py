@@ -1,6 +1,5 @@
 """Opt-in assembly of the local research routes and the existing queue owner."""
 from pathlib import Path
-from threading import BoundedSemaphore
 
 from fastapi import FastAPI, Request
 from pydantic import TypeAdapter
@@ -17,7 +16,7 @@ from app.services.research_discovery import Publication, snapshots
 from app.services.research_execution import make_isolated_research_runner
 from app.services.research_factor_evidence_files import PinnedFactorEvidence
 from app.services.research_native_adapters import NativeResearchAdapters
-from app.services.research_plan import ResearchPlanAdmission
+from app.services.research_plan import ResearchInputGate, ResearchPlanAdmission
 from app.services.research_strategy_parameters import describe_strategy_parameters
 
 
@@ -25,17 +24,10 @@ class ResearchHost:
     def __init__(self, app: FastAPI, *, allowed_origins: tuple[str, ...]):
         self.store = backtest_jobs.get_store()
         self.adapter: NativeResearchAdapters | None = None
-        admission_gate = BoundedSemaphore(1)
-
-        def resolve(request):
-            if not admission_gate.acquire(blocking=False):
-                raise BacktestJobError('RESEARCH_ADMISSION_BUSY', '已有研究输入正在核验，请稍后重试')
-            try:
-                return self._adapter().resolve(request)
-            finally:
-                admission_gate.release()
-
-        admission = ResearchPlanAdmission(self.store, resolve)
+        input_gate = ResearchInputGate()
+        admission = ResearchPlanAdmission(
+            self.store, lambda request: self._adapter().resolve(request), input_gate=input_gate.acquire,
+        )
 
         def describe(strategy_id):
             adapter = self._adapter()
@@ -88,6 +80,9 @@ class ResearchHost:
         ) if settings.research_calendar_version else None
         evidence = PinnedFactorEvidence(**pins) if pins else None
         adapter = NativeResearchAdapters(self.store.root.parent, engine, repo, factor_evidence=evidence)
-        runner = make_isolated_research_runner(pins)
+        runner = make_isolated_research_runner(
+            pins, timeout_seconds=settings.research_timeout_seconds,
+            slot_wait_seconds=settings.research_slot_wait_seconds,
+        )
         self.adapter = adapter
         return runner
