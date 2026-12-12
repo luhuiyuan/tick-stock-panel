@@ -56,6 +56,19 @@ class ResearchHost:
             self.store, valid_session=session, allow_submit=write_allowed, allow_cancel=write_allowed,
             admission=admission, runner_ready=self.ready, describe_strategy=describe,
         ))
+        if settings.research_mcp_gateway:
+            self._mount_mcp_gateway(app, tasks)
+
+    @staticmethod
+    def _mount_mcp_gateway(app: FastAPI, tasks: ResearchTasks) -> None:
+        """Serve the research tools over Streamable HTTP on the panel's own port."""
+        from starlette.routing import Route
+
+        from app.api.research_mcp_gateway import PATH, ResearchMCPGateway
+
+        app.router.routes.append(
+            Route(PATH, endpoint=ResearchMCPGateway(tasks), methods=None, include_in_schema=False),
+        )
 
     def owns_external_request(self, request: Request) -> bool:
         return request.url.path.startswith('/api/research/v1/') and any(

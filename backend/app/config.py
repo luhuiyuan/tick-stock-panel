@@ -262,6 +262,9 @@ class Settings(BaseSettings):
     # 低内存服务器默认可关闭启动期 enriched/矩阵重型预热；显式任务仍可执行。
     startup_heavy_warmup: bool = True
     research_enabled: bool = False
+    # Streamable HTTP MCP served on the panel's own port, behind the share gateway.
+    # Requires research_enabled; the direct-TLS app stays opt-in and separate.
+    research_mcp_gateway: bool = False
     research_timeout_seconds: int = Field(default=120, ge=1, le=1800)
     research_slot_wait_seconds: int = Field(default=120, ge=1, le=1800)
     research_snapshot_publications: str = "[]"

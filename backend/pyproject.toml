@@ -51,6 +51,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Research MCP gateway: Streamable HTTP tool surface served on the panel port.
+# Enable with: uv sync --extra research-mcp (the tool surface itself comes from
+# ../mcp-server, installed with `uv pip install -e mcp-server`, or imported from
+# that checkout's src/ as a fallback).
+research-mcp = [
+    "mcp>=2.2,<2.3",
+]
 # Legacy CPU runtime: install the Polars compatibility kernel on
 # machines without AVX2/FMA support.
 # Enable with: uv sync --extra legacy-cpu
