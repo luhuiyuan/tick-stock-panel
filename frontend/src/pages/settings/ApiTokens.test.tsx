@@ -131,3 +131,21 @@ it('keeps confirmation open during the request, shows failures and allows retry'
   expect(host.textContent).not.toContain('行情看板')
   expect(host.textContent).toContain('另一个服务')
 })
+
+it('opens a separate research credential list and rotates without expanding scopes', async () => {
+  const token = { ...tokens[0], name: '研究代理', scopes: ['read:research'], research_subject: 'research_stable' }
+  vi.spyOn(api, 'researchTokensList').mockResolvedValue({ tokens: [token] })
+  const issue = vi.spyOn(api, 'researchTokenCreate').mockResolvedValue({ token, plaintext: 'isolated-secret' })
+  await act(async () => root.render(<QueryClientProvider client={client}><SettingsApiTokensPanel /></QueryClientProvider>))
+  await tick()
+  await click(button('管理研究凭据'))
+  expect(host.textContent).toContain('research_stable')
+  expect(host.textContent).not.toContain('行情看板')
+  await click(button('轮换'))
+  expect(host.textContent).not.toContain('submit:research')
+  await click(button('确认轮换并使旧凭据失效'))
+  expect(issue).toHaveBeenCalledWith('研究代理', ['read:research'], token.id)
+  expect(host.textContent).toContain('isolated-secret')
+  await click(button('关闭'))
+  expect(host.textContent).not.toContain('isolated-secret')
+})

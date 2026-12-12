@@ -17,35 +17,55 @@ const SCOPES: { key: string; label: string; desc: string; default: boolean }[] =
   { key: 'write:definition', label: '定义写入', desc: '策略 / 信号 / 因子定义保存与候选池标注 (策略代码会被引擎加载执行, 谨慎授予)', default: false },
 ]
 
+const RESEARCH_SCOPES = [
+  { key: 'read:research', label: '读取研究', desc: '发现输入、查询状态和结果', default: true },
+  { key: 'submit:research', label: '提交研究', desc: '预检并提交冻结计划', default: false },
+  { key: 'cancel:research', label: '取消研究', desc: '取消该主体的任务', default: false },
+]
+
 export function SettingsApiTokensPanel() {
+  const [research, setResearch] = useState(false)
+  return <>
+    <TokenPanel key={String(research)} research={research} />
+    <button type="button" className="mt-3 rounded-btn border border-border px-3 py-2 text-sm"
+      onClick={() => setResearch(!research)}>{research ? '返回普通 API Token' : '管理研究凭据'}</button>
+  </>
+}
+
+function TokenPanel({ research }: { research: boolean }) {
   const qc = useQueryClient()
-  const tokensQ = useQuery({ queryKey: QK.apiTokens, queryFn: api.apiTokensList })
+  const queryKey = research ? [...QK.apiTokens, 'research'] : QK.apiTokens
+  const tokensQ = useQuery({ queryKey, queryFn: research ? api.researchTokensList : api.apiTokensList })
+  const defaultScope = research ? 'read:research' : 'read:market'
+  const [rotateTarget, setRotateTarget] = useState<ApiTokenRecord | null>(null)
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
-  const [scopes, setScopes] = useState<string[]>(['read:market'])
+  const [scopes, setScopes] = useState<string[]>([defaultScope])
   const [plaintext, setPlaintext] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
   const [revokeTarget, setRevokeTarget] = useState<ApiTokenRecord | null>(null)
 
   const createM = useMutation({
-    mutationFn: () => api.apiTokenCreate(name, scopes),
+    mutationFn: () => research ? api.researchTokenCreate(name, scopes, rotateTarget?.id) : api.apiTokenCreate(name, scopes),
     onSuccess: r => {
       setPlaintext(r.plaintext)
+      setRotateTarget(null)
+      createM.reset()
       setCreating(false)
       setName('')
-      setScopes(['read:market'])
+      setScopes([defaultScope])
       setError('')
-      qc.invalidateQueries({ queryKey: QK.apiTokens })
+      qc.invalidateQueries({ queryKey })
     },
     onError: e => setError(String((e as Error).message)),
   })
 
   const revokeM = useMutation({
-    mutationFn: (id: string) => api.apiTokenRevoke(id),
+    mutationFn: async (id: string) => { await (research ? api.researchTokenRevoke(id) : api.apiTokenRevoke(id)) },
     onSuccess: () => {
       setRevokeTarget(null)
-      return qc.invalidateQueries({ queryKey: QK.apiTokens })
+      return qc.invalidateQueries({ queryKey })
     },
   })
 
@@ -62,10 +82,10 @@ export function SettingsApiTokensPanel() {
       <div className="rounded-card border border-border bg-surface p-4">
         <div className="flex items-center gap-2">
           <KeyRound className="h-4 w-4 text-accent" />
-          <div className="text-sm font-medium">API Token</div>
-          <span className="text-[10px] text-muted">外部调用方的第二认证通道 — 与面板密码并行, 互不影响</span>
+          <div className="text-sm font-medium">{research ? '研究凭据' : 'API Token'}</div>
+          <span className="text-[10px] text-muted">{research ? '仅本机／内网 HTTP 和研究 stdio，不启用公网 MCP' : '外部调用方的第二认证通道 — 与面板密码并行, 互不影响'}</span>
           <button
-            onClick={() => setCreating(v => !v)}
+            onClick={() => { setRotateTarget(null); setName(''); setScopes([defaultScope]); setError(''); setCreating(v => !v) }}
             className="ml-auto flex items-center gap-1 rounded-btn border border-border px-2 py-1 text-[11px] text-muted transition-colors hover:border-accent/40 hover:text-accent"
           >
             <Plus className="h-3 w-3" /> 新建 Token
@@ -86,7 +106,7 @@ export function SettingsApiTokensPanel() {
             </div>
             <div className="space-y-1.5">
               <div className="text-[11px] text-muted">权限 (scope)</div>
-              {SCOPES.map(s => (
+              {(research ? RESEARCH_SCOPES : SCOPES).filter(s => !rotateTarget || rotateTarget.scopes.includes(s.key)).map(s => (
                 <label key={s.key} className="flex cursor-pointer items-start gap-2 rounded-btn px-2 py-1.5 hover:bg-elevated/50">
                   <input
                     type="checkbox"
@@ -105,7 +125,7 @@ export function SettingsApiTokensPanel() {
                 </label>
               ))}
               <div className="text-[10px] text-muted">
-                扩展表的结构配置/上传/拉取、数据同步、设置等管理接口永不开放给 Token (行数据写入走 write:ext)。调用方式: <span className="font-mono">Authorization: Bearer tsp_...</span>, 默认限流 120 次/分钟, 契约文档 <span className="font-mono text-accent/80">/api/openapi.json?tier=a</span>
+                {research ? '研究凭据不授予普通 API 或管理权限。启用研究服务后才能调用。' : <>扩展表的结构配置/上传/拉取、数据同步、设置等管理接口永不开放给 Token (行数据写入走 write:ext)。调用方式: <span className="font-mono">Authorization: Bearer tsp_...</span>, 默认限流 120 次/分钟, 契约文档 <span className="font-mono text-accent/80">/api/openapi.json?tier=a</span></>}
               </div>
             </div>
             <div className="flex gap-2">
@@ -114,7 +134,7 @@ export function SettingsApiTokensPanel() {
                 disabled={!name.trim() || scopes.length === 0 || createM.isPending}
                 className="rounded-btn bg-accent px-4 py-1.5 text-xs font-medium text-white transition-opacity hover:bg-accent/90 disabled:opacity-50"
               >
-                {createM.isPending ? '创建中…' : '创建'}
+                {createM.isPending ? '处理中…' : rotateTarget ? '确认轮换并使旧凭据失效' : '创建'}
               </button>
               <button onClick={() => setCreating(false)} className="rounded-btn border border-border px-4 py-1.5 text-xs text-secondary transition-colors hover:text-foreground">取消</button>
             </div>
@@ -153,6 +173,7 @@ export function SettingsApiTokensPanel() {
                     <div className="text-xs text-foreground">
                       {t.name}
                       <span className="ml-1.5 font-mono text-[10px] text-muted">{t.id}</span>
+                      {t.research_subject && <span className="ml-1 font-mono text-[10px] text-muted">{t.research_subject}</span>}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1">
                       {t.scopes.map(s => (
@@ -164,6 +185,8 @@ export function SettingsApiTokensPanel() {
                       </span>
                     </div>
                   </div>
+                  {research && <button type="button" className="rounded-btn border border-border px-2 py-1 text-xs"
+                    disabled={createM.isPending} onClick={() => { setRotateTarget(t); setName(t.name); setScopes(t.scopes); setError(''); setCreating(true) }}>轮换</button>}
                   <button
                     onClick={() => { revokeM.reset(); setRevokeTarget(t) }}
                     disabled={revokeM.isPending}

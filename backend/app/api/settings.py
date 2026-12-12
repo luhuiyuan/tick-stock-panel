@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -2524,8 +2524,41 @@ def api_tokens_create(body: ApiTokenCreateIn, request: Request) -> dict:
 def api_tokens_revoke(token_id: str, request: Request) -> dict:
     from app.services import api_tokens as svc
 
-    if not svc.revoke_token(request.app.state.repo.store.data_dir, token_id):
+    if not svc.revoke_token(request.app.state.repo.store.data_dir, token_id, research=False):
         raise HTTPException(status_code=404, detail=f"Token '{token_id}' 不存在")
+    return {"status": "revoked", "id": token_id}
+
+
+class ResearchTokenCreateIn(ApiTokenCreateIn):
+    rotate_token_id: str | None = None
+
+
+@router.get("/research-tokens", dependencies=_MANAGE)
+def research_tokens_list(request: Request) -> dict:
+    from app.services import api_tokens as svc
+
+    return {"tokens": svc.list_tokens(request.app.state.repo.store.data_dir, research=True)}
+
+
+@router.post("/research-tokens", dependencies=_MANAGE)
+def research_tokens_create(body: ResearchTokenCreateIn, request: Request, response: Response) -> dict:
+    from app.services import api_tokens as svc
+
+    try:
+        record, plaintext = svc.issue_research_token(request.app.state.repo.store.data_dir, body.name, body.scopes,
+                                                     rotate_token_id=body.rotate_token_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    response.headers["Cache-Control"] = "no-store"
+    return {"token": record, "plaintext": plaintext}
+
+
+@router.delete("/research-tokens/{token_id}", dependencies=_MANAGE)
+def research_tokens_revoke(token_id: str, request: Request) -> dict:
+    from app.services import api_tokens as svc
+
+    if not svc.revoke_token(request.app.state.repo.store.data_dir, token_id, research=True):
+        raise HTTPException(status_code=404, detail="研究凭据不存在")
     return {"status": "revoked", "id": token_id}
 
 

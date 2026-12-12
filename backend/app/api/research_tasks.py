@@ -42,6 +42,7 @@ _STATUS = {
     "RESEARCH_RATE_LIMIT": 429,
     "RESULT_UNAVAILABLE": 503,
     "RESEARCH_UNAVAILABLE": 503,
+    "RESEARCH_ADMISSION_BUSY": 503,
 }
 
 
@@ -58,13 +59,18 @@ def invoke(fn, *args, **kwargs):
 
 
 def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], str | None]) -> APIRouter:
-    router = APIRouter(prefix="/api/research/v1")
     bearer = HTTPBearer(auto_error=False)
 
     def credentials(request: Request, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
         return (auth.credentials if auth else ""), client_ip(request)
 
     caller_dep = Annotated[tuple[str, str | None], Depends(credentials)]
+
+    def authenticate(caller: caller_dep):
+        token, source = caller
+        invoke(tasks.authenticate_transport, token, client_ip=source)
+
+    router = APIRouter(prefix="/api/research/v1", dependencies=[Depends(authenticate)])
     page_offset = Annotated[int, Query(ge=0)]
     page_limit = Annotated[int, Query(ge=1, le=100)]
 

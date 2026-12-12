@@ -36,7 +36,7 @@ def issue_ticket(request: Request):
     from app.services import api_tokens
 
     record = api_tokens.verify_token(request.app.state.repo.store.data_dir, plaintext)
-    if record is None:
+    if record is None or record.get("research_subject"):
         raise HTTPException(status_code=401, detail="API Token 无效或已吊销")
     try:
         ticket, ttl = event_tickets.issue(record.get("scopes", []))

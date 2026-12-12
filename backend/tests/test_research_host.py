@@ -3,6 +3,8 @@ import json
 import threading
 import time
 
+from types import SimpleNamespace
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_research_factor_confirmation import isolated  # noqa: F401
@@ -10,6 +12,7 @@ from test_research_mcp import _write_worker_strategy
 
 from app.api import auth as auth_api
 from app.api import backtest_jobs
+from app.api.settings import router as settings_router
 from app.api.research_host import ResearchHost
 from app.config import Settings, settings
 from app.services import api_tokens, auth
@@ -62,8 +65,8 @@ def test_main_middleware_and_shared_owner(isolated, tmp_path, monkeypatch):  # n
     with TestClient(app, client=('127.0.0.1', 12345), cookies=cookies) as client:
         assert client.get(f'{EXTERNAL}/capabilities').status_code == 401
         assert client.get(f'{EXTERNAL}/capabilities', headers={'Authorization': 'Bearer ' + https}).status_code == 401
-        assert client.get(f'{EXTERNAL}/invented', headers=headers).status_code == 403
-        assert client.get(f'{PANEL}/capabilities', headers=headers).status_code == 403
+        assert client.get(f'{EXTERNAL}/invented', headers=headers).status_code == 401
+        assert client.get(f'{PANEL}/capabilities', headers=headers).status_code == 401
         assert client.post(f'{PANEL}/preflight', json=strategy, headers={'Origin': 'https://wrong.example'}).status_code == 403
         caps = client.get(f'{EXTERNAL}/capabilities', headers=headers).json()
         assert not caps['submission_enabled'] and not caps['execution_advertised']
@@ -140,3 +143,84 @@ def test_shutdown_retains_owner_lock_while_thread_is_live(monkeypatch):
     backtest_jobs.shutdown_owner()
     assert not backtest_jobs.research_owner_ready()
     assert backtest_jobs._owner_lock_stream is lock
+
+
+def test_management_research_token_lifecycle(tmp_path, monkeypatch):
+    from app.api.research_tasks import make_research_router
+    from app.services.backtest_job_store import BacktestJobStore
+    from app.services.research_access import ResearchTasks
+    from app.services.api_gateway import evaluate
+
+    monkeypatch.setattr(auth, 'is_configured', lambda: True)
+    monkeypatch.setattr(auth, 'is_valid_session', lambda token: token == 'admin')
+    app = FastAPI()
+    app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    app.include_router(settings_router)
+    router = make_research_router(ResearchTasks(BacktestJobStore(tmp_path), tmp_path), lambda _: '127.0.0.1')
+    router.add_api_route('/future', lambda: {'ok': True})
+    app.include_router(router)
+    path = '/api/settings/research-tokens'
+    body = {'name': 'agent', 'scopes': ['read:research']}
+    with TestClient(app, client=('127.0.0.1', 12345)) as client:
+        assert client.post(path, json=body).status_code == 401
+        assert client.get(f'{EXTERNAL}/future').status_code == 401
+        client.cookies.set(auth_api.COOKIE_NAME, 'admin')
+        assert client.post(path, json=body, headers={'Origin': 'https://wrong.invalid'}).status_code == 403
+        issued = client.post(path, json=body)
+        assert issued.status_code == 200 and issued.headers['cache-control'] == 'no-store'
+        old = issued.json()
+        headers = {'Authorization': 'Bearer ' + old['plaintext']}
+        assert client.get(path, headers=headers).status_code == 403
+        assert evaluate(tmp_path, 'POST', '/api/events/ticket', old['plaintext'])['status'] == 401
+        assert client.get(f'{EXTERNAL}/capabilities', headers=headers).status_code == 200
+        assert client.get(f'{EXTERNAL}/future', headers=headers).status_code == 200
+        assert client.get('/api/settings/api-tokens').json()['tokens'] == []
+        assert old['plaintext'] not in client.get(path).text
+        assert old['plaintext'] not in (tmp_path / 'user_data/api_tokens.json').read_text()
+        assert client.delete('/api/settings/api-tokens/' + old['token']['id']).status_code == 404
+        rotate = {**body, 'rotate_token_id': old['token']['id']}
+        assert client.post(path, json={**rotate, 'scopes': ['submit:research']}).status_code == 400
+        replacement = client.post(path, json=rotate).json()
+        assert replacement['token']['research_subject'] == old['token']['research_subject']
+        assert client.get(f'{EXTERNAL}/capabilities', headers=headers).status_code == 401
+        new = {'Authorization': 'Bearer ' + replacement['plaintext']}
+        assert client.get(f'{EXTERNAL}/capabilities', headers=new).status_code == 200
+        assert client.delete(path + '/' + replacement['token']['id']).status_code == 200
+        assert client.get(f'{EXTERNAL}/capabilities', headers=new).status_code == 401
+
+
+def _blocked_worker(task, events, cancel):
+    import os
+    from pathlib import Path
+
+    Path(task['marker']).write_text(str(os.getpid()))
+    time.sleep(60)  # Deliberately ignores cooperative cancellation.
+
+
+def test_spawn_supervisor_reclaims_blocked_research(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import psutil
+    import pytest
+
+    from app.backtest import worker
+
+    monkeypatch.setattr(worker, '_worker_entry', _blocked_worker)
+    monkeypatch.setattr(worker, '_CANCEL_GRACE_SECONDS', .2)
+    original_sampler = worker._native_tree_rss
+    for mode, expected in [('timeout', 'RESEARCH_DEADLINE'), ('memory', 'RESEARCH_RSS_LIMIT'),
+                           ('cancel', 'WORKER_INTERRUPTED')]:
+        marker = tmp_path / mode
+        task = {'kind': 'agent_research', 'marker': str(marker),
+                'deadline': time.monotonic() + (8 if mode == 'timeout' else 15)}
+        # Sample real RSS only once the real spawned process reaches the blocked operation.
+        monkeypatch.setattr(worker, '_native_tree_rss', lambda pid: original_sampler(pid) if marker.exists() else 0)
+
+        class Intent:
+            def is_set(self):
+                return mode == 'cancel' and marker.exists()
+
+        with pytest.raises(worker.BacktestWorkerError) as failure:
+            worker.run_worker_task(task, cancel_event=Intent(), rss_limit_bytes=1 if mode == 'memory' else 1024**3)
+        assert failure.value.code == expected
+        assert not psutil.pid_exists(int(Path(marker).read_text()))

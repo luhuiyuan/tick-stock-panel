@@ -315,7 +315,23 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
                 event_queue.put({"type": "progress", "payload": message})
 
             kind = task["kind"]
-            if kind == "backtest":
+            if kind == "agent_research":
+                from app.services.backtest_job_store import BacktestJobError, BacktestJobStore
+                from app.services.research_execution import evaluate_claimed_research
+                from app.services.research_factor_evidence_files import PinnedFactorEvidence
+                from app.services.research_native_adapters import NativeResearchAdapters
+
+                pins = task['evidence_pins']
+                adapter = NativeResearchAdapters(data_dir, strategy_engine, repo,
+                                                 factor_evidence=PinnedFactorEvidence(**pins) if pins else None)
+                try:
+                    result = {'items': evaluate_claimed_research(
+                        BacktestJobStore(data_dir), task['job_id'], deadline=task['deadline'],
+                        resolve=adapter.resolve, run=adapter.run)}
+                except BacktestJobError as exc:
+                    event_queue.put({'type': 'error', 'code': exc.code})
+                    return
+            elif kind == "backtest":
                 config = _decode_backtest_config(task["config"])
                 assessment_version = task.get("performance_strategy_version")
                 assessment_valid = True
@@ -441,6 +457,7 @@ def run_worker_task(
     timeout_seconds: int | None = None,
 ) -> dict[str, Any]:
     """Run one complete task in a spawned process and wait for deterministic exit."""
+    research = task["kind"] == "agent_research"
     if rss_limit_bytes is None:
         rss_limit_bytes = _effective_rss_limit_bytes()
     elif type(rss_limit_bytes) is not int or rss_limit_bytes < 0:
@@ -456,7 +473,7 @@ def run_worker_task(
         args=(task, events, process_cancel),
         daemon=False,
     )
-    native_data = task.get("native_data", False) and task["kind"] == "engine_node"
+    native_data = research or (task.get("native_data", False) and task["kind"] == "engine_node")
     sample_rss = _native_tree_rss if native_data else _process_rss_bytes
     parent_rss_before = _rss_bytes()
     try:
@@ -470,14 +487,14 @@ def run_worker_task(
     ipc_started = time.perf_counter()
     cancel_started: float | None = None
     last_rss_check = 0.0
-    deadline = time.monotonic() + timeout_seconds if timeout_seconds is not None else None
+    deadline = task["deadline"] if research else (time.monotonic() + timeout_seconds if timeout_seconds is not None else None)
 
     try:
         while result is None and failure is None:
             # 每轮只取一次时钟 (取消宽限与 RSS 检查共用), 测试用脚本时钟锁定调用量
             now = time.monotonic()
             if deadline is not None and now >= deadline:
-                raise BacktestWorkerError("研究任务超过锁定的执行时限", code="RESOURCE_LIMIT")
+                raise BacktestWorkerError("研究任务超过锁定的执行时限", code="RESEARCH_DEADLINE" if research else "RESOURCE_LIMIT")
             if cancel_event is not None and cancel_event.is_set():
                 process_cancel.set()
                 if cancel_started is None:
@@ -503,12 +520,12 @@ def run_worker_task(
                     _terminate_task(process, native_data=native_data)
                     process.join(timeout=5.0)
                     raise BacktestWorkerError(
-                        f"回测任务内存超过上限 {rss_limit_bytes / 1024**3:.1f}GiB"
+                        "研究子进程内存超过上限" if research else f"回测任务内存超过上限 {rss_limit_bytes / 1024**3:.1f}GiB"
                         f" (当前 {rss / 1024**3:.1f}GiB), 已中止。"
                         "可在 设置 → 系统设置 → 性能与内存 调高「回测内存上限」"
                         "(0 = 不限制), 或缩小回测时间范围/标的数量。"
                         "(环境变量 TICK_WORKER_RSS_LIMIT_BYTES 优先于界面设置)",
-                        code="RESOURCE_LIMIT",
+                        code="RESEARCH_RSS_LIMIT" if research else "RESOURCE_LIMIT",
                     )
             try:
                 message = events.get(timeout=0.1)
@@ -541,7 +558,7 @@ def run_worker_task(
                 elif message_type == "error":
                     failure = message
 
-        process.join(timeout=10.0)
+        process.join(timeout=10.0 if not research else max(0.0, min(10.0, deadline - time.monotonic())))
         worker_exit_forcibly = False
         if process.is_alive():
             # 终态消息 (result/error) 已完整送达, 子进程只是退出收尾慢:
@@ -556,6 +573,8 @@ def run_worker_task(
                 process.exitcode,
             )
         if failure is not None:
+            if research:
+                raise BacktestWorkerError("研究子进程失败", code=failure.get("code", "RESEARCH_EXECUTION_FAILED"))
             if task["kind"] == "engine_node":
                 raise BacktestWorkerError("研究节点执行失败", code=failure.get("code", "ENGINE_EXECUTION_FAILED"))
             if failure.get("code") == "SNAPSHOT_UNAVAILABLE":
@@ -587,7 +606,7 @@ def run_worker_task(
         if process.is_alive():
             _terminate_task(process, native_data=native_data)
             process.join(timeout=5.0)
-            if task["kind"] == "engine_node" and process.is_alive():
+            if (research or task["kind"] == "engine_node") and process.is_alive():
                 process.kill()
                 process.join(timeout=5.0)
         events.close()

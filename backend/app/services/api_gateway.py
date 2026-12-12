@@ -233,7 +233,7 @@ def consume_rate_limit(key: str, limit: int) -> tuple[bool, int, int]:
 def evaluate(data_dir: Path, method: str, path: str, plaintext: str) -> dict:
     """Token 请求裁决: {status: None=放行 | 401/403/429, detail, headers}。"""
     record = api_tokens.verify_token(data_dir, plaintext)
-    if record is None:
+    if record is None or record.get("research_subject"):
         return {"status": 401, "detail": "API Token 无效或已吊销", "headers": {}}
 
     scope = required_scope(method, path)

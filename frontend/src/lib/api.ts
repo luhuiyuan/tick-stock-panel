@@ -2715,6 +2715,7 @@ export interface ApiTokenRecord {
   created_at: string
   last_used_at?: string | null
   revoked: boolean
+  research_subject?: string
 }
 
 /** 声效语音包 (用户上传的自定义提示音) */
@@ -3401,6 +3402,14 @@ export const api = {
     request<{ status: string; id: string }>(`/api/settings/api-tokens/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+
+  researchTokensList: () => request<{ tokens: ApiTokenRecord[] }>('/api/settings/research-tokens'),
+  researchTokenCreate: (name: string, scopes: string[], rotate_token_id?: string) =>
+    request<{ token: ApiTokenRecord; plaintext: string }>('/api/settings/research-tokens', {
+      method: 'POST', body: JSON.stringify({ name, scopes, rotate_token_id }),
+    }),
+  researchTokenRevoke: (id: string) =>
+    request(`/api/settings/research-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   preferences: () => request<Preferences>('/api/settings/preferences'),
   updateStockPreviewDailyBars: (bars: number) =>

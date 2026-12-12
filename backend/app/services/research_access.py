@@ -10,12 +10,12 @@ from app.services.research_plan import FrozenResearchPlan, ResearchPlanAdmission
 from app.services.research_results import read_research_result_page
 
 
-def _research_identity(data_dir: Path, plaintext: str, *, client_ip: str | None, scope: str) -> tuple[str, list[str]]:
+def _research_identity(data_dir: Path, plaintext: str, *, client_ip: str | None, scope: str | None, charge: bool = True) -> tuple[str, list[str]]:
     # A future transport must supply the verified client IP, not a request field.
     if not api_gateway.is_local_network(client_ip):
         raise BacktestJobError("RESEARCH_NETWORK_DENIED", "研究凭据仅接受本机或内网请求")
     record = api_tokens.verify_token(data_dir, plaintext)
-    return research_record_identity(record, scope=scope, charge=True)
+    return research_record_identity(record, scope=scope, charge=charge)
 
 
 def research_record_identity(record: dict | None, *, scope: str | None, charge: bool) -> tuple[str, list[str]]:
@@ -97,6 +97,9 @@ class ResearchTasks:
         if self.describe_factors is None:
             raise BacktestJobError("RESEARCH_UNAVAILABLE", "因子输入发现尚未启用")
         return self.describe_factors(pool_probe or {})
+
+    def authenticate_transport(self, token: str, *, client_ip: str | None) -> None:
+        _research_identity(self.data_dir, token, client_ip=client_ip, scope=None, charge=False)
 
     def _identity(self, token: str, client_ip: str | None, scope: str) -> tuple[str, list[str]]:
         return _research_identity(self.data_dir, token, client_ip=client_ip, scope=scope)

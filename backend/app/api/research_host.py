@@ -1,5 +1,6 @@
 """Opt-in assembly of the local research routes and the existing queue owner."""
 from pathlib import Path
+from threading import BoundedSemaphore
 
 from fastapi import FastAPI, Request
 from pydantic import TypeAdapter
@@ -24,7 +25,17 @@ class ResearchHost:
     def __init__(self, app: FastAPI, *, allowed_origins: tuple[str, ...]):
         self.store = backtest_jobs.get_store()
         self.adapter: NativeResearchAdapters | None = None
-        admission = ResearchPlanAdmission(self.store, lambda request: self._adapter().resolve(request))
+        admission_gate = BoundedSemaphore(1)
+
+        def resolve(request):
+            if not admission_gate.acquire(blocking=False):
+                raise BacktestJobError('RESEARCH_ADMISSION_BUSY', '已有研究输入正在核验，请稍后重试')
+            try:
+                return self._adapter().resolve(request)
+            finally:
+                admission_gate.release()
+
+        admission = ResearchPlanAdmission(self.store, resolve)
 
         def describe(strategy_id):
             adapter = self._adapter()
@@ -69,13 +80,14 @@ class ResearchHost:
 
     def make_runner(self, engine, repo):
         path = Path(settings.research_membership_file)
-        evidence = PinnedFactorEvidence(
+        pins = dict(
             calendar_version=settings.research_calendar_version,
             calendar_sha256=settings.research_calendar_sha256,
             membership_file=path if path.is_absolute() else None,
             membership_sha256=settings.research_membership_sha256,
         ) if settings.research_calendar_version else None
+        evidence = PinnedFactorEvidence(**pins) if pins else None
         adapter = NativeResearchAdapters(self.store.root.parent, engine, repo, factor_evidence=evidence)
-        runner = make_isolated_research_runner(adapter)
+        runner = make_isolated_research_runner(pins)
         self.adapter = adapter
         return runner

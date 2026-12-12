@@ -72,10 +72,12 @@ def _hash(plaintext: str) -> str:
     return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
 
 
-def list_tokens(data_dir: Path) -> list[dict]:
+def list_tokens(data_dir: Path, *, research: bool = False) -> list[dict]:
     """管理列表视图: 去掉哈希, 附加 scope 有效性 (未知 scope 标 invalid)。"""
     out = []
     for t in load_tokens(data_dir):
+        if bool(t.get("research_subject")) != research or t.get("research_mcp_https"):
+            continue
         out.append({
             "id": t["id"],
             "name": t["name"],
@@ -83,6 +85,7 @@ def list_tokens(data_dir: Path) -> list[dict]:
             "created_at": t["created_at"],
             "last_used_at": t.get("last_used_at"),
             "revoked": bool(t.get("revoked")),
+            **({"research_subject": t["research_subject"]} if research else {}),
         })
     return out
 
@@ -150,12 +153,14 @@ def issue_research_token(
     return {k: v for k, v in record.items() if k != "token_hash"}, plaintext
 
 
-def revoke_token(data_dir: Path, token_id: str) -> bool:
+def revoke_token(data_dir: Path, token_id: str, *, research: bool | None = None) -> bool:
     with _LOCK:
         tokens = load_tokens(data_dir)
         hit = False
         for t in tokens:
-            if t["id"] == token_id:
+            if t["id"] == token_id and (research is None or (
+                bool(t.get("research_subject")) == research and not t.get("research_mcp_https")
+            )):
                 t["revoked"] = True
                 hit = True
         if hit:
