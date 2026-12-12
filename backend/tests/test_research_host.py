@@ -55,6 +55,10 @@ def test_main_middleware_and_shared_owner(isolated, tmp_path, monkeypatch):  # n
         {'subjects': [record['research_subject']], 'snapshot_ref': factor['snapshot_ref']},
         {'subjects': [record['research_subject']], 'snapshot_ref': {**factor['snapshot_ref'], 'snapshot_id': 'f' * 64}},
     ]))
+    # This scenario asserts the unpinned evidence seam; never inherit a local .env pin.
+    for key in ('research_calendar_version', 'research_calendar_sha256',
+                'research_membership_file', 'research_membership_sha256'):
+        monkeypatch.setattr(settings, key, '')
     host = ResearchHost(app, allowed_origins=())
     app.state.research_host = host
     runner = host.make_runner(engine, adapter.repo)

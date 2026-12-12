@@ -54,9 +54,14 @@ def invoke(fn, *args, **kwargs):
         code = _STATUS.get(exc.code)
         if code is None:
             raise
-        raise HTTPException(code, detail={"code": exc.code, "message": str(exc)}) from exc
+        detail = {"code": exc.code, "message": str(exc)}
+        if exc.missing:
+            # Name the concrete gate so an external client can self-verify
+            # instead of re-sending variants of the same request.
+            detail["missing"] = list(exc.missing)
+        raise HTTPException(code, detail=detail) from exc
     except ValueError as exc:
-        raise HTTPException(422, detail={"code": "INVALID_RESEARCH_REQUEST"}) from exc
+        raise HTTPException(422, detail={"code": "INVALID_RESEARCH_REQUEST", "message": str(exc)}) from exc
 
 
 def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], str | None]) -> APIRouter:

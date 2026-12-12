@@ -49,7 +49,8 @@ def calendar(source, start, end):
             raise ValueError
         return axis, reference(data, [data.coverage_start.isoformat(), data.coverage_end.isoformat(), axis])
     except (OSError, TypeError, ValueError) as exc:
-        raise BacktestJobError('RESEARCH_CALENDAR_UNVERIFIED', '独立确认缺少可核查的交易日历') from exc
+        raise BacktestJobError('RESEARCH_CALENDAR_UNVERIFIED', '独立确认缺少可核查的交易日历',
+                               missing=('calendar',)) from exc
 
 
 def membership(source, series, signals, symbols):
@@ -67,7 +68,8 @@ def membership(source, series, signals, symbols):
             eligible[key] = sorted(members)
         return eligible, reference(data, [series, eligible])
     except (OSError, TypeError, ValueError) as exc:
-        raise BacktestJobError('RESEARCH_MEMBERSHIP_UNVERIFIED', '独立确认缺少可核查的历史股票池资格或快照未覆盖历史成员') from exc
+        raise BacktestJobError('RESEARCH_MEMBERSHIP_UNVERIFIED', '独立确认缺少可核查的历史股票池资格或快照未覆盖历史成员',
+                               missing=('historical_membership',)) from exc
 
 
 def reference(data, contents):

@@ -100,9 +100,10 @@ def make_research_input_resolver(
                 ("historical_membership", "RESEARCH_MEMBERSHIP_UNVERIFIED", "独立确认缺少可核查的历史股票池资格"),
             ):
                 if not dependencies.get(key):
-                    raise BacktestJobError(code, message)
+                    raise BacktestJobError(code, message, missing=(key,))
         if not dependencies.get("execution_inputs") or versions.keys() & dependencies.keys():
-            raise BacktestJobError("RESEARCH_DEPENDENCIES_UNVERIFIED", "无法核查研究执行依赖")
+            raise BacktestJobError("RESEARCH_DEPENDENCIES_UNVERIFIED", "无法核查研究执行依赖",
+                                   missing=("execution_inputs",))
         payload = capture_execution_payload(inputs, snapshot) if capture_execution_payload is not None else None
         if inputs.factor_exploration is not None and payload and "factor_exploration_version" in payload:
             versions["factor_exploration"] = payload["factor_exploration_version"]

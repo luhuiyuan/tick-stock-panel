@@ -166,7 +166,8 @@ def test_discovery_matches_preflight_and_does_not_enqueue(tmp_path, monkeypatch)
         assert refreshed["parameter_domain"]["parameters"]["n_entry"]["baseline"] == 19
         response = client.get(f"{prefix}/strategies/missing/parameters")
         assert response.status_code == 422
-        assert response.json() == {"detail": {"code": "INVALID_RESEARCH_REQUEST"}}
+        assert response.json()["detail"]["code"] == "INVALID_RESEARCH_REQUEST"
+        assert response.json()["detail"]["message"]
     assert store.pending_count() == 0
 
 

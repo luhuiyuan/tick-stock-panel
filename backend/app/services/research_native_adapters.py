@@ -16,6 +16,7 @@ import polars as pl
 from tivelo_backtest.legacy import simulator
 
 from app.backtest import factor as factor_backtest
+from app.backtest import macd_triple_divergence, swing_rules
 from app.backtest.engine import BacktestEngine
 from app.backtest.evidence import json_digest, runtime_version
 from app.backtest.strategy import (
@@ -74,9 +75,14 @@ from app.strategy.engine import StrategyDataContext, StrategyEngine
 _CONTRACT = "native-research-inputs:v4"
 _BARS = frozenset({"symbol", "date", "open", "high", "low", "close", "volume", "amount",
                    "raw_open", "raw_high", "raw_low", "raw_close"})
+# Instrument dimensions are frozen with the plan (`instruments` payload) and
+# projected into the panel, so they stay verifiable without becoming quote data.
+_INSTRUMENT_FIELDS = frozenset({"total_shares", "float_shares"})
 _INSTRUMENTS = {"symbol": pl.String, "name": pl.String, "as_of": pl.String,
-                "limit_up": pl.Float64, "limit_down": pl.Float64}
-_IMPORTS = {"__future__", "datetime", "numpy", "polars", "app.backtest.matrix"}
+                "limit_up": pl.Float64, "limit_down": pl.Float64,
+                "total_shares": pl.Float64, "float_shares": pl.Float64}
+_IMPORTS = {"__future__", "datetime", "numpy", "polars", "app.backtest.matrix",
+            "app.backtest.swing_rules", "app.backtest.macd_triple_divergence"}
 
 
 def _runtime_id() -> str:
@@ -85,7 +91,8 @@ def _runtime_id() -> str:
     paths = [__file__, factor_backtest.__file__, dsl.__file__, registry.__file__, simulator.__file__,
              research_account_activity.__file__, research_qd_objectives.__file__, research_qd_search.__file__,
              research_strategy_search.__file__, windows.__file__, factors.__file__,
-             confirmation.__file__, evidence.__file__, research_qd_factor_stats.__file__]
+             confirmation.__file__, evidence.__file__, research_qd_factor_stats.__file__,
+             swing_rules.__file__, macd_triple_divergence.__file__]
     try:
         extra = [sha256(Path(path).read_bytes()).hexdigest() for path in paths]
     except OSError as exc:
@@ -93,25 +100,29 @@ def _runtime_id() -> str:
     return json_digest([runtime_version(), extra])
 
 
-def _unverified():
-    return BacktestJobError("RESEARCH_DEPENDENCIES_UNVERIFIED", "此隔离评价路径缺少可核查的冻结执行依赖")
+def _unverified(missing=()):
+    return BacktestJobError("RESEARCH_DEPENDENCIES_UNVERIFIED", "此隔离评价路径缺少可核查的冻结执行依赖",
+                            missing=tuple(missing))
 
 
 def _strategy_source(path):
     if path is None:
-        raise _unverified()
+        raise _unverified(("strategy_source",))
+    disallowed: set[str] = set()
     try:
         with path.open(encoding="utf-8") as stream:
             source = stream.read(256_001)
         if len(source) > 256_000:
             raise ValueError
         for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Import) and any(alias.name not in _IMPORTS for alias in node.names):
-                raise ValueError
-            if isinstance(node, ast.ImportFrom) and (node.level or node.module not in _IMPORTS):
-                raise ValueError
+            if isinstance(node, ast.Import):
+                disallowed.update(alias.name for alias in node.names if alias.name not in _IMPORTS)
+            elif isinstance(node, ast.ImportFrom) and (node.level or node.module not in _IMPORTS):
+                disallowed.add(node.module or f"relative{node.level}")
+        if disallowed:
+            raise ValueError
     except (ValueError, OSError, SyntaxError) as exc:
-        raise _unverified() from exc
+        raise _unverified(tuple(sorted(disallowed)) or ("strategy_source",)) from exc
     return {"filename": path.name, "source": source}
 
 
@@ -135,27 +146,29 @@ def _matrix_candidate(strategy):
 
 def _require_matrix_dependencies(strategy, config):
     if not _matrix_candidate(strategy):
-        raise _unverified()
+        raise _unverified(("strategy_admission",))
     StrategyEngine.validate_context(strategy, StrategyDataContext("stock", "1d", config.end))
     overrides = config.overrides or {}
     if StrategyEngine._effective_overlay(overrides) or StrategyBacktestService._has_matrix_signal_override(strategy, overrides):
-        raise _unverified()
+        raise _unverified(("signal_override",))
     plan = StrategyDependencyResolver().resolve(
         strategy, params=StrategyBacktestService._normalize_params(config.params or {}, strategy),
         basic_filter=StrategyBacktestService._effective_basic_filter(strategy, overrides),
         entry_signals=strategy.entry_signals, exit_signals=strategy.exit_signals, overrides=overrides,
     )
-    if (plan.fundamental_columns or plan.instrument_columns - {"name"}
-            or plan.matrix_columns - _BARS - {"name", "signal_limit_up", "signal_limit_down"}):
-        raise _unverified()
+    allowed = _BARS | _INSTRUMENT_FIELDS | {"name", "signal_limit_up", "signal_limit_down"}
+    unresolved = (set(plan.fundamental_columns)
+                  | (set(plan.instrument_columns) - {"name"} - _INSTRUMENT_FIELDS)
+                  | (set(plan.matrix_columns) - allowed))
     # The native resolver can expand fields or omit unknown fields. Neither may
     # let a missing explicitly declared dependency through this price-only path.
     needed = set(strategy.required_features) | set(strategy.matrix_strategy.required_fields())
     parameter_fields = getattr(strategy.matrix_strategy, "required_fields_for_params", None)
     if callable(parameter_fields):
         needed.update(parameter_fields(StrategyBacktestService._normalize_params(config.params or {}, strategy)))
-    if needed - _BARS - {"name", "signal_limit_up", "signal_limit_down"}:
-        raise _unverified()
+    unresolved |= needed - allowed
+    if unresolved:
+        raise _unverified(sorted(unresolved))
 
 
 def _instrument_rows(repo, symbols):
@@ -171,10 +184,10 @@ def _instrument_rows(repo, symbols):
     except pl.exceptions.PolarsError as exc:
         raise _unverified() from exc
     if len(rows) != len(symbols) or any(not row["name"] for row in rows):
-        raise _unverified()
+        raise _unverified(("instruments",))
     if any(value is not None and not math.isfinite(value)
-           for row in rows for value in (row["limit_up"], row["limit_down"])):
-        raise _unverified()
+           for row in rows for value in row.values() if isinstance(value, float)):
+        raise _unverified(("instruments",))
     return rows
 
 
@@ -479,7 +492,7 @@ class NativeResearchAdapters:
 
         frozen_repo = _FrozenInstruments(self.data_dir, payload["instruments"])
         engine = _reopen_strategy(payload["strategy"])
-        frozen_source = _OpenedPanel(source, panel)
+        frozen_source = _OpenedPanel(source, panel, frozen_repo.get_instruments_asset("stock"))
         service = StrategyBacktestService(BacktestEngine(frozen_repo, snapshot=frozen_source), engine)
         config_list = [_decode_backtest_config(raw) for raw in payload["configs"]]
         strategy = engine.get(inputs.strategy_id)
@@ -604,13 +617,23 @@ def _json_value(value):
 class _OpenedPanel:
     """Pin materialized daily inputs across all calls in one claim."""
 
-    def __init__(self, source, panel):
+    def __init__(self, source, panel, instruments=None):
         self.ref = source.ref
         self.scope = source.scope
         self.validate_config = source.validate_config
         self._panel = panel
+        self._instruments = instruments
 
     def read_panel(self, _repo, symbols, start, end, fields):
-        if set(fields) - set(self._panel.columns) - {"name", "signal_limit_up", "signal_limit_down"}:
-            raise _unverified()
-        return self._panel.filter(pl.col("symbol").is_in(symbols), pl.col("date").is_between(start, end))
+        wanted = set(fields)
+        projected = wanted & _INSTRUMENT_FIELDS
+        missing = wanted - set(self._panel.columns) - {"name", "signal_limit_up", "signal_limit_down"} - _INSTRUMENT_FIELDS
+        if self._instruments is None:
+            missing |= projected
+        if missing:
+            raise _unverified(sorted(missing))
+        frame = self._panel
+        if projected:
+            # Instrument dimensions come from the frozen plan, never the live repo.
+            frame = frame.join(self._instruments.select("symbol", *sorted(projected)), on="symbol", how="left")
+        return frame.filter(pl.col("symbol").is_in(symbols), pl.col("date").is_between(start, end))

@@ -161,6 +161,28 @@ RESEARCH_TIMEOUT_SECONDS=120    # 拿到槽位后的研究执行时限
 
 两项都接受 1–1800 的整数秒，修改后重启生效；延长超时不增加槽位或评价配额。该开关不启用公网 HTTPS MCP。隔离 HTTPS 凭据由独立宿主管理，不进入面板的列表或撤销入口；正式启用前必须提供并验证部署侧吊销流程。
 
+## 研究 MCP 网关（可选，公网可用）
+
+`RESEARCH_MCP_GATEWAY=true`（需同时 `RESEARCH_ENABLED=true`）会在面板**自身端口**上额外挂载一个 Streamable HTTP MCP 端点 `/mcp/research/v1`，工具面与 `tsp-research-mcp-server` 的 stdio 版完全一致（10 个工具）。它与 `api/research_mcp.py` 那个直接 TLS 的应用是两套入口：后者要求 `https` + 精确 `Host` + socket peer 白名单，部署在分享网关/反向代理后面时永远无法满足。
+
+鉴权用研究凭据，两种载体都接受：
+
+- `Authorization: Bearer <token>` —— 直连本机或客户端可自行设置请求头时。
+- `X-API-Token: <token>` —— 走分享网关时必须用这个头：网关会用平台 JWT 覆盖 `Authorization`，但不改写自定义头。
+
+`tsp_` 开头的研究凭据（设置 → 开放接口 → 管理研究凭据）和 `tspmcp_` 开头的隔离 HTTPS 凭据都可使用；后者目前只能通过 `issue_research_token(..., mcp_https=True)` 签发。凭据只需 `read:research` 即可读工具，提交任务另需 `submit:research`。每次请求按主体计入通用请求限流（与 HTTP 版共用额度）。
+
+预检被拒时会指明具体缺口：HTTP 端放在 `detail.missing`（如 `["total_shares"]`、`["calendar"]`、`["historical_membership"]`），MCP 端以 `CODE missing=a,b: 说明` 的文本给出，`code` 仍是首段，客户端可按原来的方式匹配。
+
+请求边界由分享网关（sharecode）和凭据共同构成：该端点**不做** IP 白名单，也不校验 `Origin`，因此不要在没有额外网络收敛的前提下把它直接暴露到裸公网。
+
+```ini
+RESEARCH_ENABLED=true
+RESEARCH_MCP_GATEWAY=true
+```
+
+依赖：`mcp>=2.2,<2.3`（`uv sync --extra research-mcp`），工具面来自 `mcp-server` 包（`uv pip install -e mcp-server`），未安装时回退到该目录的 `src/`。
+
 ## 因子独立确认的证据源（可选）
 
 仅在显式启用 `RESEARCH_ENABLED=true` 的主应用使用。独立确认需要同时配置以下四项；策略和显式因子探索不依赖这些证据。

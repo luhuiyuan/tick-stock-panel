@@ -34,9 +34,12 @@ DEFAULT_MAX_AGE_DAYS = 90
 
 
 class BacktestJobError(RuntimeError):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, missing: tuple[str, ...] = ()) -> None:
         super().__init__(message)
         self.code = code
+        # Concrete, caller-verifiable gaps behind an admission refusal. Without
+        # them an external client only sees a bare code and has to guess.
+        self.missing = tuple(missing)
 
 
 def now() -> str:
