@@ -20,7 +20,7 @@ def _write_instruments(data_dir, symbols: list[str]) -> None:
 
 def test_first_share_sync_fetches_complete_history(tmp_path, monkeypatch):
     _write_instruments(tmp_path, ["600000.SH"])
-    calls: list[tuple[list[str], bool]] = []
+    calls = []
 
     def fake_fetch(table, symbols, capset, latest_only=True):
         assert table == "shares"
@@ -28,54 +28,41 @@ def test_first_share_sync_fetches_complete_history(tmp_path, monkeypatch):
         return pl.DataFrame({
             "symbol": ["600000.SH", "600000.SH"],
             "period_end": ["2023-12-31", "2024-06-30"],
-            "float_shares": [10.0, 12.0],
+            "announce_date": ["2024-04-15", "2024-08-15"],
+            "total_shares": [20.0, 22.0], "float_shares": [10.0, 12.0],
         })
 
     monkeypatch.setattr(financial_sync, "_fetch_table", fake_fetch)
-
-    rows = financial_sync.sync_shares(tmp_path, CapabilitySet())
-
-    assert rows == 2
+    assert financial_sync.sync_shares(tmp_path, CapabilitySet()) == 2
     assert calls == [(["600000.SH"], False)]
-    stored = pl.read_parquet(tmp_path / "financials" / "shares" / "part.parquet")
-    assert stored["period_end"].to_list() == ["2023-12-31", "2024-06-30"]
+    stored = pl.read_parquet(tmp_path / "financials/shares/part.parquet")
+    assert stored["period_end"].to_list() == [date(2023, 12, 31), date(2024, 6, 30)]
 
 
-def test_incremental_share_sync_updates_existing_and_backfills_new_symbols(tmp_path, monkeypatch):
+def test_share_sync_requests_full_history_and_preserves_earlier_announcements(tmp_path, monkeypatch):
     _write_instruments(tmp_path, ["600000.SH", "000001.SZ"])
-    path = tmp_path / "financials" / "shares" / "part.parquet"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "financials/shares/part.parquet"
+    path.parent.mkdir(parents=True)
     pl.DataFrame({
-        "symbol": ["600000.SH"],
-        "period_end": ["2024-06-30"],
-        "float_shares": [10.0],
+        "symbol": ["600000.SH"], "period_end": ["2024-06-30"],
+        "announce_date": ["2024-08-15"], "total_shares": [20.0], "float_shares": [10.0],
     }).write_parquet(path)
-    calls: list[tuple[list[str], bool]] = []
+    calls = []
 
     def fake_fetch(table, symbols, capset, latest_only=True):
-        assert table == "shares"
         calls.append((symbols, latest_only))
-        if latest_only:
-            return pl.DataFrame({
-                "symbol": ["600000.SH"],
-                "period_end": ["2024-06-30"],
-                "float_shares": [11.0],
-            })
         return pl.DataFrame({
-            "symbol": ["000001.SZ", "000001.SZ"],
-            "period_end": ["2023-12-31", "2024-06-30"],
-            "float_shares": [20.0, 21.0],
+            "symbol": ["600000.SH", "000001.SZ", "000001.SZ"],
+            "period_end": ["2024-06-30", "2023-12-31", "2024-06-30"],
+            "announce_date": ["2024-08-16", "2024-04-15", "2024-08-15"],
+            "total_shares": [22.0, 40.0, 42.0], "float_shares": [11.0, 20.0, 21.0],
         })
 
     monkeypatch.setattr(financial_sync, "_fetch_table", fake_fetch)
-
-    rows = financial_sync.sync_shares(tmp_path, CapabilitySet())
-
-    assert rows == 3
-    assert calls == [(["000001.SZ"], False), (["600000.SH"], True)]
-    stored = pl.read_parquet(path).sort(["symbol", "period_end"])
-    assert stored.filter(pl.col("symbol") == "600000.SH")["float_shares"].to_list() == [11.0]
-    assert stored.filter(pl.col("symbol") == "000001.SZ")["float_shares"].to_list() == [20.0, 21.0]
+    assert financial_sync.sync_shares(tmp_path, CapabilitySet()) == 4
+    assert calls == [(["600000.SH", "000001.SZ"], False)]
+    stored = pl.read_parquet(path)
+    assert stored.filter(pl.col("symbol") == "600000.SH")["float_shares"].to_list() == [10.0, 11.0]
 
 
 def test_custom_financial_provider_receives_shares_contract(monkeypatch):

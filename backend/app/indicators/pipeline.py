@@ -777,6 +777,8 @@ def compute_limit_signals(
     instruments: pl.DataFrame,
     needed: set[str] | None = None,
     historical_shares: pl.DataFrame | None = None,
+    *,
+    include_custom_signals: bool = True,
 ) -> pl.DataFrame:
     """计算涨跌停判定价与连板状态 (信号布尔列由自定义信号定义注入)。
 
@@ -793,6 +795,8 @@ def compute_limit_signals(
     输入必须包含: symbol, date, raw_close, raw_high, raw_low, open, high, low, close,
                   change_pct, vol_ratio_5d。
     """
+    if not include_custom_signals and needed != {"consecutive_limit_ups"}:
+        raise ValueError("冻结计算只支持连板数，不加载本地自定义信号")
     if df.is_empty():
         return df
 
@@ -802,7 +806,7 @@ def compute_limit_signals(
     from app.strategy.strict_signal_data import EVENT_FIELDS
     strict_event_needed = needed is not None and bool(set(needed) & EVENT_FIELDS)
     needed_limit_signals = (
-        needed is not None and _needed_references_limit_prices(set(needed))
+        include_custom_signals and needed is not None and _needed_references_limit_prices(set(needed))
     ) or strict_event_needed
     if not want and not needed_limit_signals:
         return df
@@ -848,7 +852,7 @@ def compute_limit_signals(
     if need_price_limits:
         inst_subset = _attach_no_limit_window(inst_subset)
 
-    df = df.join(inst_subset, on="symbol", how="left", suffix="_inst")
+    df = df.join(inst_subset, on="symbol", how="left", suffix="_inst", maintain_order="left")
 
     if "turnover_rate" in want:
         df = apply_historical_float_shares(df, historical_shares, today=cn_today())
@@ -1065,7 +1069,7 @@ def compute_limit_signals(
     if strict_event_needed:
         from app.services.strict_daily_context import attach_limit_facts
         df = attach_limit_facts(df, instruments)
-    if need_price_limits:
+    if include_custom_signals and need_price_limits:
         from app.strategy import custom_signals
         _pre, post = _split_custom_exprs_by_limit_deps(_get_custom_signal_exprs())
         if post:

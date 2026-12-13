@@ -165,6 +165,10 @@ def _fetch_table(
         from app.data_providers import custom as custom_sources
         from app.services import preferences
         primary = preferences.get_financial_provider()
+        if table == "shares":
+            # A history failure must abort; never fill from a latest-share backup.
+            provider = custom_sources.get_provider(primary)
+            return provider.get_financials(table, symbols, latest_only=latest_only)
         try:
             provider = custom_sources.get_provider(primary)
             df = provider.get_financials(table, symbols, latest_only=latest_only)
@@ -211,6 +215,8 @@ def _fetch_table(
                                 all_records.append(rec)
             logger.debug("sync_%s batch %d/%d: %d records", table, batch_num, total_batches, len(data) if isinstance(data, dict) else 0)
         except Exception as e:
+            if table == "shares":
+                raise RuntimeError("Historical share batch failed; previous table retained") from e
             logger.warning("sync_%s batch %d/%d failed: %s", table, batch_num, total_batches, e)
 
     if not all_records:
@@ -294,9 +300,11 @@ def _sync_history_table_for_symbols(
 ) -> int:
     """历史累积同步: 保留已有各期记录, 仅拉最新期 + 为新标的补全量历史。
 
-    与 shares 同一模式。若改为 latest_only 全量覆盖, 历史各期会在每次同步时
+    shares 单独使用公告日完整记录合并；其余表若改为 latest_only 全量覆盖, 历史各期会在每次同步时
     被冲掉, 财务因子将永远只有单期快照, 任何回测都是未来函数。
     """
+    if table == "shares":
+        return _sync_share_history(symbols, data_dir, capset)
     existing = get_financial_df(data_dir, table)
     if existing.is_empty() or not {"symbol", "period_end"} <= set(existing.columns):
         return _sync_table(table, symbols, data_dir, capset, latest_only=False)
@@ -312,6 +320,61 @@ def _sync_history_table_for_symbols(
     latest = _fetch_table(table, current_symbols, capset, latest_only=True)
     merged = _merge_report_history(existing, missing_history, latest)
     return _write_table(table, merged, data_dir)
+
+
+_SHARE_KEYS = ["symbol", "period_end", "announce_date"]
+_SHARE_VALUES = ["total_shares", "float_shares"]
+
+
+def _merge_share_history(*frames: pl.DataFrame) -> pl.DataFrame:
+    normalized = []
+    for frame in frames:
+        if frame.is_empty():
+            continue
+        if not set(_SHARE_KEYS + _SHARE_VALUES) <= set(frame.columns):
+            raise ValueError("Historical shares require announcement dates and both share fields")
+        frame = frame.with_columns(
+            pl.col("symbol").cast(pl.String),
+            pl.col("period_end", "announce_date").cast(pl.String).str.to_date(strict=True),
+            pl.col(*_SHARE_VALUES).cast(pl.Float64, strict=True),
+        )
+        valid = (
+            pl.col("symbol").is_not_null()
+            & pl.col("period_end").is_not_null()
+            & pl.col("announce_date").is_not_null()
+            & (pl.col("announce_date") >= pl.col("period_end"))
+            & pl.all_horizontal(pl.col(*_SHARE_VALUES).is_finite() & (pl.col(*_SHARE_VALUES) > 0))
+            & (pl.col("total_shares") >= pl.col("float_shares"))
+        ).fill_null(False)
+        if not frame.select(valid.all()).item():
+            raise ValueError("Invalid historical share record; previous table retained")
+        normalized.append(frame)
+    if not normalized:
+        raise ValueError("No historical share records; previous table retained")
+    merged = pl.concat(normalized, how="diagonal_relaxed")
+    conflicts = merged.group_by(_SHARE_KEYS).agg(
+        pl.struct(_SHARE_VALUES).n_unique().alias("variants")
+    ).filter(pl.col("variants") > 1)
+    if not conflicts.is_empty():
+        raise ValueError("Conflicting shares for the same symbol/report/announcement; previous table retained")
+    return merged.unique(subset=_SHARE_KEYS, keep="last").sort(_SHARE_KEYS)
+
+
+def _sync_share_history(symbols: list[str], data_dir: Path, capset: CapabilitySet) -> int:
+    if not symbols:
+        return 0
+    # One provider call for the whole universe avoids downloading each archive
+    # for every batch. Full history also prevents mistaking snapshots for history.
+    incoming = _fetch_table("shares", symbols, capset, latest_only=False)
+    if incoming is None or incoming.is_empty():
+        raise ValueError("Historical shares unavailable; previous table retained")
+    path = data_dir / "financials" / "shares" / "part.parquet"
+    # Do not silently ignore a corrupt existing table through get_financial_df.
+    existing = pl.read_parquet(path, glob=False) if path.exists() else pl.DataFrame()
+    merged = _merge_share_history(existing, incoming)
+    if not existing.is_empty() and existing.equals(merged):
+        return merged.height
+    return _write_table("shares", merged, data_dir)
 
 
 def sync_metrics(data_dir: Path, capset: CapabilitySet) -> int:

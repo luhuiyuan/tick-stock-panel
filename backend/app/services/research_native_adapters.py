@@ -5,7 +5,7 @@ import ast
 import math
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import polars as pl
 from tivelo_backtest.legacy import simulator
+from tivelo_data.legacy.frame import filter_halt_days
 
 from app.backtest import factor as factor_backtest
 from app.backtest import macd_triple_divergence, swing_rules
@@ -29,7 +30,9 @@ from app.backtest.worker import _decode_backtest_config, encode_backtest_config
 from app.factors import dsl, registry
 from app.factors import store as factor_store
 from app.factors.registry import factor_calculation_order, get_factor, isolated_registry
+from app.indicators import pipeline
 from app.indicators.pipeline import INDICATOR_COLUMNS
+from app.price_limits import parse_listing_date
 from app.repository import KlineRepository
 from app.services import (
     research_account_activity,
@@ -50,7 +53,7 @@ from app.services.research_account_activity import project_account_activity
 from app.services.research_definition_versions import registered_factor_version
 from app.services.research_discovery import MAX_SYMBOLS as _MAX_SYMBOLS
 from app.services.research_discovery import SNAPSHOT_SPAN_EXCLUSIVE_DAYS as _MAX_DAYS
-from app.services.research_discovery import latest_research_end
+from app.services.research_discovery import STRATEGY_WARMUP_LOOKBACK_DAYS, latest_research_end
 from app.services.research_input_resolver import (
     FactorPoolProbe,
     ResearchInputs,
@@ -77,8 +80,9 @@ _BARS = frozenset({"symbol", "date", "open", "high", "low", "close", "volume", "
                    "raw_open", "raw_high", "raw_low", "raw_close"})
 # Instrument dimensions are frozen with the plan (`instruments` payload) and
 # projected into the panel, so they stay verifiable without becoming quote data.
+_DERIVED = frozenset({"ma10", "kdj_j", "consecutive_limit_ups"})
 _INSTRUMENT_FIELDS = frozenset({"total_shares", "float_shares"})
-_INSTRUMENTS = {"symbol": pl.String, "name": pl.String, "as_of": pl.String,
+_INSTRUMENTS = {"symbol": pl.String, "name": pl.String, "as_of": pl.String, "listing_date": pl.String,
                 "limit_up": pl.Float64, "limit_down": pl.Float64,
                 "total_shares": pl.Float64, "float_shares": pl.Float64}
 _IMPORTS = {"__future__", "datetime", "numpy", "polars", "app.backtest.matrix",
@@ -92,7 +96,7 @@ def _runtime_id() -> str:
              research_account_activity.__file__, research_qd_objectives.__file__, research_qd_search.__file__,
              research_strategy_search.__file__, windows.__file__, factors.__file__,
              confirmation.__file__, evidence.__file__, research_qd_factor_stats.__file__,
-             swing_rules.__file__, macd_triple_divergence.__file__]
+             swing_rules.__file__, macd_triple_divergence.__file__, pipeline.__file__]
     try:
         extra = [sha256(Path(path).read_bytes()).hexdigest() for path in paths]
     except OSError as exc:
@@ -156,7 +160,7 @@ def _require_matrix_dependencies(strategy, config):
         basic_filter=StrategyBacktestService._effective_basic_filter(strategy, overrides),
         entry_signals=strategy.entry_signals, exit_signals=strategy.exit_signals, overrides=overrides,
     )
-    allowed = _BARS | _INSTRUMENT_FIELDS | {"name", "signal_limit_up", "signal_limit_down"}
+    allowed = _BARS | _DERIVED | _INSTRUMENT_FIELDS | {"name", "signal_limit_up", "signal_limit_down"}
     unresolved = (set(plan.fundamental_columns)
                   | (set(plan.instrument_columns) - {"name"} - _INSTRUMENT_FIELDS)
                   | (set(plan.matrix_columns) - allowed))
@@ -169,6 +173,34 @@ def _require_matrix_dependencies(strategy, config):
     unresolved |= needed - allowed
     if unresolved:
         raise _unverified(sorted(unresolved))
+    return needed | set(plan.matrix_columns)
+
+
+def _strategy_panel(source, inputs):
+    lookback = min(STRATEGY_WARMUP_LOOKBACK_DAYS, (inputs.start - source.scope.start).days)
+    start = inputs.start - timedelta(days=lookback)
+    return filter_halt_days(source.read_panel(None, inputs.symbols, start, inputs.end, set()))
+
+
+def _available_warmup(panel, inputs):
+    counts = dict(panel.filter(
+        (pl.col("date") < inputs.start) &
+        pl.all_horizontal(pl.col(c).is_finite() & (pl.col(c) > 0) for c in ("open", "high", "low", "close"))
+    ).group_by("symbol").agg(pl.col("date").n_unique()).iter_rows())
+    return min(counts.get(symbol, 0) for symbol in inputs.symbols)
+
+
+def _require_warmup(strategy, config, available):
+    required = int(strategy.matrix_strategy.required_warmup_bars(config.params))
+    if available < required:
+        raise _unverified(("warmup",))
+    return required
+
+
+def _require_derived_inputs(fields, instruments):
+    if "consecutive_limit_ups" in fields and (not instruments or any(
+            parse_listing_date(row.get("listing_date")) is None for row in instruments)):
+        raise _unverified(("listing_date",))
 
 
 def _instrument_rows(repo, symbols):
@@ -325,7 +357,8 @@ class NativeResearchAdapters:
 
     def _capture(self, request, inputs, snapshot, strict_plan):
         if (not 1 <= len(inputs.symbols) <= _MAX_SYMBOLS or len(set(inputs.symbols)) != len(inputs.symbols)
-                or inputs.end > latest_research_end(snapshot)):
+                or inputs.end > latest_research_end(
+                    snapshot, strategy_start=inputs.start if inputs.strategy_id is not None else None)):
             raise ValueError("隔离评价超出样本范围")
         payload = {"inputs": inputs.model_dump(mode="json"), "contract": _CONTRACT, "runtime": _runtime_id()}
         if inputs.strategy_id is None:
@@ -362,6 +395,9 @@ class NativeResearchAdapters:
             StrategyEngine.resolve_params(strategy, overrides=overrides), strategy,
         )
         configs = []
+        panel = _strategy_panel(snapshot, inputs)
+        available = _available_warmup(panel, inputs)
+        needed = set()
         warmup = 0
         accepted: set[str] = set()
         for index, candidate in enumerate(({}, *request.get("candidates", []))):
@@ -374,17 +410,21 @@ class NativeResearchAdapters:
                 strategy_id=inputs.strategy_id, symbols=inputs.symbols, start=inputs.start, end=inputs.end,
                 mode="position", snapshot=inputs.snapshot_ref, params=parameters, overrides=overrides,
             )
-            _require_matrix_dependencies(strategy, config)
-            warmup = max(warmup, int(strategy.matrix_strategy.required_warmup_bars(parameters)))
+            needed.update(_require_matrix_dependencies(strategy, config))
+            warmup = max(warmup, _require_warmup(strategy, config, available))
             configs.append(encode_backtest_config(config))
-        panel = snapshot.read_panel(None, inputs.symbols, inputs.start, inputs.end, set())
-        axis = sorted(map(str, panel["date"].unique()))
+        formal = panel.filter(pl.col("date") >= inputs.start)
+        if set(formal["symbol"].unique()) != set(inputs.symbols):
+            raise ValueError("研究区间缺少所选标的行情")
+        instruments = _instrument_rows(self.repo, inputs.symbols)
+        _require_derived_inputs(needed, instruments)
+        axis = sorted(map(str, formal["date"].unique()))
         window_plan = windows.freeze_windows(windows.evaluation_settings(request), axis, warmup)
         config = _decode_backtest_config(configs[0])
         window_plan["stress"]["fees"] = [windows.cost_schedule(config, m) for m in windows.MULTIPLIERS]
         return {**payload, "strategy": saved, "configs": configs, "search": search, "domain": domain,
                 "strategy_windows": window_plan,
-                "instruments": _instrument_rows(self.repo, inputs.symbols)}
+                "instruments": instruments}
 
     def _capture_exploration(self, inputs, snapshot, payload, plan):
         settings = inputs.factor_exploration
@@ -469,7 +509,8 @@ class NativeResearchAdapters:
             # data cannot enter either evaluator. Keep the same frame for execution.
             strict = inputs.factor_mode == "independent_confirmation"
             options = {"allow_missing_symbols": True} if strict else {}
-            panel = source.read_panel(None, inputs.symbols, source.scope.start, inputs.end, set(), **options)
+            panel = (_strategy_panel(source, inputs) if inputs.strategy_id is not None else
+                     source.read_panel(None, inputs.symbols, source.scope.start, inputs.end, set(), **options))
             formal = panel.filter(pl.col("date").is_between(inputs.start, inputs.end))
             if strict and set(map(str, formal["date"].unique())) - set(payload["factor_exploration_plan"]["observation_axis"]):
                 raise ValueError("冻结行情含有核查日历之外的交易日")
@@ -496,8 +537,10 @@ class NativeResearchAdapters:
         service = StrategyBacktestService(BacktestEngine(frozen_repo, snapshot=frozen_source), engine)
         config_list = [_decode_backtest_config(raw) for raw in payload["configs"]]
         strategy = engine.get(inputs.strategy_id)
+        available = _available_warmup(panel, inputs)
         for config in config_list:
-            _require_matrix_dependencies(strategy, config)
+            _require_warmup(strategy, config, available)
+            _require_derived_inputs(_require_matrix_dependencies(strategy, config), payload["instruments"])
         policy = BacktestResultPolicy(
             include_benchmark=False, include_monte_carlo=False, include_strategy_info=False,
             include_per_symbol_stats=False, include_return_distribution=False,
@@ -558,26 +601,33 @@ class NativeResearchAdapters:
             results.extend(development(config) for config in config_list[1:])
             counts = {"attempted": len(config_list) - 1, "duplicate_or_baseline": 0, "rejected": 0}
         else:
+            warmup_rejected = 0
+
             def prepare(overrides):
+                nonlocal warmup_rejected
                 try:
                     parameters = _effective_candidate(strategy, template.params, overrides)
                 except ValueError:
                     return None
                 if parameters == template.params:
                     return None
-                if segmented:
-                    warmup = int(strategy.matrix_strategy.required_warmup_bars(parameters))
-                    if min(120, warmup) > window_plan["train"]["bars"]:
-                        return None
                 config = replace(template, params=parameters)
                 try:
-                    _require_matrix_dependencies(strategy, development_config(config))
+                    warmup = _require_warmup(strategy, config, available)
+                    if segmented and min(120, warmup) > window_plan["train"]["bars"]:
+                        return None
+                    fields = _require_matrix_dependencies(strategy, development_config(config))
+                    _require_derived_inputs(fields, payload["instruments"])
                 except BacktestJobError as exc:
                     if exc.code != "RESEARCH_DEPENDENCIES_UNVERIFIED":
                         raise
+                    if "warmup" in exc.missing:
+                        warmup_rejected += 1
                     return None
                 return config
+
             candidates, counts = auto_search(search, payload["domain"], development, prepare, guard.checkpoint)
+            counts["warmup_rejected"] = warmup_rejected
             results.extend(candidates)
         if segmented:
             ranked = windows.select_development(results, window_plan)
@@ -623,16 +673,36 @@ class _OpenedPanel:
         self.validate_config = source.validate_config
         self._panel = panel
         self._instruments = instruments
+        self._derived = {}
 
     def read_panel(self, _repo, symbols, start, end, fields):
         wanted = set(fields)
         projected = wanted & _INSTRUMENT_FIELDS
-        missing = wanted - set(self._panel.columns) - {"name", "signal_limit_up", "signal_limit_down"} - _INSTRUMENT_FIELDS
+        supported = set(self._panel.columns) | {"name", "signal_limit_up", "signal_limit_down"}
+        # Turnover must not be admitted even if a future panel carries that column.
+        missing = (wanted - supported - _INSTRUMENT_FIELDS - _DERIVED) | (wanted & {"turnover_rate"})
         if self._instruments is None:
             missing |= projected
         if missing:
             raise _unverified(sorted(missing))
         frame = self._panel
+        # Cache only causal columns computed over the bounded frozen prefix.
+        for column in sorted(wanted & _DERIVED):
+            if column not in self._derived:
+                if column == "consecutive_limit_ups":
+                    rows = self._instruments.to_dicts() if self._instruments is not None else []
+                    _require_derived_inputs({column}, rows)
+                    derived = pipeline.compute_limit_signals(
+                        self._panel, self._instruments, needed={column}, include_custom_signals=False,
+                    )
+                    # Join by key: the instrument join need not preserve frame order.
+                    self._derived[column] = derived.select("symbol", "date", column)
+                else:
+                    derived = pipeline.compute_indicators(self._panel, {column}, assume_sorted=True)
+                    self._derived[column] = derived.select("symbol", "date", column)
+            if column in frame.columns:
+                frame = frame.drop(column)
+            frame = frame.join(self._derived[column], on=["symbol", "date"], how="left", maintain_order="left")
         if projected:
             # Instrument dimensions come from the frozen plan, never the live repo.
             frame = frame.join(self._instruments.select("symbol", *sorted(projected)), on="symbol", how="left")

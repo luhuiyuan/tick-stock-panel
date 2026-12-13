@@ -37,8 +37,8 @@ class EvaluationBudget:
         counts = (self.candidates, self.calls_per_candidate, self.baseline, self.final, self.stress, self.limit)
         if any(type(n) is not int or n < 0 for n in counts):
             raise ValueError("Evaluation counts must be non-negative integers")
-        if not (self.candidates and self.calls_per_candidate and self.limit):
-            raise ValueError("Candidate count, calls per candidate and limit must be positive")
+        if not (self.calls_per_candidate and self.limit and (self.candidates or self.baseline)):
+            raise ValueError("A candidate or baseline, positive calls per candidate and a positive limit are required")
         if self.total_calls > self.limit:
             raise ValueError("Plan exceeds the evaluation limit")
 

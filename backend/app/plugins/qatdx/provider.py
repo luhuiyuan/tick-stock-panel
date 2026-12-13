@@ -11,7 +11,7 @@
 - 分钟超过 K 线窗口(1m 约 87 个交易日)时改走按日期取数的历史通道。
 
 已知的能力边界(源头不提供, 不是本文件的缺陷):
-- 财务只填股本快照; 利润表/资产负债表/现金流量表/指标返回空帧。
+- 财务提供官方财务档案历史股本; 利润表/资产负债表/现金流量表/指标返回空帧。
 - 行业只有代码(tdxhy.cfg 全文无中文名), ``industry_name`` 落的就是 ``T1001``
   这类通达信行业代码。
 - 北交所: pytdx 这批主站对 market=2 一律抛 TdxFunctionCallError。
@@ -968,37 +968,11 @@ class QatdxProvider:
         return rows
 
     def get_financials(self, table: str, symbols: list[str], latest_only: bool = False) -> pl.DataFrame:
-        del latest_only
         if table != "shares":
             return pl.DataFrame()
-        rows = []
-        for symbol in symbols or []:
-            parsed = client.split_symbol(symbol)
-            if parsed is None:
-                continue
-            try:
-                info = client.finance(*parsed)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("qatdx 财务快照 %s 失败: %s", symbol, exc)
-                continue
-            float_raw = info.get("liutongguben")
-            total_raw = info.get("zongguben")
-            already_shares = _shares_already_in_shares(float_raw, total_raw)
-            float_shares = _shares(float_raw, already_shares=already_shares)
-            total_shares = _shares(total_raw, already_shares=already_shares)
-            if float_shares is None:
-                continue
-            as_of = _as_date(info.get("updated_date")) or date.today()
-            rows.append({
-                "symbol": symbol,
-                "period_end": as_of,
-                "announce_date": as_of,
-                "total_shares": total_shares if total_shares is not None else float_shares,
-                "float_shares": float_shares,
-            })
-        if not rows:
-            return pl.DataFrame(schema=_SHARES_SCHEMA)
-        return pl.DataFrame(rows, schema=_SHARES_SCHEMA)
+        from .financial_history import fetch_history
+
+        return fetch_history(symbols, latest_only=latest_only)
 
     def get_transactions(self, symbols: list[str], trade_day: date) -> pl.DataFrame:
         rows = []

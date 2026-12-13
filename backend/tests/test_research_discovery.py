@@ -30,9 +30,9 @@ def test_advertised_json_schema_matches_request_branches():
     explicit = {**base, **caps['examples']['explicit']}
     search = {**base, **caps['examples']['search']}
     strategy_schema = jsonschema.Draft202012Validator(caps['request_schemas']['strategy'])
-    for valid in (explicit, search, {**search, 'evaluation_mode': 'segmented', 'blind_ratio': 0}):
+    for valid in (explicit, {**explicit, 'candidates': []}, search, {**search, 'evaluation_mode': 'segmented', 'blind_ratio': 0}):
         strategy_schema.validate(valid)
-    for invalid in ({**explicit, 'seed': 42}, {**explicit, 'search_method': None}, {**explicit, 'candidates': []},
+    for invalid in ({**explicit, 'seed': 42}, {**explicit, 'search_method': None}, {**explicit, 'candidates': [{}]},
                     {**search, 'trials': None}, {k: v for k, v in search.items() if k != 'trials'},
                     {**search, 'train_ratio': .55}, {**search, 'search_parameters': ['lookback', 'lookback']}):
         assert not strategy_schema.is_valid(invalid)

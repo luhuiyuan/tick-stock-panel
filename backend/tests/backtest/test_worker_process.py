@@ -197,6 +197,10 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
     monkeypatch.setattr(heavy_job_limiter, "_memory_admission_ok", lambda: True)
     monkeypatch.setattr(backtest, "_daily_data_revisions", lambda: {"stock": "before"})
     _write_worker_strategy(tmp_path)
+    # Include one bar exclusively for warmup, without changing the four evaluation dates.
+    history = date(2025, 6, 30)
+    strategy_file = tmp_path / "strategies" / "custom" / "worker_always_entry.py"
+    strategy_file.write_text(strategy_file.read_text().replace("entries[0, :] = 0", "entries[1, :] = 0"))
     days = [date(2025, 7, day) for day in range(1, 5)]
     closes = [10.0, 5.2, 5.4, 5.6]
     raw = pl.DataFrame({
@@ -208,7 +212,7 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
     })
     repo = KlineRepository(DataStore(tmp_path))
     try:
-        repo.append_daily(raw)
+        repo.append_daily(pl.concat([raw.head(1).with_columns(pl.lit(history).alias("date")), raw]))
         instruments_file = tmp_path / "instruments" / "part.parquet"
         pl.DataFrame({"symbol": ["600000.SH"], "name": ["Snapshot instrument"]}).write_parquet(instruments_file)
         save_override(tmp_path, "worker_always_entry", {"basic_filter": {"enabled": False}})
@@ -225,7 +229,7 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
         scope = {
             "market_id": "cn.equity", "asset_class": "equity",
             "instrument_ids": ["cn-stock-600000.sh"],
-            "start": "2025-07-01T00:00:00+08:00", "end": "2025-07-05T00:00:00+08:00",
+            "start": "2025-06-30T00:00:00+08:00", "end": "2025-07-05T00:00:00+08:00",
         }
         source = {
             "expected_provider": "local_archive",
@@ -245,7 +249,7 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
                 },
                 {
                     **source, "kind": "tsp_repository_factors", "layout": "event_factors_v1",
-                    "representation": "cumulative_forward", "baseline_date": days[0].isoformat(),
+                    "representation": "cumulative_forward", "baseline_date": history.isoformat(),
                     "request": {**scope, "dataset_id": "factors", "record_type": "adjustment_factor"},
                 },
             ]}}],
@@ -292,7 +296,7 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
                 assert state["status"] == "succeeded", state
                 snapshot = api.get(f"{endpoint}/{job_id}/snapshots/prices").json()
                 assert snapshot["backtest"] == {
-                    "symbols": ["600000.SH"], "start": "2025-07-01", "end": "2025-07-04",
+                    "symbols": ["600000.SH"], "start": "2025-06-30", "end": "2025-07-04",
                 }
                 ref = {"job_id": job_id, "node_id": "prices", "snapshot_id": snapshot["snapshot_id"]}
 
@@ -344,6 +348,11 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
                 })
                 assert no_industry.status_code == 422
                 assert no_industry.json()["detail"]["code"] == "RESEARCH_DEPENDENCIES_UNVERIFIED"
+                no_warmup = api.post(f"{research}/preflight", headers=headers, json={
+                    **strategy_request, "start": history.isoformat(),
+                })
+                assert no_warmup.status_code == 422, no_warmup.text
+                assert no_warmup.json()["detail"]["missing"] == ["warmup"]
                 strategy_plan, factor_plan = preflight(strategy_request), preflight(factor_request)
                 assert store.pending_count() == 0
                 assert not evaluated
@@ -472,6 +481,26 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
                     assert base["search_summary"]["evaluated_candidates"] == 1
                     assert best["parameters"]["gate"] == 2
                     assert best["qd_scoring"]["rank"] == 1
+
+                # Explicit and automatically sampled parameters must each fit the prefix.
+                original = strategy_file.read_text()
+                strategy_file.write_text(original.replace("return 1\n", 'return int(params.get("gate", 1))\n', 1))
+                try:
+                    explicit = {k: v for k, v in strategy_request.items() if k != "expected_strategy_version"}
+                    response = api.post(f"{research}/preflight", headers=headers, json=explicit)
+                    assert response.status_code == 422, response.text
+                    assert response.json()["detail"]["missing"] == ["warmup"]
+                    auto_short = {k: v for k, v in auto.items() if k != "expected_strategy_version"}
+                    plan_id = preflight({**auto_short, "search_parameters": ["gate"], "search_method": "grid",
+                                         "trials": 1})
+                    job = submit(plan_id, "auto-insufficient-warmup")["id"]
+                    status = execute(job)
+                    assert (status["state"], status["evaluation_calls"]) == ("succeeded", 1), status
+                    base, = results(job)
+                    assert base["search_summary"]["warmup_rejected"] == 1
+                    assert base["search_summary"]["evaluated_candidates"] == 0
+                finally:
+                    strategy_file.write_text(original)
 
                 # One-symbol snapshot: exercise the entire C1 contract without
                 # treating an uncomputable Rank IC as zero or a confirmation.

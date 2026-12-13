@@ -14,6 +14,7 @@ from app.services.research_strategy_search import MAX_AXIS_SIZE, MAX_CANDIDATES,
 
 MAX_SYMBOLS = 10
 SNAPSHOT_SPAN_EXCLUSIVE_DAYS = 366
+STRATEGY_WARMUP_LOOKBACK_DAYS = 730
 
 
 class Publication(BaseModel):
@@ -22,9 +23,9 @@ class Publication(BaseModel):
     snapshot_ref: DailySnapshotRef
 
 
-def latest_research_end(source: SnapshotDailySource) -> date:
-    return min(source.scope.end, source.scope.start + timedelta(days=SNAPSHOT_SPAN_EXCLUSIVE_DAYS - 1),
-               source.as_of.astimezone(CN_TZ).date() - timedelta(days=1))
+def latest_research_end(source: SnapshotDailySource, *, strategy_start: date | None = None) -> date:
+    limit = min(source.scope.end, source.as_of.astimezone(CN_TZ).date() - timedelta(days=1))
+    return min(limit, (strategy_start or source.scope.start) + timedelta(days=SNAPSHOT_SPAN_EXCLUSIVE_DAYS - 1))
 
 
 def snapshots(data_dir: Path, publications: list[Publication], subject: str):
@@ -40,10 +41,12 @@ def snapshots(data_dir: Path, publications: list[Publication], subject: str):
         except ValueError:
             continue  # Only advertise intact, compatible publications.
         latest = latest_research_end(source)
+        strategy_end = min(source.scope.end, source.as_of.astimezone(CN_TZ).date() - timedelta(days=1))
         yield {'snapshot_ref': ref.model_dump(mode='json'), 'start': source.scope.start.isoformat(),
                'end': source.scope.end.isoformat(), 'symbols': sorted(set(source.scope.symbols.values())),
                'end_before': source.as_of.astimezone(CN_TZ).date().isoformat(),
-               'max_research_end': latest.isoformat() if latest >= source.scope.start else None}
+               'max_research_end': latest.isoformat() if latest >= source.scope.start else None,
+               'max_strategy_end': strategy_end.isoformat() if strategy_end >= source.scope.start else None}
 
 
 class SnapshotRequest(BaseModel):
@@ -71,7 +74,7 @@ class StrategyRequest(SnapshotRequest):
 
 class ExplicitStrategyRequest(StrategyRequest):
     candidates: list[Annotated[dict[str, bool | int | float | str], Field(min_length=1)]] = Field(
-        min_length=1, max_length=MAX_CANDIDATES)
+        max_length=MAX_CANDIDATES)
 
 
 class SearchStrategyRequest(StrategyRequest):
@@ -109,12 +112,15 @@ def contract():
     return {
         'limits': {'strategy_candidates': MAX_CANDIDATES, 'factor_candidates': MAX_CANDIDATES,
                    'search_parameters': MAX_PARAMETERS, 'axis_points': MAX_AXIS_SIZE,
-                   'symbols': MAX_SYMBOLS, 'max_days_from_snapshot_start_exclusive': SNAPSHOT_SPAN_EXCLUSIVE_DAYS},
+                   'symbols': MAX_SYMBOLS, 'max_days_from_snapshot_start_exclusive': SNAPSHOT_SPAN_EXCLUSIVE_DAYS,
+                   'max_strategy_evaluation_days': SNAPSHOT_SPAN_EXCLUSIVE_DAYS,
+                   'max_strategy_warmup_lookback_days': STRATEGY_WARMUP_LOOKBACK_DAYS},
         'request_schemas': {'strategy': TypeAdapter(ExplicitStrategyRequest | SearchStrategyRequest).json_schema(),
                             'factor': TypeAdapter(ExploreFactorRequest | ConfirmFactorRequest).json_schema(),
                             'pool_probe': FactorPoolProbe.model_json_schema()},
-        'request_notes': ['Use an explicit unique subset of the listed symbols; choose start and end within start..max_research_end.',
+        'request_notes': ['Use an explicit unique subset of listed symbols. Factors use max_research_end; strategies use max_strategy_end and a bounded evaluation span.',
                           'Omit unused keys. Use either candidates or search_method/search_parameters/trials, never both.',
+                          'Use candidates: [] only for a strategy with no optimizable parameters.',
                           'A null max_research_end means there is no eligible date range. Preflight still checks observations and dependencies.',
                           'Use supported factor IDs or draft_ aliases. When supplying factor_exploration, give each submitted factor and draft a direction.',
                           'Independent confirmation requires factor_exploration and a trusted research_series.'],

@@ -201,37 +201,26 @@ def test_adj_factor_uses_category_one_and_exchange_reference_price(monkeypatch):
     assert empty.is_empty()
 
 
-def test_shares_accept_wan_and_already_converted_shares(monkeypatch):
-    def finance(market, code):
-        if code == "000001":
-            return {
-                "liutongguben": 19_405_685_000,
-                "zongguben": 19_405_918_750,
-                "updated_date": "20260815",
-            }
-        return {
-            "liutongguben": 10000,
-            "zongguben": 20000,
-            "updated_date": "20240630",
-        }
+def test_shares_are_loaded_from_official_financial_history(monkeypatch):
+    from app.plugins.qatdx import financial_history
 
-    monkeypatch.setattr(client, "finance", finance)
-    converted = QatdxProvider().get_financials("shares", ["000002.SZ"]).to_dicts()[0]
-    assert converted["float_shares"] == 100_000_000.0
-    assert converted["total_shares"] == 200_000_000.0
-    assert converted["period_end"] == date(2024, 6, 30)
-    raw_shares = QatdxProvider().get_financials("shares", ["000001.SZ"]).to_dicts()[0]
-    assert raw_shares["float_shares"] == 19_405_685_000
-    assert raw_shares["total_shares"] == 19_405_918_750
-    mixed = {
-        "liutongguben": 80_000_000,
-        "zongguben": 19_405_918_750,
-        "updated_date": "20240630",
-    }
-    monkeypatch.setattr(client, "finance", lambda market, code: mixed)
-    row = QatdxProvider().get_financials("shares", ["000001.SZ"]).to_dicts()[0]
-    assert row["float_shares"] == 80_000_000
-    assert row["total_shares"] == 19_405_918_750
+    calls = []
+
+    def history(symbols, *, latest_only):
+        calls.append((symbols, latest_only))
+        return pl.DataFrame({
+            "symbol": symbols, "period_end": [date(2024, 6, 30)],
+            "announce_date": [date(2024, 8, 15)],
+            "total_shares": [200_000_000.0], "float_shares": [100_000_000.0],
+        })
+
+    monkeypatch.setattr(financial_history, "fetch_history", history)
+    monkeypatch.setattr(client, "finance", lambda *args: pytest.fail("latest shares are not history"))
+    row = QatdxProvider().get_financials("shares", ["000002.SZ"], False).to_dicts()[0]
+    assert row["float_shares"] == 100_000_000.0
+    assert row["period_end"] == date(2024, 6, 30)
+    assert row["announce_date"] == date(2024, 8, 15)
+    assert calls == [(["000002.SZ"], False)]
     assert QatdxProvider().get_financials("income", ["000001.SZ"]).is_empty()
     assert QatdxProvider().get_financials("metrics", ["000001.SZ"]).is_empty()
 

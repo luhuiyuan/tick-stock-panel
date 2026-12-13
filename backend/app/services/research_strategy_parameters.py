@@ -133,7 +133,8 @@ def validate_parameter_request(domain: dict, request: dict) -> None:
         raise ValueError("显式候选与自动搜索参数不能同时提交")
     if explicit:
         batch = request["candidates"]
-        if not isinstance(batch, list) or not batch:
+        if not isinstance(batch, list) or (not batch and any(
+                row["optimizable"] for row in domain["parameters"].values())):
             raise ValueError("显式候选必须为非空列表")
         seen = set()
         for candidate in batch:

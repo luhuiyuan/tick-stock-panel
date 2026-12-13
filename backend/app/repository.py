@@ -1284,6 +1284,8 @@ class KlineRepository:
 
         root = getattr(getattr(self, "store", None), "data_dir", None)
         if root is not None:
+            if asset_type == "stock":
+                self._check_share_history_version()
             assert_usable(root, asset_type, symbols=symbols, end=end, enriched_only=True)
 
     def get_enriched_latest(self, *, symbols=None, end=None, refresh: bool = True) -> tuple[pl.DataFrame, date | None]:
@@ -1468,6 +1470,7 @@ class KlineRepository:
         date.today() 翻天时发生, 故先用 today 做廉价的 fast-path (μs 级),
         仅当 today 变化时才查磁盘确认 (DuckDB 扫 132 万行约 100ms+) 并按需重建。
         """
+        self._check_share_history_version()
         if self._live_agg_cache is None:
             if self._enriched_warming:
                 # 后台预热中: 返回空表, 不触发同步重算 (同 get_enriched_latest 守卫)
@@ -2544,14 +2547,42 @@ class KlineRepository:
                 latest = value
         return latest
 
+    def _share_history_version(self) -> str:
+        path = self.store.data_dir / "financials" / "shares" / "part.parquet"
+        fingerprint = parquet_fingerprint(path)
+        return hashlib.sha256(repr(fingerprint).encode()).hexdigest()[:16]
+
+    def _check_share_history_version(self) -> str:
+        version = self._share_history_version()
+        previous = getattr(self, "_share_cache_version", None)
+        if previous is not None and previous != version:
+            self.invalidate_enriched_asset("stock")
+            self._historical_shares_cache = None
+            with self._prepared_daily_lock:
+                for key in list(self._prepared_daily):
+                    if key[0] == "stock":
+                        del self._prepared_daily[key]
+        self._share_cache_version = version
+        return version
+
     def get_matrix_data_generation(self, asset_type: str = "stock", *, readonly: bool = False) -> str:
-        """Return the stable generation; readonly callers never initialize or recover markers."""
-        return get_enriched_generation(
+        """Include the historical-share file version in stock matrix cache keys."""
+        generation = get_enriched_generation(
             self.store.data_dir, asset_type, initialize=not readonly, recover=not readonly,
         )
+        if asset_type == "stock":
+            generation += ":shares:" + self._check_share_history_version()
+        return generation
 
     def get_enriched_generation_snapshot(self, asset_type: str = "stock") -> EnrichedGenerationSnapshot:
-        return get_enriched_generation_snapshot(self.store.data_dir, asset_type)
+        snapshot = get_enriched_generation_snapshot(self.store.data_dir, asset_type)
+        if asset_type != "stock":
+            return snapshot
+        suffix = ":shares:" + self._check_share_history_version()
+        return EnrichedGenerationSnapshot(
+            snapshot.generation + suffix, snapshot.base_generation + suffix,
+            tuple((day, token + suffix) for day, token in snapshot.ranges),
+        )
 
     def _bump_matrix_data_generation(self, asset_type: str) -> str:
         return bump_enriched_generation(self.store.data_dir, asset_type)
