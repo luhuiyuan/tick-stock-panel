@@ -140,8 +140,19 @@ def test_historical_share_admission_rejects_conflicts_and_gaps():
         'announce_date': [date(2025, 1, 2)], 'total_shares': [110.], 'float_shares': [80.],
     })])
     repo.get_historical_shares = lambda: conflict
+    evidence = native._freeze_share_history(
+        repo, ['600000.SH'], {'total_shares'}, panel, days[1], days[-1],
+    )
+    # 同日披露多个报告期时取最新期口径，而不是判定冲突。
+    assert [(row['period_end'], row['total_shares']) for row in evidence['records']] == [('2024-09-30', 110.)]
+
+    duplicated = pl.concat([conflict, pl.DataFrame({
+        'symbol': ['600000.SH'], 'period_end': [date(2024, 9, 30)],
+        'announce_date': [date(2025, 1, 2)], 'total_shares': [120.], 'float_shares': [80.],
+    })])
+    repo.get_historical_shares = lambda: duplicated
     with pytest.raises(BacktestJobError) as error:
-        native._freeze_share_history(repo, ['600000.SH'], {'total_shares'}, panel, days[0], days[-1])
+        native._freeze_share_history(repo, ['600000.SH'], {'total_shares'}, panel, days[1], days[-1])
     assert error.value.missing == ('historical_total_shares',)
 
 

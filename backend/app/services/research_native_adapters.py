@@ -284,9 +284,15 @@ def _freeze_share_history(repo, symbols, fields, panel, start, end):
         item.update({key: raw[key] for key in provenance})
         key = (symbol, announce)
         prior = by_effective_day.get(key)
-        if prior and any(prior[name] != item[name] for name in ("total_shares", "float_shares")):
-            raise _unverified([f"historical_{field}" for field in required_fields])
-        by_effective_day[key] = item
+        if prior is None:
+            by_effective_day[key] = item
+        elif prior["period_end"] == item["period_end"]:
+            # 同一报告期重复披露必须给出相同股本，否则视为数据冲突。
+            if any(prior[name] != item[name] for name in ("total_shares", "float_shares")):
+                raise _unverified([f"historical_{field}" for field in required_fields])
+        elif period_end.isoformat() > prior["period_end"]:
+            # 同一公告日可能同时披露多个报告期（年报+一季报），取最新报告期口径。
+            by_effective_day[key] = item
     normalized = [by_effective_day[key] for key in sorted(by_effective_day)]
 
     # An announcement becomes usable on the next observed trading day, never
