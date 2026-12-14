@@ -8,12 +8,16 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from app.backtest.snapshot import SnapshotDailySource
 from app.market_time import CN_TZ
 from app.services.engine_jobs.daily_snapshot import DailySnapshotRef
+from app.services.engine_jobs.preparation_models import (
+    STRATEGY_EVALUATION_DAYS,
+    STRATEGY_WARMUP_BARS,
+)
 from app.services.research_factor_exploration import Exploration
 from app.services.research_input_resolver import FactorPoolProbe
 from app.services.research_strategy_search import MAX_AXIS_SIZE, MAX_CANDIDATES, MAX_PARAMETERS
 
 MAX_SYMBOLS = 10
-SNAPSHOT_SPAN_EXCLUSIVE_DAYS = 366
+SNAPSHOT_SPAN_EXCLUSIVE_DAYS = STRATEGY_EVALUATION_DAYS
 STRATEGY_WARMUP_LOOKBACK_DAYS = 730
 
 
@@ -25,7 +29,7 @@ class Publication(BaseModel):
 
 def latest_research_end(source: SnapshotDailySource, *, strategy_start: date | None = None) -> date:
     limit = min(source.scope.end, source.as_of.astimezone(CN_TZ).date() - timedelta(days=1))
-    return min(limit, (strategy_start or source.scope.start) + timedelta(days=SNAPSHOT_SPAN_EXCLUSIVE_DAYS - 1))
+    return min(limit, (strategy_start or source.scope.first_evaluation_day) + timedelta(days=SNAPSHOT_SPAN_EXCLUSIVE_DAYS - 1))
 
 
 def snapshots(data_dir: Path, publications: list[Publication], subject: str):
@@ -42,11 +46,13 @@ def snapshots(data_dir: Path, publications: list[Publication], subject: str):
             continue  # Only advertise intact, compatible publications.
         latest = latest_research_end(source)
         strategy_end = min(source.scope.end, source.as_of.astimezone(CN_TZ).date() - timedelta(days=1))
-        yield {'snapshot_ref': ref.model_dump(mode='json'), 'start': source.scope.start.isoformat(),
+        start = source.scope.first_evaluation_day
+        warmup = {'warmup_start': source.scope.start.isoformat(), 'max_warmup_bars': STRATEGY_WARMUP_BARS} if source.scope.evaluation_start is not None else {}
+        yield {'snapshot_ref': ref.model_dump(mode='json'), 'start': start.isoformat(), **warmup,
                'end': source.scope.end.isoformat(), 'symbols': sorted(set(source.scope.symbols.values())),
                'end_before': source.as_of.astimezone(CN_TZ).date().isoformat(),
-               'max_research_end': latest.isoformat() if latest >= source.scope.start else None,
-               'max_strategy_end': strategy_end.isoformat() if strategy_end >= source.scope.start else None}
+               'max_research_end': latest.isoformat() if latest >= start else None,
+               'max_strategy_end': strategy_end.isoformat() if strategy_end >= start else None}
 
 
 class SnapshotRequest(BaseModel):
@@ -114,7 +120,8 @@ def contract():
                    'search_parameters': MAX_PARAMETERS, 'axis_points': MAX_AXIS_SIZE,
                    'symbols': MAX_SYMBOLS, 'max_days_from_snapshot_start_exclusive': SNAPSHOT_SPAN_EXCLUSIVE_DAYS,
                    'max_strategy_evaluation_days': SNAPSHOT_SPAN_EXCLUSIVE_DAYS,
-                   'max_strategy_warmup_lookback_days': STRATEGY_WARMUP_LOOKBACK_DAYS},
+                   'max_strategy_warmup_lookback_days': STRATEGY_WARMUP_LOOKBACK_DAYS,
+                   'max_strategy_warmup_bars': STRATEGY_WARMUP_BARS},
         'request_schemas': {'strategy': TypeAdapter(ExplicitStrategyRequest | SearchStrategyRequest).json_schema(),
                             'factor': TypeAdapter(ExploreFactorRequest | ConfirmFactorRequest).json_schema(),
                             'pool_probe': FactorPoolProbe.model_json_schema()},

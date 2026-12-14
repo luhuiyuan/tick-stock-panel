@@ -57,7 +57,7 @@ class SnapshotDailySource:
             raise ValueError("此快照支持 A 股前复权日线回测")
         if config.minute_fill or config.exit_fill == "signal_next_minute":
             raise ValueError("日线快照缺少分钟K，请选择日线成交方式")
-        if not self.scope.start <= config.start <= config.end <= self.scope.end:
+        if not self.scope.first_evaluation_day <= config.start <= config.end <= self.scope.end:
             raise ValueError("回测日期必须在快照范围内")
         if config.symbols and set(config.symbols) - set(self.scope.symbols.values()):
             raise ValueError("回测标的必须在快照范围内")

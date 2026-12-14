@@ -1,4 +1,4 @@
-"""Offline acceptance cases; not executed during the source-only integration."""
+"""Offline tests for the QATDX historical shares integration."""
 from datetime import date
 
 import polars as pl
@@ -68,14 +68,14 @@ def test_missing_announcement_is_rejected():
         financial_sync._merge_share_history(_rows().with_columns(pl.lit(None).alias("announce_date")))
 
 
-def _archive():
+def _archive(report_date=20231231, announce_date=240401):
     import struct
 
     values = [0.0] * 314
-    values[237], values[238], values[313] = 100.0, 80.0, 240401.0
+    values[237], values[238], values[313] = 100.0, 80.0, float(announce_date)
     offset = struct.calcsize("<hIH3I") + struct.calcsize("<6scI")
     return (
-        struct.pack("<hIH3I", 0, 20231231, 1, 0, len(values) * 4, 0)
+        struct.pack("<hIH3I", 0, report_date, 1, 0, len(values) * 4, 0)
         + struct.pack("<6scI", b"600000", b"\x01", offset)
         + struct.pack("<314f", *values)
     )
@@ -147,3 +147,34 @@ def test_share_file_changes_invalidate_stock_cache(tmp_path):
     assert repo._check_share_history_version() != before
     assert repo._enriched_history_cache is None
     assert repo._prepared_daily == {}
+
+
+@pytest.mark.parametrize(
+    ("report_date", "announce_date", "expected"),
+    [
+        (19911231, 920401, date(1992, 4, 1)),
+        (19991231, 401, date(2000, 4, 1)),
+        (20231231, 240401, date(2024, 4, 1)),
+    ],
+)
+def test_announcement_century_is_resolved_near_report_period(
+    report_date, announce_date, expected,
+):
+    from app.plugins.qatdx.share_history import parse_financial_shares
+
+    row, = parse_financial_shares(
+        _archive(report_date, announce_date),
+        symbols=["600000.SH"],
+        raw_share_unit="shares",
+    )
+    assert row["period_end"].year == report_date // 10000
+    assert row["announce_date"] == expected
+
+
+def test_invalid_two_digit_announcement_date_remains_missing():
+    from app.plugins.qatdx.share_history import parse_financial_shares
+
+    row, = parse_financial_shares(
+        _archive(19991231, 990231), symbols=["600000.SH"], raw_share_unit="shares"
+    )
+    assert row["announce_date"] is None

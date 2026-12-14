@@ -1,5 +1,6 @@
 """Explicit upstream inputs, captured before the research task is queued."""
 
+from datetime import date, time, timedelta
 from typing import Literal, Self
 
 from pydantic import Field, model_validator
@@ -23,6 +24,8 @@ from tivelo_data.adapters.cn_daily import DailySymbol as DailySymbol
 from tivelo_data.native_source import NativeDataInput
 from tivelo_data.providers import SyncPlan, SyncRequest
 from tivelo_data.storage import Candidate
+
+from app.market_time import CN_TZ
 
 try:
     from tivelo_data.adapters.cn_daily import CNFactorRequest
@@ -100,7 +103,12 @@ DataInput = (
 )
 
 
+STRATEGY_WARMUP_BARS = 1000
+STRATEGY_EVALUATION_DAYS = 366
+
+
 class CaptureRequest(Contract):
+    strategy_research: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     datasets: tuple[DataInput, ...] = Field(default=(), max_length=16)
     versions: tuple[DatasetReference, ...] = Field(
         default=(), max_length=16, exclude_if=lambda v: not v
@@ -118,7 +126,36 @@ class CaptureRequest(Contract):
             or set(identities) & set(pinned)
         ):
             raise ValueError("prepared dataset identities must be sorted and unique")
+        if any(isinstance(s, RepositoryDailyInput) and s.warmup_starts for s in self.datasets):
+            raise ValueError("warmup starts are assigned by the snapshot publisher")
+        if self.strategy_research:
+            if isinstance(self, PreparationRequest) or self.versions or len(self.datasets) != 2:
+                raise ValueError("strategy research requires a standalone repository daily/factor capture")
+            daily = next((s for s in self.datasets if isinstance(s, RepositoryDailyInput)), None)
+            factors = next((s for s in self.datasets if isinstance(s, RepositoryFactorInput)), None)
+            if (daily is None or factors is None or daily.layout != "daily_raw_v1"
+                    or daily.calendar_version is not None
+                    or daily.request.price_basis != "raw"
+                    or factors.representation != "cumulative_forward"
+                    or daily.symbols != factors.symbols or daily.expected_provider != factors.expected_provider
+                    or daily.request.start != factors.request.start or daily.request.end != factors.request.end
+                    or any(t.astimezone(CN_TZ).time() != time.min for t in (daily.request.start, daily.request.end))
+                    or daily.request.end - daily.request.start > timedelta(days=STRATEGY_EVALUATION_DAYS)):
+                raise ValueError("strategy research requires matching raw archive daily (without a calendar preset) and cumulative factor scopes of at most 366 Beijing calendar days")
         return self
+
+
+def expanded_strategy_sources(specification: CaptureRequest, starts: dict[str, date]):
+    """Reconstruct the only allowed lock changes from the original request."""
+    daily = next(s for s in specification.datasets if isinstance(s, RepositoryDailyInput))
+    evaluation_start = daily.request.start.astimezone(CN_TZ).date()
+    if set(starts) != {s.instrument_id for s in daily.symbols} or any(d > evaluation_start for d in starts.values()):
+        raise ValueError("invalid locked warmup starts")
+    start = min(starts.values())
+    stamp = daily.request.start - timedelta(days=(evaluation_start - start).days)
+    return tuple(s.model_copy(update={"request": s.request.model_copy(update={"start": stamp}), **(
+        {"warmup_starts": starts} if isinstance(s, RepositoryDailyInput) else {"baseline_date": start}
+    )}) for s in specification.datasets)
 
 
 class PreparationRequest(CaptureRequest):
@@ -147,6 +184,7 @@ class LockedSource(Contract):
 
 
 class LockedCapture(Contract):
+    evaluation_start: CalendarDate | None = Field(default=None, exclude_if=lambda v: v is None)
     sources: tuple[LockedSource, ...]
     requirements: tuple[str, ...]
     packages: tuple[PackageReference, ...]

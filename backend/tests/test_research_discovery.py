@@ -11,7 +11,7 @@ from app.services.research_discovery import Publication, contract, snapshots
 @pytest.mark.parametrize(('span', 'published', 'expected'), [(20, 90, 20), (400, 500, 365), (400, 3, 2), (400, 0, None)])
 def test_discovery_distinguishes_coverage_from_preflight_bounds(tmp_path, monkeypatch, span, published, expected):
     start = date(2025, 1, 1)
-    source = SimpleNamespace(scope=SimpleNamespace(start=start, end=start + timedelta(days=span), symbols={'x': '600000.SH'}),
+    source = SimpleNamespace(scope=SimpleNamespace(start=start, first_evaluation_day=start, evaluation_start=None, end=start + timedelta(days=span), symbols={'x': '600000.SH'}),
                              as_of=datetime(2025, 1, 1, tzinfo=CN_TZ) + timedelta(days=published))
     monkeypatch.setattr('app.services.research_discovery.SnapshotDailySource.open', lambda *_: source)
     publication = Publication(subjects={'agent'}, snapshot_ref={'job_id': 'a' * 64, 'node_id': 'prices', 'snapshot_id': 'b' * 64})

@@ -138,6 +138,8 @@ export interface DailySnapshotRef {
 }
 
 export interface DailySnapshotScope {
+  warmup_start?: string
+  max_warmup_bars?: number
   symbols: string[]
   start: string
   end: string
@@ -161,6 +163,7 @@ export interface EngineSnapshotSummary {
 }
 
 export interface EngineCaptureRequest {
+  strategy_research?: true
   datasets: EngineDataInput[]
   versions?: { dataset_id: string, version_id: string }[]
 }

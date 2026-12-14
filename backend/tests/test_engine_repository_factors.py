@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import polars as pl
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from tivelo_backtest.legacy.simulator import LegacySimulator, MatcherConfig
@@ -17,11 +18,13 @@ from app.api.engine_jobs import router
 from app.indicators.pipeline import _apply_adj_factor
 from app.services.engine_jobs.manager import EngineJobManager
 from app.services.kline_sync import _merge_adj_factor_store
+from app.services.research_snapshot import open_research_daily_snapshot
 from app.tickflow.repository import DataStore, KlineRepository
 
 
+@pytest.mark.parametrize("strategy_research", [False, True])
 def test_repository_writers_to_research_worker_and_both_free_backtest_views(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, strategy_research
 ):
     import app.services.heavy_job_limiter as limiter
 
@@ -87,6 +90,12 @@ def test_repository_writers_to_research_worker_and_both_free_backtest_views(
         "idempotency_key": "archive-prices",
         "nodes": [{"node_id": "prices", "capture": {"datasets": inputs}}],
     }
+    if strategy_research:
+        job["nodes"][0]["capture"]["strategy_research"] = True
+        del inputs[1]["calendar_version"]
+        for source in inputs:
+            source["request"]["start"] = "2025-07-02T00:00:00+08:00"
+        inputs[0]["baseline_date"] = "2025-07-02"
     try:
         with TestClient(app) as api:
             strict = dict(
@@ -115,9 +124,15 @@ def test_repository_writers_to_research_worker_and_both_free_backtest_views(
             assert preview.status_code == 200, preview.text
             plan = preview.json()
             capture = tmp_path / "factors.json"
-            capture.write_text(
-                json.dumps({key: value for key, value in inputs[0].items() if key != "kind"})
-            )
+            locked = plan["plan"]["inputs"][0]["preparation"]
+            if strategy_research:
+                assert locked["evaluation_start"] == "2025-07-02"
+                assert locked["sources"][1]["source"]["warmup_starts"] == {"security-A": "2025-07-01"}
+                assert locked["sources"][0]["source"]["baseline_date"] == "2025-07-01"
+                assert locked["sources"][0]["plan"]["request"]["start"] == locked["sources"][1]["plan"]["request"]["start"]
+            else:
+                assert "evaluation_start" not in locked
+            capture.write_text(json.dumps({k: v for k, v in locked["sources"][0]["source"].items() if k != "kind"}))
             assert (
                 data_cli(
                     [
@@ -148,6 +163,19 @@ def test_repository_writers_to_research_worker_and_both_free_backtest_views(
             summary = api.get(job_url + "/snapshots/prices").json()
             assert {v["knowledge_basis"] for v in summary["datasets"]} == {"latest_reconstruction"}
             assert {v["coverage"]["status"] for v in summary["datasets"]} == {"complete"}
+            if strategy_research:
+                assert summary["backtest"] == {"symbols": ["600000.SH"], "start": "2025-07-02",
+                                                "end": "2025-07-03", "warmup_start": "2025-07-01",
+                                                "max_warmup_bars": 1000}
+                params = dict(snapshot_ref={"job_id": response.json()["job_id"], "node_id": "prices",
+                                            "snapshot_id": summary["snapshot_id"]},
+                              end=dates[-1], symbols=["600000.SH"])
+                with pytest.raises(ValueError, match="研究日期"):
+                    open_research_daily_snapshot(tmp_path, start=dates[0], **params)
+                source = open_research_daily_snapshot(tmp_path, start=dates[1], **params)
+                panel = source.read_panel(None, params["symbols"], dates[0], dates[-1], set())
+                assert panel["date"].to_list() == dates
+                assert panel["close"].to_list() == [4.0, 4.4, 4.8]
             with PortableSnapshotReader(
                 manager.store.path(summary["path"]), snapshot_id=summary["snapshot_id"]
             ) as reader:

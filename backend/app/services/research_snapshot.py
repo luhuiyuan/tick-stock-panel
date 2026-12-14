@@ -13,7 +13,7 @@ def open_research_daily_snapshot(
     """Resolve pinned price/factor input only; does not establish historical membership."""
     ref = DailySnapshotRef.model_validate(snapshot_ref)
     source = SnapshotDailySource.open(data_dir, ref)
-    if not source.scope.start <= start <= end <= source.scope.end:
+    if not source.scope.first_evaluation_day <= start <= end <= source.scope.end:
         raise ValueError("研究日期必须在已发布日线快照范围内")
     if not symbols or set(symbols) - set(source.scope.symbols.values()):
         raise ValueError("研究标的必须显式指定且全部位于日线快照中")

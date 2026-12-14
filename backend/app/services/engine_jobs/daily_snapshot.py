@@ -26,6 +26,11 @@ class DailySnapshotScope:
     factors: RepositoryFactorInput
     start: date
     end: date
+    evaluation_start: date | None = None
+
+    @property
+    def first_evaluation_day(self) -> date:
+        return self.evaluation_start or self.start
 
     @property
     def symbols(self) -> dict[str, str]:
@@ -81,4 +86,4 @@ def daily_snapshot_scope(
     end = daily.request.end.astimezone(CN_TZ)
     if start.time() != time.min or end.time() != time.min:
         return None
-    return DailySnapshotScope(daily, factors, start.date(), end.date() - timedelta(days=1))
+    return DailySnapshotScope(daily, factors, start.date(), end.date() - timedelta(days=1), locked.evaluation_start)

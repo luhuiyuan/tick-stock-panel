@@ -70,14 +70,22 @@ def _positive_shares(raw: float | None, scale: int) -> float | None:
     return None
 
 
-def _announcement_date(raw: float) -> date | None:
-    # YYMMDD occupies one float32 field; do not substitute the report date.
+def _announcement_date(raw: float, period_end: date) -> date | None:
+    # YYMMDD has no century. Choose the year in the century nearest the report
+    # period; the caller still rejects an announcement that predates the report.
     if not isfinite(raw) or not raw.is_integer() or not 101 <= raw <= 991231:
         return None
-    year_month, day = divmod(int(raw), 100)
-    year, month = divmod(year_month, 100)
+    encoded = f"{int(raw):06d}"
+    year = int(encoded[:2])
+    month = int(encoded[2:4])
+    day = int(encoded[4:])
+    century_year = period_end.year // 100 * 100 + year
+    year = min(
+        (century_year - 100, century_year, century_year + 100),
+        key=lambda candidate: (abs(candidate - period_end.year), candidate < period_end.year),
+    )
     try:
-        return date(2000 + year, month, day)
+        return date(year, month, day)
     except ValueError:
         return None
 
@@ -142,7 +150,7 @@ def parse_financial_shares(
             "symbol": symbol,
             "period_end": period_end,
             "announce_date": (
-                _announcement_date(field(offset, _ANNOUNCE_FIELD))
+                _announcement_date(field(offset, _ANNOUNCE_FIELD), period_end)
                 if row_size >= _ANNOUNCE_FIELD * _FLOAT.size else None
             ),
             "total_shares": _positive_shares(field(offset, _TOTAL_FIELD), scale),

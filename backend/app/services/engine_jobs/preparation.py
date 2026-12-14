@@ -31,6 +31,7 @@ from .preparation_models import (
     RoutedDailyInput,
     RoutedFactorInput,
     RoutedMinuteInput,
+    expanded_strategy_sources,
 )
 from .storage import JobError, JobStore
 
@@ -143,7 +144,18 @@ def freeze(store, request):
     pin = None
     extension_requirements = ()
     sources = []
-    for source in specification.datasets:
+    datasets = specification.datasets
+    evaluation_start = None
+    if specification.strategy_research:
+        from app.market_time import CN_TZ
+
+        from .strategy_warmup import select_warmup, verify_warmup_scan
+
+        daily = next(s for s in datasets if isinstance(s, RepositoryDailyInput))
+        evaluation_start = daily.request.start.astimezone(CN_TZ).date()
+        starts, observed = select_warmup(store.data_dir, daily)
+        datasets = expanded_strategy_sources(specification, starts)
+    for source in datasets:
         if request.prepare is not None and isinstance(
             source,
             (RepositoryDailyInput, RoutedDailyInput, RoutedFactorInput, RoutedMinuteInput, RepositoryFactorInput, RepositoryMinuteInput),
@@ -164,6 +176,8 @@ def freeze(store, request):
             required.add("tivelo-data[extensions]")
         provider = source_provider(store, source)
         try:
+            if evaluation_start is not None and isinstance(source, RepositoryDailyInput):
+                verify_warmup_scan(store.data_dir, source, observed, evaluation_start)
             resolver = FixedSourceResolver(provider, provider.configuration_digest)
             plan = engine(store, resolver).plan_sync(source.request)
             if (
@@ -201,7 +215,7 @@ def freeze(store, request):
         runtime=runtime.reference,
     )
     if request.capture is not None:
-        return LockedCapture(**values)
+        return LockedCapture(evaluation_start=evaluation_start, **values)
     return LockedPreparation(
         **values,
         definition=definitions.root,

@@ -201,6 +201,7 @@ def snapshot(request: Request, job_id: str, node_id: str):
             daily_snapshot_scope,
             read_published_snapshot,
         )
+        from app.services.engine_jobs.preparation_models import STRATEGY_WARMUP_BARS
 
         store = manager(request).store
         artifact, bundle, locked = read_published_snapshot(store, job_id, node_id)
@@ -211,8 +212,10 @@ def snapshot(request: Request, job_id: str, node_id: str):
             "path": artifact.path,
             "backtest": {
                 "symbols": sorted(scope.symbols.values()),
-                "start": scope.start,
+                "start": scope.first_evaluation_day,
                 "end": scope.end,
+                **({"warmup_start": scope.start, "max_warmup_bars": STRATEGY_WARMUP_BARS}
+                   if scope.evaluation_start is not None else {}),
             } if scope else None,
             "datasets": [
                 {

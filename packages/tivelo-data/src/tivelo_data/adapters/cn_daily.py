@@ -66,6 +66,7 @@ class CNRawDailyRequest(CNDailyRequest):
 
 
 class RepositoryDailyRequest(CNDailyRequest):
+    warmup_starts: dict[Key, CalendarDate] = Field(default_factory=dict, exclude_if=lambda v: not v)
     calendar_version: Key | None = Field(default=None, exclude_if=lambda value: value is None)
     layout: Literal["daily_raw_v1", "enriched_v1"]
 

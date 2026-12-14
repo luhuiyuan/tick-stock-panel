@@ -6,7 +6,16 @@ from pydantic import Field, StringConstraints, model_serializer, model_validator
 from tivelo_backtest.study_models import StudyRequest
 from tivelo_contracts.base import Contract, Digest, RelativePath, fingerprint
 
-from .preparation_models import CaptureRequest, LockedCapture, LockedPreparation, PreparationRequest
+from app.market_time import CN_TZ
+
+from .preparation_models import (
+    CaptureRequest,
+    LockedCapture,
+    LockedPreparation,
+    PreparationRequest,
+    RepositoryDailyInput,
+    expanded_strategy_sources,
+)
 
 NodeId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
 RequestKey = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")]
@@ -115,8 +124,18 @@ class LockedInput(Contract):
             raise ValueError("prepared input requires a preparation lock")
         elif isinstance(self.preparation, LockedPreparation) != (self.request.prepare is not None):
             raise ValueError("data capture and research preparation locks differ")
-        elif tuple(source.source for source in self.preparation.sources) != specification.datasets:
-            raise ValueError("preparation sources differ from the request")
+        else:
+            sources = tuple(item.source for item in self.preparation.sources)
+            expected = specification.datasets
+            if specification.strategy_research:
+                daily = next((s for s in sources if isinstance(s, RepositoryDailyInput)), None)
+                if daily is None or self.preparation.evaluation_start != expected[0].request.start.astimezone(CN_TZ).date():
+                    raise ValueError("strategy research lock differs from the evaluation scope")
+                expected = expanded_strategy_sources(specification, daily.warmup_starts)
+            elif self.preparation.evaluation_start is not None:
+                raise ValueError("unexpected strategy evaluation scope")
+            if sources != expected:
+                raise ValueError("preparation sources differ from the request")
         if isinstance(self.preparation, LockedPreparation):
             view = specification.run.price_view
             pin = self.preparation.price_extension

@@ -21,7 +21,7 @@ function shiftDay(day: string, offset: number) {
   return value.toISOString().slice(0, 10)
 }
 
-function captureRequest(key: string, symbols: string[], start: string, end: string): EngineJobRequest {
+function captureRequest(key: string, symbols: string[], start: string, end: string, strategyResearch: boolean): EngineJobRequest {
   const bindings: EngineRepositoryDailyInput['symbols'] = symbols.map(symbol => ({
     symbol,
     instrument_id: 'cn-stock-' + symbol.toLowerCase(),
@@ -39,6 +39,7 @@ function captureRequest(key: string, symbols: string[], start: string, end: stri
     nodes: [{
       node_id: 'prices',
       capture: {
+        ...(strategyResearch ? { strategy_research: true as const } : {}),
         datasets: [
           {
             kind: 'tsp_repository_daily',
@@ -68,6 +69,7 @@ export function SnapshotForm({ onCreated, onClose }: {
 }) {
   const [selected, setSelected] = useState<Record<string, string>>({})
   const [dates, setDates] = useState<{ start?: string; end?: string }>({})
+  const [strategyResearch, setStrategyResearch] = useState(false)
   const [selectionError, setSelectionError] = useState('')
   const request = useRef<{ scope: string; key: string } | null>(null)
   const daily = useDataStatus().data?.daily
@@ -91,9 +93,14 @@ export function SnapshotForm({ onCreated, onClose }: {
       setSelectionError('请搜索并添加至少一只股票。')
       return
     }
-    const scope = JSON.stringify({ symbols, start, end })
+    if (strategyResearch && end >= shiftDay(start, 366)) {
+      setSelectionError('策略研究的评价区间最多 366 个自然日（含首尾）。')
+      return
+    }
+    setSelectionError('')
+    const scope = JSON.stringify({ symbols, start, end, strategyResearch })
     if (request.current?.scope !== scope) request.current = { scope, key: newRequestKey() }
-    submit.mutate(captureRequest(request.current.key, symbols, start, end), { onSuccess: onCreated })
+    submit.mutate(captureRequest(request.current.key, symbols, start, end, strategyResearch), { onSuccess: onCreated })
   }
 
   return (
@@ -146,8 +153,16 @@ export function SnapshotForm({ onCreated, onClose }: {
                 className={inputClass} onChange={event => { setDates(value => ({ ...value, end: event.target.value })); submit.reset() }} />
             </label>
           </div>
-          <p className="mt-1.5 text-xs leading-5 text-secondary">开始和结束日期均计入快照。策略需要预热时，可把开始日期选早一些。</p>
+          <p className="mt-1.5 text-xs leading-5 text-secondary">开始和结束日期均计入所选区间。</p>
         </div>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" checked={strategyResearch} onChange={event => {
+            setStrategyResearch(event.target.checked)
+            setSelectionError('')
+            submit.reset()
+          }} />
+          <span>用于策略研究：额外冻结每只股票最多 1000 根有效日线及对应复权因子；上述日期为评价区间，最多 366 个自然日。</span>
+        </label>
       </fieldset>
 
       {submit.error && <div className="mt-3"><ErrorNotice error={submit.error} /></div>}

@@ -80,6 +80,8 @@ class RepositoryDailyProvider(CNDailyObservation):
             "bindings": [s.model_dump() for s in source.symbols],
             "preset": self.preset.version_id if self.preset is not None else None,
         }
+        if self.source.warmup_starts:
+            declaration["warmup_starts"] = {k: d.isoformat() for k, d in self.source.warmup_starts.items()}
         self.configuration_digest = hashlib.sha256(
             json.dumps(declaration, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -213,7 +215,9 @@ class RepositoryDailyProvider(CNDailyObservation):
 
     def _read(self, days, symbols, context):
         (day,) = days
-        bindings = {s.symbol: s.instrument_id for s in symbols}
+        bindings = {s.symbol: s.instrument_id for s in symbols if day >= self.source.warmup_starts.get(s.instrument_id, self.start)}
+        if not bindings:
+            return ()
         adapter = V1BarAdapter(
             self.source.expected_provider,
             self.source.layout,

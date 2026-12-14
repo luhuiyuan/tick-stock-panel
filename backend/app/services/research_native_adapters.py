@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import math
+from bisect import bisect_left
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, timedelta
@@ -53,7 +54,11 @@ from app.services.research_account_activity import project_account_activity
 from app.services.research_definition_versions import registered_factor_version
 from app.services.research_discovery import MAX_SYMBOLS as _MAX_SYMBOLS
 from app.services.research_discovery import SNAPSHOT_SPAN_EXCLUSIVE_DAYS as _MAX_DAYS
-from app.services.research_discovery import STRATEGY_WARMUP_LOOKBACK_DAYS, latest_research_end
+from app.services.research_discovery import (
+    STRATEGY_WARMUP_BARS,
+    STRATEGY_WARMUP_LOOKBACK_DAYS,
+    latest_research_end,
+)
 from app.services.research_input_resolver import (
     FactorPoolProbe,
     ResearchInputs,
@@ -177,9 +182,15 @@ def _require_matrix_dependencies(strategy, config):
 
 
 def _strategy_panel(source, inputs):
-    lookback = min(STRATEGY_WARMUP_LOOKBACK_DAYS, (inputs.start - source.scope.start).days)
-    start = inputs.start - timedelta(days=lookback)
-    return filter_halt_days(source.read_panel(None, inputs.symbols, start, inputs.end, set()))
+    if source.scope.evaluation_start is None:
+        lookback = min(STRATEGY_WARMUP_LOOKBACK_DAYS, (inputs.start - source.scope.start).days)
+        start = inputs.start - timedelta(days=lookback)
+        return filter_halt_days(source.read_panel(None, inputs.symbols, start, inputs.end, set()))
+    panel = filter_halt_days(source.read_panel(None, inputs.symbols, source.scope.start, inputs.end, set()))
+    # A later evaluation start can add bars from the original evaluation interval.
+    prefix = (panel.filter(pl.col("date") < inputs.start).sort("date")
+              .group_by("symbol", maintain_order=True).tail(STRATEGY_WARMUP_BARS))
+    return pl.concat([prefix.select(panel.columns), panel.filter(pl.col("date") >= inputs.start)]).sort("symbol", "date")
 
 
 def _available_warmup(panel, inputs):
@@ -221,6 +232,112 @@ def _instrument_rows(repo, symbols):
            for row in rows for value in row.values() if isinstance(value, float)):
         raise _unverified(("instruments",))
     return rows
+
+
+def _freeze_share_history(repo, symbols, fields, panel, start, end):
+    """Freeze and validate PIT share evidence required by this research plan."""
+    required_fields = sorted(set(fields) & _INSTRUMENT_FIELDS)
+    if not required_fields:
+        return {"records": [], "sha256": json_digest([])}
+    try:
+        history = repo.get_historical_shares()
+        required = {"symbol", "period_end", "announce_date", "total_shares", "float_shares"}
+        if history.is_empty() or not required <= set(history.columns):
+            raise _unverified([f"historical_{field}" for field in required_fields])
+        provenance = [name for name in (
+            "source", "source_url", "source_sha256", "source_md5", "catalog_sha256", "source_share_unit",
+        )
+                      if name in history.columns]
+        records = history.filter(pl.col("symbol").cast(pl.String).is_in(symbols)).select(
+            "symbol", "period_end", "announce_date", "total_shares", "float_shares", *provenance,
+        ).to_dicts()
+    except BacktestJobError:
+        raise
+    except Exception as exc:
+        raise _unverified([f"historical_{field}" for field in required_fields]) from exc
+
+    normalized = []
+    by_effective_day = {}
+    for raw in records:
+        symbol = str(raw["symbol"])
+        announce = raw["announce_date"]
+        period_end = raw["period_end"]
+        if isinstance(announce, str):
+            announce = date.fromisoformat(announce[:10])
+        if isinstance(period_end, str):
+            period_end = date.fromisoformat(period_end[:10])
+        if not isinstance(announce, date) or not isinstance(period_end, date) or announce > end:
+            continue
+        try:
+            total = float(raw["total_shares"])
+            floating = float(raw["float_shares"])
+        except (TypeError, ValueError) as exc:
+            raise _unverified([f"historical_{field}" for field in required_fields]) from exc
+        if not math.isfinite(total) or not math.isfinite(floating) or total <= 0 or floating <= 0 or total < floating:
+            raise _unverified([f"historical_{field}" for field in required_fields])
+        item = {"symbol": symbol, "period_end": period_end.isoformat(),
+                "announce_date": announce.isoformat(), "total_shares": total, "float_shares": floating}
+        item.update({key: raw[key] for key in provenance})
+        key = (symbol, announce)
+        prior = by_effective_day.get(key)
+        if prior and any(prior[name] != item[name] for name in ("total_shares", "float_shares")):
+            raise _unverified([f"historical_{field}" for field in required_fields])
+        by_effective_day[key] = item
+    normalized = [by_effective_day[key] for key in sorted(by_effective_day)]
+
+    # An announcement becomes usable on the next observed trading day, never
+    # on its announcement date (which could be after the market close).
+    valid_days = (panel.filter(
+        pl.col("date").is_between(start, end)
+        & pl.all_horizontal(pl.col(name).cast(pl.Float64, strict=False).is_finite()
+                            for name in ("open", "high", "low", "close"))
+    ).select("symbol", "date").unique().to_dicts())
+    announcements = {}
+    for item in normalized:
+        announcements.setdefault(item["symbol"], []).append(date.fromisoformat(item["announce_date"]))
+    for days in announcements.values():
+        days.sort()
+    missing = set()
+    for row in valid_days:
+        symbol = str(row["symbol"])
+        trade_day = row["date"]
+        if isinstance(trade_day, str):
+            trade_day = date.fromisoformat(trade_day[:10])
+        if bisect_left(announcements.get(symbol, []), trade_day) == 0:
+            missing.update(required_fields)
+    if missing:
+        raise _unverified([f"historical_{field}" for field in sorted(missing)])
+    return {"records": normalized, "sha256": json_digest(normalized)}
+
+
+def _apply_frozen_share_history(panel, records):
+    """Add date-varying PIT share fields using only the plan's frozen records."""
+    if not records:
+        return panel
+    by_symbol = {}
+    for row in records:
+        by_symbol.setdefault(row["symbol"], []).append(row)
+    for rows in by_symbol.values():
+        rows.sort(key=lambda item: (item["announce_date"], item["period_end"]))
+    announce_days = {
+        symbol: [date.fromisoformat(item["announce_date"]) for item in rows]
+        for symbol, rows in by_symbol.items()
+    }
+    resolved = []
+    for row in panel.select("symbol", "date").to_dicts():
+        symbol, trade_day = str(row["symbol"]), row["date"]
+        if isinstance(trade_day, str):
+            trade_day = date.fromisoformat(trade_day[:10])
+        rows = by_symbol.get(symbol, [])
+        index = bisect_left(announce_days.get(symbol, []), trade_day) - 1
+        selected = rows[index] if index >= 0 else None
+        resolved.append({"symbol": symbol, "date": trade_day,
+                         "total_shares": selected["total_shares"] if selected else None,
+                         "float_shares": selected["float_shares"] if selected else None})
+    dynamic = pl.DataFrame(resolved, schema={"symbol": pl.String, "date": pl.Date,
+                                             "total_shares": pl.Float64, "float_shares": pl.Float64})
+    base = panel.drop([name for name in ("total_shares", "float_shares") if name in panel.columns])
+    return base.join(dynamic, on=["symbol", "date"], how="left", maintain_order="left")
 
 
 class _FrozenInstruments:
@@ -418,13 +535,16 @@ class NativeResearchAdapters:
             raise ValueError("研究区间缺少所选标的行情")
         instruments = _instrument_rows(self.repo, inputs.symbols)
         _require_derived_inputs(needed, instruments)
+        share_history = _freeze_share_history(
+            self.repo, inputs.symbols, needed, panel, inputs.start, inputs.end,
+        )
         axis = sorted(map(str, formal["date"].unique()))
         window_plan = windows.freeze_windows(windows.evaluation_settings(request), axis, warmup)
         config = _decode_backtest_config(configs[0])
         window_plan["stress"]["fees"] = [windows.cost_schedule(config, m) for m in windows.MULTIPLIERS]
         return {**payload, "strategy": saved, "configs": configs, "search": search, "domain": domain,
                 "strategy_windows": window_plan,
-                "instruments": instruments}
+                "instruments": instruments, "share_history": share_history}
 
     def _capture_exploration(self, inputs, snapshot, payload, plan):
         settings = inputs.factor_exploration
@@ -510,7 +630,7 @@ class NativeResearchAdapters:
             strict = inputs.factor_mode == "independent_confirmation"
             options = {"allow_missing_symbols": True} if strict else {}
             panel = (_strategy_panel(source, inputs) if inputs.strategy_id is not None else
-                     source.read_panel(None, inputs.symbols, source.scope.start, inputs.end, set(), **options))
+                     source.read_panel(None, inputs.symbols, source.scope.first_evaluation_day, inputs.end, set(), **options))
             formal = panel.filter(pl.col("date").is_between(inputs.start, inputs.end))
             if strict and set(map(str, formal["date"].unique())) - set(payload["factor_exploration_plan"]["observation_axis"]):
                 raise ValueError("冻结行情含有核查日历之外的交易日")
@@ -533,6 +653,12 @@ class NativeResearchAdapters:
 
         frozen_repo = _FrozenInstruments(self.data_dir, payload["instruments"])
         engine = _reopen_strategy(payload["strategy"])
+        share_history = payload.get("share_history", {"records": [], "sha256": json_digest([])})
+        share_records = share_history.get("records", [])
+        if json_digest(share_records) != share_history.get("sha256"):
+            raise BacktestJobError("PLAN_INPUT_DRIFT", "冻结历史股本证据摘要不匹配")
+        if share_records:
+            panel = _apply_frozen_share_history(panel, share_records)
         frozen_source = _OpenedPanel(source, panel, frozen_repo.get_instruments_asset("stock"))
         service = StrategyBacktestService(BacktestEngine(frozen_repo, snapshot=frozen_source), engine)
         config_list = [_decode_backtest_config(raw) for raw in payload["configs"]]
@@ -677,7 +803,9 @@ class _OpenedPanel:
 
     def read_panel(self, _repo, symbols, start, end, fields):
         wanted = set(fields)
-        projected = wanted & _INSTRUMENT_FIELDS
+        # Daily PIT columns in the frozen panel take precedence over today's
+        # instrument snapshot; only static dimensions are projected from it.
+        projected = (wanted & _INSTRUMENT_FIELDS) - set(self._panel.columns)
         supported = set(self._panel.columns) | {"name", "signal_limit_up", "signal_limit_down"}
         # Turnover must not be admitted even if a future panel carries that column.
         missing = (wanted - supported - _INSTRUMENT_FIELDS - _DERIVED) | (wanted & {"turnover_rate"})
