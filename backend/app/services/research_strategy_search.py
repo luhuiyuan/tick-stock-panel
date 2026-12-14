@@ -15,7 +15,8 @@ SEARCH_KEYS = {'candidates', 'search_parameters', 'search_method', 'trials', 'se
 
 
 def strategy_search_plan(request, domain):
-    objective = request.get('objective', 'balanced')
+    # 上游引擎不提供账户事件证据，balanced 需要该证据，故默认取整段收益。
+    objective = request.get('objective', 'return')
     if objective not in ('balanced', 'return', 'drawdown'):
         raise ValueError('未知策略评价目标')
     validate_parameter_request(domain, request)
