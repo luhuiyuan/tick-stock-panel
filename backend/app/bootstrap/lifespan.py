@@ -4,7 +4,6 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 from functools import partial
-from datetime import date
 
 from fastapi import FastAPI
 
@@ -520,13 +519,9 @@ def _bootstrap_strategies_and_monitors(
     # 统一异步回测队列: 单 owner 线程驱动 (flock 保证多实例只有一个调度者)
     from app.api.backtest_jobs import start_owner as _start_backtest_owner
     try:
-        from app.backtest.performance_plans import prepare_local_strategy_plans
         from app.services.formal_performance_baseline import FormalBaselineRelease
-        from app.services.formal_performance_plans import read_formal_initial_checks, reconcile_formal_strategy_plans
         from app.services.local_performance_baseline import build_local_baseline_with_report
         from app.services.performance_catalog import PerformanceCatalog, collect_objects
-        from app.services.performance_signals import SignalJobs
-        from app.services.performance_strategy_jobs import PerformanceStrategyJobs
 
         formal_release = FormalBaselineRelease(store.data_dir)
         app.state.performance_baseline = None
@@ -567,38 +562,21 @@ def _bootstrap_strategies_and_monitors(
                 baseline = app.state.performance_baseline
             app.state.verified_signal_baseline = baseline
             objects = list(collect_objects(store.data_dir, strategy_engine))
+            # 只同步对象目录, 不自动派发初检回测。
+            # 自动派发会让每次进程启动都重新提交全部登记策略的全量回测, 占满唯一的
+            # owner 线程, 使手动提交与研究工作长时间排队; 初检改为页面按需触发。
+            PerformanceCatalog(job_store).reconcile(objects, kind="signal")
+            PerformanceCatalog(job_store).reconcile(objects, kind="strategy")
             if baseline is not None:
-                SignalJobs(job_store).reconcile(objects, baseline)
-                if baseline.local:
-                    prepare_local_strategy_plans(job_store, baseline)
-                    app.state.strategy_plan_generation = {
-                        "status": "research_only",
-                        "reason": "当前使用本机研究基准，不生成正式候选策略。",
-                    }
-                else:
-                    app.state.strategy_plan_generation = reconcile_formal_strategy_plans(job_store, baseline)
+                app.state.strategy_plan_generation = {
+                    "status": "manual",
+                    "reason": "启动阶段不再自动派发初检，请在业绩页面手动运行。",
+                }
             else:
                 app.state.strategy_plan_generation = {
                     "status": "data_insufficient",
                     "reason": "缺少通过校验的正式信号历史基准。",
                 }
-                PerformanceCatalog(job_store).reconcile(objects, kind="signal")
-            from app.api.backtest_jobs import _daily_data_revisions
-
-            strategy_jobs = PerformanceStrategyJobs(job_store)
-            if baseline is not None:
-                # 研究窗口由 performance-research 的基准设置决定，不再按固定三年截断。
-                earliest = date.fromisoformat(baseline.calendar[0])
-                latest = date.fromisoformat(baseline.calendar[-1])
-            else:
-                earliest = repo.earliest_daily_date()
-                latest = repo.latest_daily_date()
-            strategy_jobs.reconcile(
-                objects, earliest=earliest, latest=latest, exact=baseline is not None,
-                pinned=bool(baseline is not None and any(preferences.get_performance_baseline_range())),
-                data_revisions=_daily_data_revisions() if earliest and latest else None,
-                formal_inputs=read_formal_initial_checks(store.data_dir, baseline),
-            )
 
         research_host = getattr(app.state, "research_host", None)
         research_runner = None
