@@ -80,7 +80,7 @@ from app.services.research_strategy_search import (
 from app.strategy import config as strategy_config
 from app.strategy.engine import StrategyDataContext, StrategyEngine
 
-_CONTRACT = "native-research-inputs:v4"
+_CONTRACT = "native-research-inputs:v5"
 _BARS = frozenset({"symbol", "date", "open", "high", "low", "close", "volume", "amount",
                    "raw_open", "raw_high", "raw_low", "raw_close"})
 # Instrument dimensions are frozen with the plan (`instruments` payload) and
@@ -109,8 +109,8 @@ def _runtime_id() -> str:
     return json_digest([runtime_version(), extra])
 
 
-def _unverified(missing=()):
-    return BacktestJobError("RESEARCH_DEPENDENCIES_UNVERIFIED", "此隔离评价路径缺少可核查的冻结执行依赖",
+def _unverified(missing=(), reason="此隔离评价路径缺少可核查的冻结执行依赖"):
+    return BacktestJobError("RESEARCH_DEPENDENCIES_UNVERIFIED", reason,
                             missing=tuple(missing))
 
 
@@ -154,6 +154,10 @@ def _matrix_candidate(strategy):
 
 
 def _require_matrix_dependencies(strategy, config):
+    from app.backtest.strategy import unsupported_backtest_reason
+
+    if reason := unsupported_backtest_reason(strategy, config.overrides):
+        raise _unverified(("strategy_admission",), reason)
     if not _matrix_candidate(strategy):
         raise _unverified(("strategy_admission",))
     StrategyEngine.validate_context(strategy, StrategyDataContext("stock", "1d", config.end))
@@ -507,6 +511,14 @@ class NativeResearchAdapters:
         if domain != strategy_parameter_domain(self.data_dir, self.engine.get(inputs.strategy_id)):
             raise _unverified()
         search = strategy_search_plan(request, domain)
+        settings = windows.evaluation_settings(request)
+        if search["objective"] == "balanced" or settings["mode"] != "full":
+            raise BacktestJobError(
+                "RESEARCH_DEPENDENCIES_UNVERIFIED",
+                "上游回测引擎尚不提供账户事件证据；仅支持整段收益或回撤研究",
+                missing=["account_activity"],
+            )
+        search["rules_version"] = research_qd_objectives.EQUITY_RULES_VERSION
         overrides = strategy_config.load_override(self.data_dir, inputs.strategy_id)
         baseline = StrategyBacktestService._normalize_params(
             StrategyEngine.resolve_params(strategy, overrides=overrides), strategy,
@@ -539,7 +551,7 @@ class NativeResearchAdapters:
             self.repo, inputs.symbols, needed, panel, inputs.start, inputs.end,
         )
         axis = sorted(map(str, formal["date"].unique()))
-        window_plan = windows.freeze_windows(windows.evaluation_settings(request), axis, warmup)
+        window_plan = windows.freeze_windows(settings, axis, warmup)
         config = _decode_backtest_config(configs[0])
         window_plan["stress"]["fees"] = [windows.cost_schedule(config, m) for m in windows.MULTIPLIERS]
         return {**payload, "strategy": saved, "configs": configs, "search": search, "domain": domain,
@@ -681,29 +693,23 @@ class NativeResearchAdapters:
         # Each call has an isolated account; only the two slices of one
         # development call share positions and cash.
         def evaluate(config, kind="candidate", embargo=()):
-            evidence: list[simulator.AccountActivity] = []
-            run_policy = replace(policy, activity_sink=evidence.append, research_embargo_dates=frozenset(embargo))
-            result = guard.evaluate(partial(service.run, config, result_policy=run_policy))
-            activity = project_account_activity(
-                evidence[0] if len(evidence) == 1 else None, start=str(config.start), end=str(config.end),
-                expected_dates=expected_dates,
+            result = guard.evaluate(partial(service.run, config, result_policy=policy))
+            start, end = str(config.start), str(config.end)
+            axis = [day for day in expected_dates if start <= day <= end]
+            if result.error or not result.equity_curve:
+                raise BacktestJobError("RESEARCH_EXECUTION_FAILED", "上游引擎未返回可核查的完整权益")
+            activity = project_account_activity(None, start=start, end=end, expected_dates=expected_dates)
+            scoring = research_qd_objectives.score_account(
+                search["objective"], result.equity_curve, config.initial_capital, activity, expected_dates=axis,
             )
-            no_signal = (result.error in {"在指定区间内未产生买入信号", "no data or no signals"}
-                         and activity["successful_executions"] == 0)
-            if not no_signal and (result.error or not result.equity_curve):
-                raise BacktestJobError("RESEARCH_EXECUTION_FAILED", "原生账户权益评价未完成")
-            # Native no-signal output intentionally remains empty. A completed
-            # zero-entry axis proves this separate research-only cash path.
-            research_curve = ([{"date": day, "value": config.initial_capital} for day in activity["dates"]]
-                              if no_signal else result.equity_curve)
-            scoring = research_qd_objectives.score_account(search["objective"], research_curve,
-                                                         config.initial_capital, activity)
+            if scoring["score"] is None:
+                raise BacktestJobError("RESEARCH_EXECUTION_FAILED", "上游权益曲线与冻结评价区间不一致")
             return {"kind": kind, "run_id": result.run_id, "config": result.config, "parameters": config.params,
                     "stats": _json_value(result.stats), "equity_curve": _json_value(result.equity_curve),
-                    **({"research_cash_curve": research_curve} if no_signal else {}),
-                    "trades": _json_value(result.trades), "account_activity": {
-                        **activity, "schema_version": 1, "source": "matrix_account_simulation",
-                    }, "qd_scoring": scoring, **({"native_error": result.error} if no_signal else {})}
+                    "trades": _json_value(result.trades), "verified_equity_dates": axis,
+                    "account_activity": {**activity, "schema_version": 1, "source": None,
+                                         "unavailable_reason": "ACCOUNT_ACTIVITY_UNVERIFIED"},
+                    "qd_scoring": scoring}
 
         segmented = window_plan["train"] is not None
         embargo = window_plan["embargo_dates"]

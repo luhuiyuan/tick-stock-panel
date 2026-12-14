@@ -104,78 +104,6 @@ def simulate(values, days, *, patches=None, absent=(), config=None, lesson24=Non
     return result, matrix
 
 
-def test_next_market_day_missing_buy_expires_instead_of_next_symbol_row():
-    values, days = features(6, 2)
-    values["bottom"][0, 0] = 10.1
-    result, matrix = simulate(values, days, absent={(1, 0)})
-    assert not matrix.entry[2, 0]
-    assert not result.trades
-
-
-def test_close_stop_next_open_with_gap_and_blocked_sell_keeps_request():
-    values, days = features(7)
-    values["bottom"][0, 0] = 10.1
-    result, _ = simulate(values, days, patches={
-        (1, 0): {"close": 9.8, "low": 9.7},
-        (2, 0): {"open": 9.0, "high": 9.0, "low": 9.0, "close": 9.0, "signal_limit_down": True},
-        (3, 0): {"open": 8.7, "low": 8.5},
-    })
-    trade, = result.trades
-    assert trade.entry_date == "2024-01-02"
-    assert trade.exit_date == "2024-01-04"
-    assert trade.exit_signal_date == "2024-01-02"
-    assert trade.exit_price == 8.7
-    assert trade.exit_reason == "center_stop"
-    assert trade.blocked_exit_days == 1
-
-
-@pytest.mark.parametrize("config", [MatcherConfig(), MatcherConfig(matching="open_t+1", max_hold_days=3)])
-def test_incompatible_execution_settings_fail_closed(config):
-    values, days = features(4)
-    values["bottom"][0, 0] = 10.1
-    with pytest.raises(ValueError, match="中枢震荡"):
-        simulate(values, days, config=config)
-
-
-def test_top_exit_uses_frozen_reference_and_preserves_signal_and_costs():
-    values, days = features(7)
-    values["bottom"][0, 0] = 10.1
-    values["top"][2, 0] = 11.9
-    config = MatcherConfig(matching="open_t+1", initial_capital=100000, max_positions=1,
-                           commission_pct=.001, stamp_tax_pct=.002, slippage_bps=10)
-    result, _ = simulate(values, days, patches={(3, 0): {"open": 11.7, "high": 12.0}}, config=config)
-    trade, = result.trades
-    assert trade.entry_signal_id == "center_bottom_buy"
-    assert trade.exit_signal_id == "center_top_sell"
-    assert trade.exit_signal_date == "2024-01-03"
-    assert trade.exit_date == "2024-01-04"
-    assert trade.center_reference == {"low": 10.0, "high": 12.0, "phase": "range"}
-    assert trade.shares % 100 == 0
-    assert trade.entry_value == pytest.approx(trade.shares * 10.5 * 1.002, abs=.01)
-    assert trade.exit_value == pytest.approx(trade.shares * 11.7 * .996, abs=.02)
-
-
-def test_limit_up_buy_is_not_retried_and_no_phantom_position():
-    values, days = features(7)
-    values["bottom"][0, 0] = 10.1
-    values["top"][3, 0] = 11.9
-    result, _ = simulate(values, days, patches={
-        (1, 0): {"open": 11.55, "high": 11.55, "low": 11.55, "close": 11.55, "signal_limit_up": True},
-    })
-    assert result.trades == []
-    assert result.stats["execution"]["buy_limit_up"] == 1
-    assert result.stats["open_positions"] == 0
-
-
-def test_no_time_stop_and_no_forced_end_sale():
-    values, days = features(30)
-    values["bottom"][0, 0] = 10.1
-    result, _ = simulate(values, days)
-    assert result.trades == []
-    assert result.stats["open_positions"] == 1
-    assert result.equity_curve[-1]["positions"] == 1
-
-
 def test_payload_survives_pipeline_slicing_and_masks():
     from app.backtest.matrix import (
         MatrixPipelineConfig,
@@ -201,25 +129,6 @@ def test_payload_survives_pipeline_slicing_and_masks():
     assert not masked.center_features.values.flags.writeable
 
 
-def test_123_round_trip_above_center_and_sell_confirmation_dates():
-    values, days = features(9)
-    values["high"][1:] = 13.0
-    values["buy_at"][3, 0] = days[2]
-    values["buy_code"][3, 0] = 3
-    values["sell_at"][6, 0] = days[5]
-    values["sell_code"][6, 0] = 2
-    patches = {(t, 0): {"open": 14.5, "high": 15.0, "close": 14.0} for t in range(3, 9)}
-    result, _ = simulate(values, days, patches=patches)
-    trade, = result.trades
-    assert trade.entry_date == "2024-01-05"
-    assert trade.entry_signal_date == "2024-01-04"
-    assert trade.entry_signal_id == "center_bsp_3a_buy"
-    assert trade.exit_date == "2024-01-08"
-    assert trade.exit_signal_date == "2024-01-07"
-    assert trade.exit_signal_id == "center_bsp_2_sell"
-    assert trade.center_reference == {"low": 10.0, "high": 13.0, "phase": "123"}
-
-
 def test_same_center_extension_does_not_switch_phase():
     values, days = features(8)
     book = CenterBook(CenterFeatures(values, days))
@@ -228,13 +137,7 @@ def test_same_center_extension_does_not_switch_phase():
     assert book.states[0].phase_since == 0
 
 
-def test_blocked_fractal_exit_preserves_original_signal_id():
-    values, days = features(7)
-    values["bottom"][0, 0] = 10.1
-    values["top"][2, 0] = 11.9
-    result, _ = simulate(values, days, patches={(3, 0): {"volume": 0.0}})
-    trade, = result.trades
-    assert trade.exit_date == "2024-01-05"
-    assert trade.exit_signal_date == "2024-01-03"
-    assert trade.exit_signal_id == "center_top_sell"
-    assert trade.blocked_exit_days == 1
+def test_center_matrix_cannot_bypass_admission():
+    values, days = features(6)
+    with pytest.raises(ValueError, match="中枢持仓"):
+        simulate(values, days)

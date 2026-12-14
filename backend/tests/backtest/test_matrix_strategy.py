@@ -11,6 +11,8 @@ from unittest.mock import patch
 import numpy as np
 import polars as pl
 import pytest
+from tivelo_backtest.research import matrix as shared_matrix
+from tivelo_backtest.research import matrix_features as shared_features
 
 from app.backtest import matrix as matrix_module
 from app.backtest.factor import FACTOR_COLUMNS, FactorBacktestService
@@ -116,7 +118,11 @@ def test_research_factor_catalog_matches_matrix_features():
                 "limit_up_price": close * 1.1,
             })
     panel = pl.DataFrame(rows)
-    factor_names = {item["id"] for item in FACTOR_COLUMNS}
+    # Strict facts are external, not derivable from the synthetic OHLC rows.
+    from app.strategy.strict_signal_data import EVENT_FIELDS, MARKET_FIELDS
+
+    strict_fields = EVENT_FIELDS | MARKET_FIELDS
+    factor_names = {item["id"] for item in FACTOR_COLUMNS} - strict_fields
     expected = FactorBacktestService._compute_missing_factors(panel, factor_names)
     from app.backtest.fundamentals import (
         FUNDAMENTAL_FACTOR_NAMES,
@@ -147,6 +153,30 @@ def test_research_factor_catalog_matches_matrix_features():
             equal_nan=True,
             err_msg=name,
         )
+
+
+def test_strict_factor_uses_only_materialized_evidence():
+    panel = _panel_with_missing_asset_bar().head(3)
+    name = "strict_broken_limit"
+    missing = FactorBacktestService._compute_missing_factors(panel, {name})
+    assert name not in missing.columns
+    assert np.isnan(matrix_feature(build_market_data_matrix(panel), name)).all()
+
+    panel = panel.with_columns(pl.Series(name, [1.0, 0.0, None]))
+    result = FactorBacktestService._compute_missing_factors(panel, {name})
+    expected = panel.select("symbol", "date", name).sort("symbol", "date")
+    actual = result.select("symbol", "date", name).sort("symbol", "date")
+    assert result.height == panel.height
+    assert actual.equals(expected)
+    market = build_market_data_matrix(panel, field_columns={name})
+    for row in panel.iter_rows(named=True):
+        t = market.timestamp_labels.index(str(row["date"]))
+        a = market.symbols.index(row["symbol"])
+        value = matrix_feature(market, name)[t, a]
+        if row[name] is None:
+            assert np.isnan(value)
+        else:
+            assert value == row[name]
 
 
 def _panel_with_missing_asset_bar() -> pl.DataFrame:
@@ -225,9 +255,9 @@ def test_matrix_pipeline_builds_and_reuses_one_compact_valid_bar_index():
     ).matrix_strategy
 
     with patch.object(
-        matrix_module,
+        shared_matrix,
         "_build_valid_bar_index",
-        wraps=matrix_module._build_valid_bar_index,
+        wraps=shared_matrix._build_valid_bar_index,
     ) as build_index:
         MatrixStrategyPipeline().run(
             strategy,
@@ -244,12 +274,17 @@ def test_matrix_pipeline_builds_and_reuses_one_compact_valid_bar_index():
                 descending=True,
             ),
         )
+        assert build_index.call_count == 1
+        index = market.valid_bars
+        assert market.valid_bars is index
+        assert build_index.call_count == 1
 
-    index = market.valid_bars
-    assert build_index.call_count == 1
+    assert matrix_module.MatrixComputeCache is shared_features.MatrixComputeCache
+    assert matrix_module.rolling_mean is shared_features.rolling_mean
+    assert matrix_module.valid_rolling_mean is shared_features.valid_rolling_mean
+    assert matrix_module.active_matrix_compute_cache is shared_features.active_matrix_compute_cache
     assert index.rows.size == panel.height
     assert index.offsets.tolist() == [0, 109, 219]
-    assert market.valid_bars is index
     assert market.nbytes == base_bytes + index.nbytes
 
 

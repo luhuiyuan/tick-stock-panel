@@ -5,30 +5,7 @@ import numpy as np
 import pytest
 
 from app.backtest.chan_center import CenterBook, CenterFeatures, CenterPolicy
-from app.backtest.engine import MatcherConfig
-from tests.backtest.test_chan_center import features, simulate
-
-
-@pytest.mark.parametrize(("mode", "code", "allowed"), [
-    ("bsp", 1, True), ("bsp1", 2, False), ("bsp2", 2, True),
-    ("bsp2", 3, False), ("bsp3", 3, True), ("bsp3", 4, True),
-])
-def test_bsp_does_not_require_center_change_or_backdate_fills(mode, code, allowed):
-    values, days = features(9)
-    values["buy_at"][3, 0] = days[0]
-    values["buy_code"][3, 0] = code
-    values["sell_at"][6, 0] = days[5]
-    values["sell_code"][6, 0] = 2
-    cfg = MatcherConfig(matching="open_t+1", initial_capital=100000, max_positions=2,
-                        center_policy=CenterPolicy(entry_structure=mode, exit_structure="bsp", risk_sizing=True))
-    r, _ = simulate(values, days, config=cfg)
-    assert len(r.trades) == int(allowed)
-    if allowed:
-        trade, = r.trades
-        assert trade.entry_date == "2024-01-05"
-        assert trade.entry_signal_date == "2024-01-04"
-        assert trade.exit_date == "2024-01-08"
-        assert trade.center_reference["phase"] == "123"
+from tests.backtest.test_chan_center import features
 
 
 def test_confirmed_pullback_requires_later_fractal_and_expires_on_sell_or_gap():

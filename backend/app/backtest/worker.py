@@ -162,13 +162,9 @@ def _rss_bytes() -> int:
 
 
 def _strategy_dirs(data_dir: Path) -> list[Path]:
-    app_dir = Path(__file__).resolve().parents[1]
-    return [
-        app_dir / "strategy" / "research",
-        data_dir / "strategies" / "custom",
-        data_dir / "strategies" / "ai",
-        data_dir / "strategies" / "composite",
-    ]
+    from app.strategy_library import strategy_dirs
+
+    return strategy_dirs(data_dir)
 
 
 def _decode_backtest_config(payload: dict[str, Any]):
@@ -277,6 +273,13 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
     started = time.perf_counter()
     store = None
     try:
+        kind = task["kind"]
+        if kind == "backtest" and task["config"].get("price_basis") == "dynamic":
+            from app.config import settings
+
+            if settings.backtest_dynamic_polars_threads:
+                os.environ["POLARS_MAX_THREADS"] = str(settings.backtest_dynamic_polars_threads)
+
         if task['kind'] in ('signal_assessment', 'signal_scan'):
             from app.services.performance_signals import run_signal_job
 
@@ -424,7 +427,11 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
             "serialized_result_bytes": serialized_bytes,
             "task_elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
         }
-        _attach_worker_metrics(task["kind"], result, metrics)
+        if kind == "backtest" and config.price_basis == "dynamic":
+            from polars import thread_pool_size
+
+            metrics["polars_threads"] = thread_pool_size()
+        _attach_worker_metrics(kind, result, metrics)
         event_queue.put({"type": "result", "payload": result})
     except BaseException as exc:
         with suppress(Exception):

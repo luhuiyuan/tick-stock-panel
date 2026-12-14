@@ -11,8 +11,7 @@ from app.backtest.chan_center_lesson24 import (
     Observation,
     Rebound,
 )
-from app.backtest.engine import MatcherConfig
-from tests.backtest.test_chan_center import features, simulate
+from tests.backtest.test_chan_center import features
 
 
 def setup_book():
@@ -139,27 +138,3 @@ def test_payload_slice_keeps_absolute_dates_and_is_readonly():
     assert payload.slice(0, 2).lesson24.observations == payload.lesson24.observations
     with pytest.raises(TypeError):
         payload.lesson24.observations[(int(days[1]), 0)] = Observation()
-
-
-def test_c_low_risk_sizing_next_open_t1_costs_and_blocked_stop():
-    book, values, days, _, _ = setup_book()
-    cfg = MatcherConfig(matching="open_t+1", initial_capital=100000, max_positions=2,
-                        commission_pct=.001, stamp_tax_pct=.002, slippage_bps=10,
-                        center_policy=book.policy)
-    result, _ = simulate(values, days, config=cfg, lesson24=book.features.lesson24, patches={
-        (1, 0): {"close": 9.4, "low": 9.4},
-        (2, 0): {"open": 9., "close": 9., "high": 9., "low": 9., "signal_limit_down": True},
-        (3, 0): {"open": 8.7, "low": 8.5},
-    })
-    trade, = result.trades
-    assert trade.entry_signal_id == "center_l24_divergence_buy"
-    assert trade.entry_signal_date == "2024-01-01"
-    assert trade.entry_date == "2024-01-02"
-    assert trade.exit_signal_date == "2024-01-02"
-    assert trade.exit_date == "2024-01-04"
-    assert trade.exit_signal_id == "center_l24_risk_stop"
-    assert trade.blocked_exit_days == 1
-    assert trade.shares == 900  # 1000 / (10.5*1.002 - 9.5*.996), rounded down
-    assert trade.center_reference["risk_low"] == 9.5
-    assert trade.center_reference["lesson24"]["c_area"] == 2.
-    assert trade.center_reference["planned_risk_amount"] == pytest.approx(953.1)

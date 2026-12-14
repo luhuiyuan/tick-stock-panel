@@ -15,7 +15,7 @@ from app.backtest.optimizer import OptimizeConfig
 from app.backtest.strategy import StrategyBacktestConfig
 from app.backtest.walkforward import WalkForwardConfig
 from app.backtest.worker import BacktestWorkerError, make_worker_task, run_worker_task
-from app.enriched_generation import bump_enriched_generation, get_enriched_generation
+from app.enriched_generation import bump_enriched_generation
 from app.services.mining_jobs import MiningRunStore
 
 
@@ -316,6 +316,7 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
                 common = {"snapshot_ref": ref, "start": days[0].isoformat(), "end": days[-1].isoformat(),
                           "symbols": ["600000.SH"]}
                 strategy_request = {**common, "strategy_id": "worker_always_entry", "candidates": [{"gate": 2}],
+                                    "objective": "return",
                                     "expected_strategy_version": discovered.json()["strategy_version"]}
                 factor_request = {**common, "factor_ids": [factor_id], "factor_mode": "exploration"}
 
@@ -410,13 +411,14 @@ def test_strategy_stream_reuses_published_daily_snapshot_after_source_updates(tm
                 assert candidate["trades"][0]["entry_price"] == pytest.approx(5.4)
                 for item in (baseline, candidate):
                     activity = item["account_activity"]
-                    assert activity["source"] == "matrix_account_simulation"
-                    assert activity["coverage"] == "complete"
-                    assert activity["closed_trades"] == item["stats"]["n_trades"]
-                    assert activity["successful_executions"] >= activity["closed_trades"]
-                    assert activity["dates"] == [day.isoformat() for day in days]
+                    assert activity["source"] is None
+                    assert activity["coverage"] == "insufficient"
+                    assert activity["unavailable_reason"] == "ACCOUNT_ACTIVITY_UNVERIFIED"
+                    assert activity["successful_executions"] is None
+                    assert item["verified_equity_dates"] == [day.isoformat() for day in days]
                     assert item["qd_scoring"]["score"] is not None
-                    assert item["qd_scoring"]["inputs"]["activity"] == activity["activity"]
+                    assert item["qd_scoring"]["inputs"]["activity"] is None
+                    assert item["qd_scoring"]["inputs"]["win_rate_pct"] is None
                 completed = execute(factor_job)
                 assert (completed["state"], completed["evaluation_calls"]) == ("succeeded", 1), completed
                 item, = results(factor_job)
@@ -698,6 +700,13 @@ def test_spawn_walkforward_reuses_shared_matrix_across_folds(tmp_path):
     assert result["worker"]["worker_exitcode"] == 0
 
 
+def _mining_generation(data_dir):
+    from app.repository import DataStore, KlineRepository
+    from app.services.mining_schedule import build_data_fingerprint
+
+    return build_data_fingerprint(KlineRepository(DataStore(data_dir)), None, {"asset_type": "stock"})["generation"]
+
+
 def test_spawn_mining_writes_four_artifacts_and_returns_compact_summary(tmp_path):
     start = date(2023, 1, 2)
     data_dir = tmp_path / "data"
@@ -722,7 +731,7 @@ def test_spawn_mining_writes_four_artifacts_and_returns_compact_summary(tmp_path
             "max_finalists": 2,
             "require_regime": False,
         },
-        {"generation": get_enriched_generation(data_dir, "stock")},
+        {"generation": _mining_generation(data_dir)},
         run_id="spawn_mining",
     )
     payload = {
@@ -779,7 +788,7 @@ def test_spawn_custom_factor_mining_and_promote_candidate(tmp_path):
         "forward_horizon": 1, "commission_pct": 0.0, "stamp_tax_pct": 0.0,
         "slippage_bps": 0.0, "max_combination_factors": 1, "beam_width": 2,
         "max_finalists": 2, "require_regime": False,
-    }, {"generation": get_enriched_generation(data_dir, "stock"), "factors": snapshot}, run_id="custom_mining")
+    }, {"generation": _mining_generation(data_dir), "factors": snapshot}, run_id="custom_mining")
     store.transition_status(manifest["run_id"], "running")
     result = run_worker_task(make_worker_task("mining", data_dir, {
         "run_id": manifest["run_id"], "request": manifest["request"],
@@ -832,7 +841,7 @@ def test_spawn_mining_benchmarks_strategy_on_every_outer_fold(tmp_path):
             "max_finalists": 2,
             "require_regime": False,
         },
-        {"generation": get_enriched_generation(data_dir, "stock")},
+        {"generation": _mining_generation(data_dir)},
         run_id="spawn_mining_benchmark",
     )
     payload = {
@@ -865,12 +874,13 @@ def test_spawn_mining_benchmarks_strategy_on_every_outer_fold(tmp_path):
     assert "existing_strategy" in candidates["kind"].to_list()
 
 
-def test_spawn_mining_rejects_generation_change_after_queue(tmp_path):
+@pytest.mark.parametrize("change", ["enriched", "shares"])
+def test_spawn_mining_rejects_generation_change_after_queue(tmp_path, change):
     start = date(2023, 1, 2)
     data_dir = tmp_path / "data"
     _write_mining_market_data(data_dir, start)
     store = MiningRunStore(data_dir)
-    queued_generation = get_enriched_generation(data_dir, "stock")
+    queued_generation = _mining_generation(data_dir)
     manifest = store.create(
         {
             "factor_names": ["turnover_rate"],
@@ -893,7 +903,14 @@ def test_spawn_mining_rejects_generation_change_after_queue(tmp_path):
         {"generation": queued_generation},
         run_id="stale_generation_mining",
     )
-    bump_enriched_generation(data_dir, "stock")
+    if change == "enriched":
+        bump_enriched_generation(data_dir, "stock")
+    else:
+        path = data_dir / "financials" / "shares" / "part.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame({"symbol": ["600000.SH"], "period_end": [start], "announce_date": [start],
+                      "total_shares": [100.0], "float_shares": [80.0]}).write_parquet(path)
+    assert _mining_generation(data_dir) != queued_generation
     payload = {
         "run_id": manifest["run_id"],
         "request": manifest["request"],
@@ -1094,7 +1111,7 @@ def _queue_mining_run(data_dir, start: date, run_id: str) -> dict:
             "max_finalists": 2,
             "require_regime": False,
         },
-        {"generation": get_enriched_generation(data_dir, "stock")},
+        {"generation": _mining_generation(data_dir)},
         run_id=run_id,
     )
     return {

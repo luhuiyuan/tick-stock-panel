@@ -148,6 +148,8 @@ export function startBacktest(params: {
   regime_filter?: { states?: string[]; min_score?: number } | null
   entry_filters?: EntryFilters
   filter_data_version?: string
+  audit_future_leak?: boolean
+  /** 重跑标记。每次主动提交生成请求编号，预检、重连和取消共用同一编号。 */
   force?: boolean
 }): void {
   stopPolling()
@@ -187,6 +189,7 @@ export function startBacktest(params: {
     regime_filter: params.regime_filter ?? undefined,
     entry_filters: params.entry_filters,
     filter_data_version: params.filter_data_version,
+    audit_future_leak: params.audit_future_leak,
   }
   Object.keys(config).forEach(k => config[k] === undefined && delete config[k])
 

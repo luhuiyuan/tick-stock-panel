@@ -5,7 +5,13 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 import polars as pl
-from tivelo_backtest.research.scoring import factor_cache_formula
+from tivelo_backtest.research.scoring import (  # noqa: F401
+    _daily_change_expr,
+    _ratio,
+    _relative,
+    _rolling_corr_expr,
+    factor_cache_formula,
+)
 from tivelo_backtest.research.scoring import scoring_value_expr as research_scoring_value_expr
 
 from app.factors.registry import factor_calculation_order, factor_warmup_bars
@@ -284,30 +290,6 @@ def scoring_value_expr(columns: Collection[str], name: str) -> pl.Expr | None:
     return None
 
 
-def _daily_change_expr() -> pl.Expr:
-    previous = pl.col("close").shift(1)
-    return _ratio(pl.col("close"), previous) - 1.0
-
-
-def _rolling_corr_expr(
-    left: pl.Expr, right: pl.Expr, product: pl.Expr, window: int
-) -> pl.Expr:
-    """Pearson correlation over a rolling window, matching the matrix kernel formula."""
-    mean_left = left.rolling_mean(window, min_samples=window)
-    mean_right = right.rolling_mean(window, min_samples=window)
-    mean_product = product.rolling_mean(window, min_samples=window)
-    mean_left_sq = (left * left).rolling_mean(window, min_samples=window)
-    mean_right_sq = (right * right).rolling_mean(window, min_samples=window)
-    covariance = mean_product - mean_left * mean_right
-    variance_left = mean_left_sq - mean_left * mean_left
-    variance_right = mean_right_sq - mean_right * mean_right
-    return pl.when(
-        (variance_left > 0) & (variance_right > 0)
-    ).then(
-        covariance / (variance_left * variance_right).sqrt()
-    ).otherwise(None)
-
-
 def materialize_scoring_columns(
     frame: pl.DataFrame,
     names: Collection[str],
@@ -434,13 +416,3 @@ def _materialize_scoring_layer(frame: pl.DataFrame, names: Collection[str]) -> p
             expression = pl.when(validity(json.loads(spec.data_contract_json)) & expression.is_finite()).then(expression).otherwise(None)
         expressions.append(expression.alias(name))
     return frame.with_columns(expressions) if expressions else frame
-
-
-def _ratio(numerator: pl.Expr, denominator: pl.Expr) -> pl.Expr:
-    return pl.when(denominator.is_not_null() & (denominator != 0)).then(
-        numerator / denominator
-    ).otherwise(None)
-
-
-def _relative(numerator: pl.Expr, denominator: pl.Expr) -> pl.Expr:
-    return _ratio(numerator, denominator) - 1.0

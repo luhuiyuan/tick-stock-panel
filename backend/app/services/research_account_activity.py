@@ -1,11 +1,8 @@
 """Project same-run Matrix evidence onto a frozen daily research window."""
 from dataclasses import asdict
 
-from tivelo_backtest.legacy.simulator import AccountActivity
-
-
 def project_account_activity(
-    evidence: AccountActivity | None, *, start: str, end: str, expected_dates: tuple[str, ...],
+    evidence, *, start: str, end: str, expected_dates: tuple[str, ...],
 ) -> dict:
     """The caller supplies the frozen evaluation axis, never derives it from fills."""
     expected = tuple(day for day in expected_dates if start <= day <= end)

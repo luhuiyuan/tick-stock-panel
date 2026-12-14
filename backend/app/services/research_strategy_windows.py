@@ -99,7 +99,10 @@ def window_score(row, window, objective, *, sliced=False):
     else:
         activity = {**activity, 'start': start, 'end': end}
     boundary = prior[-1] if prior else initial
-    score = score_account(objective, equity, boundary, activity, include_boundary_return=sliced)
+    axis = row.get('verified_equity_dates')
+    expected = None if axis is None else [d for d in axis if start <= d <= end]
+    score = score_account(objective, equity, boundary, activity, include_boundary_return=sliced,
+                          expected_dates=expected)
     return {**score, 'account_path': 'continuous_slice' if sliced else 'independent_start',
             'boundary_equity': boundary, 'opening_positions': opening_positions, 'account_activity': activity}
 

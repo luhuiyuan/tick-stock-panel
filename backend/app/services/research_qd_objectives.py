@@ -12,11 +12,14 @@ from statistics import mean, pstdev
 RULES_VERSION = 'qd-0b88f90c-tsp-account-full-v1'
 
 
+EQUITY_RULES_VERSION = 'tsp-upstream-equity-full-v1'
+
+
 def _sigmoid(x):
     return 1.0 / (1.0 + exp(-max(-30.0, min(30.0, x))))
 
 
-def score_account(objective, equity, initial, activity, *, include_boundary_return=False):
+def score_account(objective, equity, initial, activity, *, include_boundary_return=False, expected_dates=None):
     base = {
         'objective': objective, 'rules_version': RULES_VERSION, 'direction': 'maximize',
         'equity_basis': 'tsp_matrix_account_daily_net_equity',
@@ -26,15 +29,19 @@ def score_account(objective, equity, initial, activity, *, include_boundary_retu
                   'score': 'percentage_points' if objective == 'return' else 'qd_objective_points'},
         'inputs': None, 'score': None,
     }
-    if activity['coverage'] != 'complete':
+    equity_only = expected_dates is not None and objective in ('return', 'drawdown')
+    if equity_only:
+        base['rules_version'] = EQUITY_RULES_VERSION
+        base['equity_basis'] = 'upstream_account_daily_net_equity'
+    if not equity_only and activity['coverage'] != 'complete':
         return {**base, 'unavailable_reason': 'ACCOUNT_ACTIVITY_UNVERIFIED'}
-    if ([row['date'] for row in equity] != activity['dates']
+    if ([row['date'] for row in equity] != list(expected_dates if equity_only else activity['dates'])
             or not isinstance(initial, (int, float)) or not isfinite(initial) or initial <= 0):
         return {**base, 'unavailable_reason': 'ACCOUNT_EQUITY_UNVERIFIED'}
     values = [row.get('value') for row in equity]
     if len(values) < 2 or any(type(v) not in (float, int) or not isfinite(v) or v <= 0 for v in values):
         return {**base, 'unavailable_reason': 'ACCOUNT_EQUITY_UNVERIFIED'}
-    sells = [event for event in activity['events'] if event['kind'] == 'sell']
+    sells = [] if equity_only else [event for event in activity['events'] if event['kind'] == 'sell']
     if any(type(event.get('pnl_amount')) not in (float, int) or not isfinite(event['pnl_amount']) for event in sells):
         return {**base, 'unavailable_reason': 'ACCOUNT_CLOSURE_UNVERIFIED'}
     ret = (values[-1] / initial - 1.0) * 100.0
@@ -52,7 +59,7 @@ def score_account(objective, equity, initial, activity, *, include_boundary_retu
     inputs = {'return_pct': ret, 'max_drawdown_pct': drawdown, 'sharpe': sharpe, 'periods_per_year': 252,
               'sharpe_std_ddof': 0, 'sample_count': len(values), 'activity': active,
               'closed_trades': activity['closed_trades'], 'successful_executions': activity['successful_executions'],
-              'win_rate_pct': 100.0 * sum(event['pnl_amount'] > 0 for event in sells) / len(sells) if sells else 0.0}
+              'win_rate_pct': None if equity_only else 100.0 * sum(event['pnl_amount'] > 0 for event in sells) / len(sells) if sells else 0.0}
     if objective == 'return':
         score = ret
     elif objective == 'drawdown':

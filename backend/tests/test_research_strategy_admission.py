@@ -166,7 +166,7 @@ def test_first_limit_up_baseline_only_freezes_one_config(tmp_path, monkeypatch):
                                                                       'snapshot_id': 'b' * 64})
     monkeypatch.setattr(native, '_instrument_rows', lambda *_: [{'symbol': '600000.SH', 'name': '普通股票',
                                                                'listing_date': '2000-01-01'}])
-    payload = adapter._capture({**inputs.model_dump(exclude_none=True), 'candidates': []}, inputs, source, None)
+    payload = adapter._capture({**inputs.model_dump(exclude_none=True), 'candidates': [], 'objective': 'return'}, inputs, source, None)
     assert len(payload['configs']) == 1
     assert payload['share_history']['records'][0]['total_shares'] == 100.
     assert payload['share_history']['sha256'] == native.json_digest(payload['share_history']['records'])

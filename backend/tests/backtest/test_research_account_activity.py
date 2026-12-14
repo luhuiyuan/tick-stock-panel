@@ -6,7 +6,6 @@ import numpy as np
 import polars as pl
 import pytest
 from tivelo_backtest.legacy.simulator import (
-    AccountActivity,
     LegacySimulator,
     MatcherConfig,
     SimulationOptions,
@@ -14,6 +13,14 @@ from tivelo_backtest.legacy.simulator import (
 from tivelo_backtest.research.matrix import build_market_matrix
 
 from app.services.research_account_activity import project_account_activity
+
+# These integration cases require an upstream same-run account event sink.
+from tivelo_backtest.legacy import simulator
+
+if not hasattr(simulator, "AccountActivity") or "activity_sink" not in SimulationOptions.__dataclass_fields__:
+    pytest.skip("Tivelo does not expose same-run account activity", allow_module_level=True)
+
+AccountActivity = simulator.AccountActivity
 
 DAYS = [date(2025, 1, day) for day in (2, 3, 6, 7)]
 AXIS = tuple(map(str, DAYS))

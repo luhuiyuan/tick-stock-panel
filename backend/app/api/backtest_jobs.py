@@ -205,6 +205,7 @@ def _build_strategy_config(payload: dict[str, Any]) -> tuple[Any, bool]:
         snapshot=snapshot_ref,
         entry_filters=entry_filters,
         filter_data_version=payload.get("filter_data_version"),
+        audit_future_leak=payload.get("audit_future_leak") is not False,
     )
     return cfg, snapshot_ref is not None
 

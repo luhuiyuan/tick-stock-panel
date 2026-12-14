@@ -102,6 +102,10 @@ def test_main_middleware_and_shared_owner(isolated, tmp_path, monkeypatch):  # n
             assert caps['submission_enabled'] and caps['execution_advertised']
             rejected = client.post(f'{EXTERNAL}/preflight', headers=headers, json=factor)
             assert rejected.status_code == 422 and rejected.json()['detail']['code'] == 'RESEARCH_CALENDAR_UNVERIFIED'
+            balanced = client.post(f'{EXTERNAL}/preflight', headers=headers, json={**strategy, 'objective': 'balanced'})
+            assert balanced.status_code == 422
+            assert balanced.json()['detail']['missing'] == ['account_activity']
+            strategy['objective'] = 'return'
             plan = client.post(f'{EXTERNAL}/preflight', headers=headers, json=strategy)
             assert plan.status_code == 200, plan.text
             assert store.pending_count() == 0 and not calls

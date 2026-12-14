@@ -30,9 +30,11 @@ def install_pipeline_caches(monkeypatch) -> list[dict]:
     from app.strategy import custom_signals
 
     sigs = load_seed_definitions()
+    catalog = {sig["id"]: sig for sig in sigs}
+    monkeypatch.setattr(custom_signals, "_catalog_cache", catalog)
     prev_fields = custom_signals.prev_day_fields(sigs)
     monkeypatch.setattr(
-        pipeline, "_custom_signal_exprs", custom_signals.build_expressions(sigs)
+        pipeline, "_custom_signal_exprs", custom_signals.build_expressions(sigs, catalog=catalog)
     )
     monkeypatch.setattr(
         pipeline,

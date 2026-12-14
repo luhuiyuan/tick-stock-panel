@@ -67,8 +67,9 @@ def test_profiles_enforce_hard_limits_and_are_json_serializable():
     assert NestedValidationConfig.strict().outer_train_bars == 756
     assert json.loads(request.to_json())["factor_names"] == ["good", "noise"]
     assert asdict(request)["validation"]["purge_bars"] == 30
+    assert MiningBudget(max_factors=320).max_factors == 320
     with pytest.raises(ValueError, match="max_factors"):
-        MiningBudget(max_factors=49)
+        MiningBudget(max_factors=321)
     with pytest.raises(ValueError, match="beam_width"):
         MiningBudget(beam_width=33)
     with pytest.raises(ValueError, match="max_trials"):
