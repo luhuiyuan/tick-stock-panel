@@ -18,7 +18,7 @@ from app.backtest.matrix import valid_shift as shift
 META = {
     "id": "custom_consecutive_limit_ups_v2",
     "name": "连板股·改进版",
-    "description": "连板数2~4板追涨, 跌破MA10次日确认退出(可关), 5%止损; 移动止损/回撤止盈默认空, 可自行配置",
+    "description": "连板数2~4板强势延续, 跌破MA10次日确认退出(可关), 5%止损; 移动止损/回撤止盈默认空, 可自行配置",
     "tags": ["涨停", "连板"],
     "asset_types": ["stock"],
     "timeframes": ["1d"],

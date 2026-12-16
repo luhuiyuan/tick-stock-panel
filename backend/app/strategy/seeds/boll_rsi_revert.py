@@ -12,7 +12,7 @@ from app.backtest.swing_rules import mean_reversion_masks
 META = {
     "id": "boll_rsi_revert",
     "name": "布林RSI均值回归",
-    "description": "RSI 低于 30 且收盘在布林下轨之下买入，回到中轨或 RSI 高于 70 卖出",
+    "description": "RSI 低于 30 且收盘在布林下轨之下入场，回到中轨或 RSI 高于 70 出场",
     "tags": ["均值回归", "布林", "RSI"],
     "asset_types": ["stock", "etf"],
     "timeframes": ["1d"],

@@ -742,6 +742,7 @@ class StrategyBacktestConfig:
     # entry_signals 的旧字段隐式改变既有策略语义。
     entry_signal_logic: Literal["or", "and"] = "or"
     audit_future_leak: bool = True
+    entry_execution: Literal["post_auction"] | None = None
 
     def __post_init__(self) -> None:
         if self.entry_signal_logic not in ("or", "and"):
@@ -1616,6 +1617,22 @@ class StrategyBacktestService:
         except ValueError as e:
             return _err(str(e))
 
+        opening_order = s.meta.get("entry_execution") == "post_auction"
+        if opening_order:
+            from app.strategy_library import required_adapter
+
+            try:
+                execution = required_adapter(s)
+            except ValueError as exc:
+                return _err(str(exc))
+            opening = execution.opening()
+
+            if config.snapshot is not None or prepared is not None or prepared_panel is not None:
+                return _err("09:26 竞价策略需要单次回测读取本地竞价与分钟数据")
+            if config.minute_fill or config.position_policy or (config.entry_filters and config.entry_filters.enabled):
+                return _err("09:26 竞价策略使用固定开盘限价成交，当前分钟成交、扩展过滤或仓位策略不可用")
+            config = replace(config, entry_execution="post_auction", entry_fill="open_t", exit_fill="open_t+1")
+
         dynamic = config.price_basis == "dynamic"
         if dynamic:
             from app.backtest import dynamic_daily
@@ -1706,6 +1723,11 @@ class StrategyBacktestService:
         basic_filter = _basic_filter_for_asset(
             self._effective_basic_filter(s, overrides), config.asset_type
         )
+        if opening_order:
+            try:
+                basic_filter = opening.order_basic_filter(s, overrides)
+            except ValueError as exc:
+                return _err(str(exc))
         if research_scope and basic_filter.get("enabled", True) and basic_filter.get("exclude_st"):
             research_scope["st_filter"] = "current_name"
             research_scope["warning"] += " 本次额外启用了当前名称过滤, 不能解释为历史 ST 资格筛选。"
@@ -1768,6 +1790,10 @@ class StrategyBacktestService:
         take_profit_mode = str(raw_tp_mode)
         if take_profit_mode not in ("intraday", "close"):
             return _err(f"不支持的止盈触发模式 {take_profit_mode!r}, 仅支持 intraday / close")
+        if opening_order and any(value is not None for value in (
+            stop_loss, take_profit, trailing_stop, trailing_take_profit_activate, trailing_take_profit_drawdown,
+        )):
+            return _err("09:26 竞价策略使用到期当日开盘退出，当前日内止盈止损不可用")
         score_min, score_max = self._normalize_score_range(
             overrides.get("score_min"),
             overrides.get("score_max"),
@@ -1821,7 +1847,7 @@ class StrategyBacktestService:
                 feature_plan = StrategyDependencyResolver().resolve(
                     s,
                     params=params,
-                    basic_filter=basic_filter,
+                    basic_filter={} if opening_order else basic_filter,
                     entry_signals=entry_signals,
                     exit_signals=exit_signals,
                     overrides=overrides,
@@ -2399,22 +2425,40 @@ class StrategyBacktestService:
         else:
             if panel is None or formal_range is None:
                 return _err("非矩阵策略不能使用共享基础矩阵")
-            try:
-                panel, candidate_mask, entry_mask, raw_exit_mask = self._evaluate_panel_decisions(
-                    panel, s, params, overrides, basic_filter, entry_signals, exit_signals,
-                    entry_signal_logic=config.entry_signal_logic,
-                    factor_snapshot=factor_snapshot,
+            if opening_order:
+                opening_auction = execution.opening_match()
+                days = panel["date"].filter(formal_range).unique().sort().to_list()
+                opening_security_status = opening_auction.OpeningSecurityStatus(self.engine.repo.store.data_dir)
+                opening_orders, opening_coverage = opening_auction.plan_orders(
+                    self.engine.repo.store.data_dir, days, s, params, basic_filter, cancel_event,
+                    security_status=opening_security_status,
                 )
-            except ValueError as exc:
-                return _err(str(exc))
+                panel, candidate_mask, entry_mask, raw_exit_mask = opening_auction.panel_decisions(panel, opening_orders)
 
+                def audit_decisions(data):
+                    return self._decision_frame(*opening_auction.panel_decisions(data, opening_orders))
+
+                if evidence is not None:
+                    evidence.record_frame("post_auction_order_inputs", opening_orders)
+            else:
+                try:
+                    panel, candidate_mask, entry_mask, raw_exit_mask = self._evaluate_panel_decisions(
+                        panel, s, params, overrides, basic_filter, entry_signals, exit_signals,
+                        entry_signal_logic=config.entry_signal_logic,
+                        factor_snapshot=factor_snapshot,
+                    )
+                except ValueError as exc:
+                    return _err(str(exc))
+
+                def audit_decisions(data):
+                    return self._decision_frame(*self._evaluate_panel_decisions(
+                        data, s, params, overrides, basic_filter, entry_signals, exit_signals,
+                        entry_signal_logic=config.entry_signal_logic,
+                    ))
             if evidence is not None:
                 evidence.check_panel(
                     self._decision_frame(panel, candidate_mask, entry_mask, raw_exit_mask),
-                    lambda data: self._decision_frame(*self._evaluate_panel_decisions(
-                        data, s, params, overrides, basic_filter, entry_signals, exit_signals,
-                        entry_signal_logic=config.entry_signal_logic,
-                    )),
+                    audit_decisions,
                 )
             formal_candidate_mask = candidate_mask & formal_range
             entry_mask = entry_mask & formal_range
@@ -2460,6 +2504,11 @@ class StrategyBacktestService:
                 except ValueError as exc:
                     return _err(str(exc))
             if not entry_mask.any():
+                if opening_order and days and all(
+                    str(day) in opening_coverage["missing_status_dates"] or str(day) in opening_coverage["missing_auction_dates"]
+                    for day in days
+                ):
+                    return _err("所选日期缺少历史 ST／退市状态或正式竞价归档")
                 return _err("在指定区间内未产生买入信号")
 
             sim_range = self._date_range_mask(panel, config.start, sim_end)
@@ -2539,6 +2588,28 @@ class StrategyBacktestService:
                 return _err(str(exc))
             finally:
                 del dynamic_quotes
+        if opening_order:
+            t_opening = time.perf_counter()
+            try:
+                market_matrix, opening_fills, eligible_orders = opening_auction.match_opening_orders(
+                    market_matrix, opening_orders, self.engine.repo,
+                    max_orders=config.max_positions if config.mode == "position" else None,
+                    slippage_bps=config.slippage_bps,
+                    security_status=opening_security_status,
+                )
+            except ValueError as exc:
+                return _err(str(exc))
+            if evidence is not None:
+                evidence.record_frame("continuous_open_order_outcomes", opening_fills)
+                evidence.record_frame("opening_security_status", opening_security_status.snapshot())
+            opening_coverage.update(
+                eligible=eligible_orders,
+                submitted=opening_fills.height,
+                fillable=opening_fills.filter(pl.col("status") == "fillable").height,
+                above_limit=opening_fills.filter(pl.col("status") == "above_limit").height,
+                missing_opening_minute=opening_fills.filter(pl.col("status") == "missing_opening_minute").height,
+            )
+            timing_ms["opening_orders"] = round((time.perf_counter() - t_opening) * 1000, 1)
         if prepared is None and prepared_panel is None and getattr(self.engine, "_evidence", None) is not None:
             gc.collect()
         t_sim = time.perf_counter()
@@ -2560,7 +2631,7 @@ class StrategyBacktestService:
         elif config.mode == "full":
             result = self.engine.simulate_independent_market_matrix(
                 market_matrix,
-                raw_candidates,
+                opening_coverage["fillable"] if opening_order else raw_candidates,
                 matcher_config,
                 progress_cb,
                 cancel_event,
@@ -2600,6 +2671,10 @@ class StrategyBacktestService:
                 return _err(str(exc))
             result.stats["execution_price_basis"] = "raw_daily"
             result.stats["signal_price_basis"] = "effective_date_reconstruction"
+        if opening_order:
+            result.stats["execution_price_basis"] = "first_continuous_minute_open"
+            result.stats["signal_price_basis"] = "official_auction_and_prior_daily"
+            result.stats["opening_orders"] = opening_coverage
 
         timing_ms["total"] = round((time.perf_counter() - t0) * 1000, 1)
         result.stats["timing_ms"] = timing_ms
@@ -2687,7 +2762,7 @@ class StrategyBacktestService:
             drawdown_curve=result.drawdown_curve if result_policy.include_curves else [],
             benchmark_curve=benchmark_curve,
             trades=(
-                [self._trade_to_dict(t) for t in result.trades]
+                [self._trade_to_dict(t, opening=opening if opening_order else None) for t in result.trades]
                 if result_policy.include_trades
                 else []
             ),
@@ -2842,6 +2917,50 @@ class StrategyBacktestService:
         if config.exit_fill == "signal_next_minute":
             return _err("分钟策略回测暂不支持「信号触发卖出」离场口径")
 
+        next_limit = s.meta.get("minute_entry") == "next_minute_limit"
+        minute_exit = s.meta.get("minute_exit")
+        from app.strategy_library import adapter as strategy_adapter
+
+        execution = strategy_adapter(s)
+        if execution:
+            try:
+                execution.validate_exit(s.meta, max_hold_days)
+            except ValueError as exc:
+                return _err(str(exc))
+        if minute_exit:
+            if not execution or not next_limit:
+                return _err("当前策略未安装对应的分钟退出扩展")
+            if hold_limit_up or any(x is not None for x in (
+                stop_loss, take_profit, trailing_stop, trailing_take_profit_activate, trailing_take_profit_drawdown,
+            )):
+                return _err("动态分钟卖点不叠加日线止盈止损或涨停锁仓，请关闭后重试")
+            if config.position_sizing == "policy" or config.position_policy or config.regime_filter:
+                return _err("动态分钟卖点不支持自定义仓位策略或市场环境过滤")
+        if next_limit:
+            if config.exit_fill != "open_t+1" and not minute_exit:
+                return _err("下一分钟限价策略请使用开盘退出口径")
+            # 常规限价策略在开盘退出。动态策略用内置分钟卖点，期限决定是否允许续持。
+            if max_hold_days is None:
+                max_hold_days = s.max_hold_days
+            if type(max_hold_days) is not int or max_hold_days < 1:
+                return _err("下一分钟限价策略的最长持仓天数必须为正整数")
+            if config.symbols:
+                return _err("限价策略需要全市场分钟行情，请选择全部 A 股")
+            cap = s.meta.get("minute_position_limit")
+            if cap not in (1, 2) or config.max_positions < 1:
+                return _err("请检查限价策略的最大持仓数")
+            capacity = min(config.max_positions, cap, int(params.get("max_picks", cap)))
+            if capacity < 1:
+                return _err("每日候选名额至少为 1")
+            if "max_picks" in params:
+                params = {**params, "max_picks": capacity}
+            # Preserve the configured per-slot budget when the strategy uses
+            # fewer slots. Otherwise one pick takes the entire account.
+            config = replace(
+                config, max_positions=capacity, params=params,
+                max_exposure_pct=config.max_exposure_pct * capacity / config.max_positions,
+            )
+
         minute_days = self.engine.repo.list_minute_dates(config.start, config.end, "stock")
         if not minute_days:
             earliest = self.engine.repo.earliest_minute_date()
@@ -2868,20 +2987,24 @@ class StrategyBacktestService:
         inputs = getattr(self.engine, "_entry_data", None)
         dynamic = config.price_basis == "dynamic"
         try:
+            panel_symbols = config.symbols
+            if next_limit and execution:
+                # Determine the universe before replay, independent of later signals.
+                panel_symbols = execution.minute_symbols(s.meta, self.engine.repo.store.data_dir)
             if inputs is not None:
-                inputs.set_scope(load_start, load_end, config.symbols)
+                inputs.set_scope(load_start, load_end, panel_symbols)
             if dynamic:
                 from app.backtest import dynamic_daily
 
                 if progress_cb is not None:
                     progress_cb({"phase": "dynamic_prepare", "day": 0, "total": 0, "date": str(config.start)})
                 panel = dynamic_daily.load_minute_panel(
-                    self.engine, config.symbols, load_start, load_end, feature_plan,
+                    self.engine, panel_symbols, load_start, load_end, feature_plan,
                     evidence=evidence, cancel_event=cancel_event,
                 )
             else:
                 panel = self.engine.load_panel_for_backtest(
-                    config.symbols, load_start, load_end, feature_plan, asset_type="stock",
+                    panel_symbols, load_start, load_end, feature_plan, asset_type="stock",
                     **({"price_basis": config.price_basis} if config.price_basis == "hfq" else {}),
                     **({"evidence": evidence} if evidence is not None else {}),
                 )
@@ -2915,7 +3038,7 @@ class StrategyBacktestService:
             position_sizing=config.position_sizing,
             position_policy_compute=position_policy_compute,
             position_policy_params=position_policy_params,
-            # 分钟策略的成交价由 entry_price_override 提供 (触发分钟收盘价),
+            # 分钟策略的成交价由 entry_price_override 提供 (分钟收盘或核验后的限价),
             # 不再叠加日线口径的分钟成交细化。
             minute_fill=False,
             hold_limit_up=hold_limit_up,
@@ -2923,11 +3046,16 @@ class StrategyBacktestService:
         )
 
         adapter = MinuteSignalReplayer(self.engine, self.strategy_engine)
+        runner = minute_strategy.run_minute_backtest
+        details = {}
+        if minute_exit:
+            runner = execution.minute_runner(self.engine.repo, params, details, evidence)
         try:
-            run = minute_strategy.run_minute_backtest(
+            run = runner(
                 panel, matcher_config,
                 start=config.start, end=config.end, simulation_end=sim_end, mode=config.mode,
                 progress_cb=progress_cb, cancel_event=cancel_event, options=result_policy.simulation_options(),
+                exit_on_entry_seal=next_limit and bool(s.meta.get("exit_on_entry_seal")),
                 observe_panel=(
                     (lambda frame: evidence.record_frame("minute_daily_features", frame))
                     if evidence is not None else None
@@ -3018,12 +3146,19 @@ class StrategyBacktestService:
             trigger = trigger_times.get(key)
             if trigger:
                 trade["entry_date"] = f"{entry_text[:10]} {trigger}"
+            if minute_exit:
+                trade.update(details[key])
 
+        effective_config = self._config_to_dict(config)
+        if minute_exit:
+            effective_config.update(minute_exit=minute_exit, timing_mode="custom")
+            if strategy_info:
+                strategy_info["minute_exit"] = minute_exit
         selected_stats = result_policy.select_stats(result.stats)
         elapsed = (time.perf_counter() - t0) * 1000
         return StrategyBacktestResult(
             run_id=run_id,
-            config=self._config_to_dict(config),
+            config=effective_config,
             stats=selected_stats,
             equity_curve=result.equity_curve if result_policy.include_curves else [],
             drawdown_curve=result.drawdown_curve if result_policy.include_curves else [],
@@ -3639,7 +3774,14 @@ class StrategyBacktestService:
         return normalized
 
     @staticmethod
-    def _trade_to_dict(t) -> dict:
+    def _trade_to_dict(t, *, opening=None) -> dict:
+        if opening:
+            opening_times = {
+                "entry_signal_time": opening.REPORT_AT.isoformat(timespec="minutes"),
+                "entry_fill_time": opening.ENTRY_AT.isoformat(timespec="minutes"),
+            }
+        else:
+            opening_times = {}
         return {
             "symbol": t.symbol,
             "name": t.name,
@@ -3663,6 +3805,7 @@ class StrategyBacktestService:
             "entry_signal_id": getattr(t, "entry_signal_id", None),
             "exit_signal_id": getattr(t, "exit_signal_id", None),
             "center_reference": getattr(t, "center_reference", None),
+            **opening_times,
         }
 
     @staticmethod
@@ -3685,6 +3828,7 @@ class StrategyBacktestService:
             "entry_fill": c.entry_fill,
             "exit_fill": c.exit_fill,
             "entry_signal_logic": c.entry_signal_logic,
+            **({"entry_execution": c.entry_execution} if c.entry_execution else {}),
             "timing_mode": (
                 "strict"
                 if c.entry_fill == "open_t+1" and c.exit_fill == "open_t+1"

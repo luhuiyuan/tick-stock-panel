@@ -18,8 +18,8 @@ from app.backtest.matrix import valid_shift as shift
 META = {
     "id": "custom_ma75_kdj_oversold",
     "name": "MA75+KDJ超卖",
-    "description": "收盘价站上MA75 + KDJ的J值<25 + 涨跌幅在[下限,上限]以内 + 总市值>30亿 + 近X日有过放量大涨阳线(涨幅>下限+量≥N倍+上影线小), 中期趋势上方超卖低吸",
-    "tags": ["超卖", "KDJ", "均线", "低吸"],
+    "description": "收盘价站上MA75 + KDJ的J值<25 + 涨跌幅在[下限,上限]以内 + 总市值>30亿 + 近X日有过放量大涨阳线(涨幅>下限+量≥N倍+上影线小), 中期趋势上方超卖低接",
+    "tags": ["超卖", "KDJ", "均线", "低接"],
     "asset_types": ["stock"],
     "timeframes": ["1d"],
     "basic_filter": {

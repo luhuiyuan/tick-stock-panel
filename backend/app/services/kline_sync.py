@@ -71,8 +71,8 @@ def _log_cap_unavailable(cap_id: str, action: str) -> None:
         label = cap_id
     logger.info("%s 跳过: %s 不可用", action, label)
 
-def _atomic_write_parquet(df: pl.DataFrame, out) -> None:
-    atomic_write_parquet(df, out)
+def _atomic_write_parquet(df: pl.DataFrame, out, *, metadata: dict[str, str] | None = None) -> None:
+    atomic_write_parquet(df, out, metadata=metadata)
 
 
 # 标准列(无论 SDK 返回什么形状,我们把它规范成这套)
@@ -661,8 +661,19 @@ def _align_adj_factor_frame(df: pl.DataFrame) -> pl.DataFrame:
     return df.select(["symbol", "trade_date", "ex_factor", *ADJ_DETAIL_COLS])
 
 
-def _merge_adj_factor_store(out: Path, new_data: pl.DataFrame, *, write_lock=None) -> tuple[int, list[str]]:
-    """Merge adj_factor with an optimistic snapshot and atomic publication."""
+def _merge_adj_factor_store(
+    out: Path, new_data: pl.DataFrame, *, write_lock=None, metadata: dict[str, str] | None = None,
+) -> tuple[int, list[str]]:
+    """合并写入 adj_factor 的 all.parquet, 返回 (新增行数, 因子发生变化的 symbol 列表)。
+
+    how="diagonal" 兼容存量三列 schema (旧行明细自动为 null);
+    unique keep="last" → 重复 (symbol, trade_date) 以本次同步为准,
+    重跑一次同步即完成存量数据的明细回填。
+
+    变化判定只看 ex_factor (新键 + 因子值差异 > 1e-9): 仅明细列回填
+    (dividend/prev_close 等补 null) 不改变复权价格 → 不计入变化列表,
+    enriched 局部重算因此不会被明细回填触发全市场重算。
+    """
     out.parent.mkdir(parents=True, exist_ok=True)
     new_data = _align_adj_factor_frame(new_data)
     result: dict[str, object] = {"added": 0, "affected": []}
@@ -684,7 +695,7 @@ def _merge_adj_factor_store(out: Path, new_data: pl.DataFrame, *, write_lock=Non
         result["affected"] = sorted(set(diffed["symbol"].to_list()))
         return merged
 
-    optimistic_partition_write(out, build, write_lock)
+    optimistic_partition_write(out, build, write_lock, metadata=metadata)
     return int(result["added"]), list(result["affected"])
 
 
@@ -694,7 +705,8 @@ def sync_adj_factor(symbols: list[str], repo: KlineRepository,
                     start_time: datetime | None = None,
                     end_time: datetime | None = None,
                     on_chunk_done: Callable[[int, int], None] | None = None,
-                    asset_type: str = "stock") -> tuple[int, list[str]]:
+                    asset_type: str = "stock",
+                    *, metadata: dict[str, str] | None = None) -> tuple[int, list[str]]:
     """同步除权因子(Starter+)。SDK 接口:`tf.klines.ex_factors(symbols=...)`。
 
     支持增量: 传 start_time/end_time 只拉取该时间范围内的新除权事件。
@@ -732,7 +744,8 @@ def sync_adj_factor(symbols: list[str], repo: KlineRepository,
             else:
                 factor_dir = "adj_factor_etf" if asset_type == "etf" else "adj_factor"
                 added, affected = _merge_adj_factor_store(
-                    repo.store.data_dir / factor_dir / "all.parquet", new_data, write_lock=repo._write_lock
+                    repo.store.data_dir / factor_dir / "all.parquet", new_data,
+                    write_lock=repo._write_lock, metadata=metadata,
                 )
                 return added, affected
         # 自定义源未配置 adj_factor → 回退 TickFlow
@@ -764,7 +777,7 @@ def sync_adj_factor(symbols: list[str], repo: KlineRepository,
     for i, chunk in enumerate(chunks):
         sleep_between_batches(i, limit.rpm)
         try:
-            raw = _sdk_call_with_deadline(lambda: tf.klines.ex_factors(chunk, **sdk_kwargs))
+            raw = _sdk_call_with_deadline(lambda chunk=chunk: tf.klines.ex_factors(chunk, **sdk_kwargs))
             normalized = _normalize_adj_factor(raw)
             if not normalized.is_empty():
                 all_dfs.append(normalized)
@@ -785,6 +798,9 @@ def sync_adj_factor(symbols: list[str], repo: KlineRepository,
     if failed_syms:
         logger.warning("adj_factor 同步部分失败: %d/%d 标的未获取复权因子, 将保持旧复权价 (样例: %s)",
                        len(failed_syms), len(symbols), failed_syms[:10])
+        # ETF 按整个请求记录覆盖范围。部分失败不能发布新进度，否则漏掉的批次将不再补查。
+        if asset_type == "etf":
+            raise ProviderRequestError(f"ETF 复权因子获取失败，涉及 {len(failed_syms)} 只标的")
 
     if not all_dfs:
         return 0, []
@@ -792,7 +808,10 @@ def sync_adj_factor(symbols: list[str], repo: KlineRepository,
     new_data = pl.concat(all_dfs, how="diagonal_relaxed") if len(all_dfs) > 1 else all_dfs[0]
 
     factor_dir = "adj_factor_etf" if asset_type == "etf" else "adj_factor"
-    added, affected = _merge_adj_factor_store(repo.store.data_dir / factor_dir / "all.parquet", new_data, write_lock=repo._write_lock)
+    added, affected = _merge_adj_factor_store(
+        repo.store.data_dir / factor_dir / "all.parquet", new_data,
+        write_lock=repo._write_lock, metadata=metadata,
+    )
     logger.info("adj_factor merged: +%d new rows, %d changed symbols, %d fetched / %d symbols",
                 added, len(affected), new_data.height, len(symbols))
     return added, affected
@@ -1097,7 +1116,7 @@ def sync_minute_batch(
             batch_size=batch_size, rpm=rpm, count=count,
             segment_trading_days=segment_trading_days, raw_basis=raw_basis,
         ),
-        minute_client=get_client(), minute_call=_sdk_call_with_deadline,
+        minute_call=_sdk_call_with_deadline,
         minute_progress=on_chunk_done,
     )
     stream = provider.iter_minute(symbols, start_time, end_time, asset_type=asset_type)
@@ -1172,7 +1191,7 @@ def fetch_intraday_monitor_batch(
     start_time = now.replace(hour=9, minute=25, second=0, microsecond=0)
     source = support["source"]
     if source in {"custom_minute", "minute_batch"}:
-        limits = capset.limits(Cap.KLINE_MINUTE_BATCH) if capset and capset.has(Cap.KLINE_MINUTE_BATCH) else None
+        limits = resolve_limit(capset, Cap.KLINE_MINUTE_BATCH) if capset else None
         return sync_minute_batch(
             symbols, start_time=start_time, end_time=now,
             batch_size=limits.batch if limits else None,
@@ -1455,21 +1474,18 @@ def _fetch_minute_single(
     if not capset.has(Cap.KLINE_MINUTE_BY_SYMBOL):
         return pl.DataFrame()
 
-    tf = get_client()
+    # 单股也使用分钟批量端点，和同步任务共用数据源的请求预算与历史窗口。
+    from app.data_providers.tickflow_provider import TickFlowMinuteOptions, TickFlowProvider
+
+    limit = resolve_limit(capset, Cap.KLINE_MINUTE_BATCH)
+    provider = TickFlowProvider(
+        minute_options=TickFlowMinuteOptions(batch_size=1, rpm=limit.rpm, raw_basis=raw_basis),
+    )
     try:
-        raw = tf.klines.batch(
-            [symbol], period="1m",
-            start_time=_datetime_to_ms(start_time),
-            end_time=_datetime_to_ms(end_time),
-            count=10000,
-            adjust="none" if raw_basis else "forward",
-            as_dataframe=False, show_progress=False,
-        )
-    except Exception as e:
+        return provider.get_minute([symbol], start_time, end_time, asset_type=asset_type)
+    except ProviderRequestError as e:
         logger.warning("fetch_minute_single(%s, %s) failed: %s", symbol, trade_date, e)
         return pl.DataFrame()
-
-    return _normalize_minute(_compact_klines_to_df(raw, default_symbol=symbol))
 
 
 def fetch_adj_factor_single(

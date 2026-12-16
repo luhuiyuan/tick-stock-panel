@@ -25,8 +25,8 @@ import polars as pl
 META = {
     "id": "lab_volume_peak_pullback",
     "name": "放量双峰缩量企稳低吸",
-    "description": "放量冲高见量价双峰后缩量回调(回撤>=8%,破MA20), 末日止跌企稳时低吸",
-    "tags": ["放量", "冲高回落", "缩量", "企稳", "低吸", "北交所"],
+    "description": "放量冲高见量价双峰后缩量回调(回撤>=8%,破MA20), 末日止跌企稳时低接",
+    "tags": ["放量", "冲高回落", "缩量", "企稳", "低接", "北交所"],
     "asset_types": ["stock"],
     "timeframes": ["1d"],
     "params": [

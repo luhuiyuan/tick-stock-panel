@@ -162,3 +162,18 @@ def test_gf_000610_seed_preserves_existing_user_file_and_does_not_resurrect(tmp_
         path.unlink()
     assert seed_missing_builtins(tmp_path) == 0
     assert len(list(custom.glob("*.py"))) == 0
+
+
+def test_seeded_strategy_metadata_avoids_action_directives(tmp_path):
+    from app.strategy.engine import StrategyEngine
+
+    _make_upgrade_dir(tmp_path)
+    seed_missing_builtins(tmp_path)
+    engine = StrategyEngine(strategy_dirs=[tmp_path / "strategies" / "custom"])
+    banned = ("买入", "卖出", "低吸", "抄底", "追涨", "荐股")
+    for meta in engine.list_strategies():
+        desc = meta.get("description", "")
+        tags = " ".join(meta.get("tags") or ())
+        text = f"{desc} {tags}"
+        for word in banned:
+            assert word not in text, f"{meta.get('id')} 包含操作导向文案: {word}"

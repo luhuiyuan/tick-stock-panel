@@ -11,7 +11,7 @@ from app.backtest.matrix import MarketDataMatrix, SignalMatrix, make_signal_matr
 META = {
     "id": "macd_triple_top",
     "name": "日线三重顶背离",
-    "description": "日线 MACD 三段创新高、金叉 DIF 递减、回调不破零、柱面积衰减且第三顶仍新鲜。只用于选股排险，不作为买入或做空。",
+    "description": "日线 MACD 三段创新高、金叉 DIF 递减、回调不破零、柱面积衰减且第三顶仍新鲜。只用于选股排险，不作为入场或做空。",
     "tags": ["MACD", "顶背离", "日线", "选股"],
     "asset_types": ["stock"],
     "timeframes": ["1d"],

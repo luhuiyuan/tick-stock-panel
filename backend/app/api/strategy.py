@@ -187,6 +187,9 @@ def _strategy_detail(
     scoring = effective_scoring(s.meta.get("scoring"), overrides)
     scoring_directions = effective_scoring_directions(overrides, s.meta)
     params_defaults = {p["id"]: p["default"] for p in s.meta.get("params", [])}
+    max_hold_days = (overrides or {}).get("max_hold_days", s.max_hold_days)
+    if max_hold_days is None and s.meta.get("minute_entry") == "next_minute_limit":
+        max_hold_days = s.max_hold_days
 
     if overrides:
         if overrides.get("basic_filter"):
@@ -219,6 +222,13 @@ def _strategy_detail(
         "execution_backend": s.execution_backend,
         "execution_available": unavailable_reason is None,
         "execution_unavailable_reason": unavailable_reason,
+        **({
+            "minute_entry": "next_minute_limit",
+            "minute_position_limit": s.meta.get("minute_position_limit"),
+            **({"minute_exit": s.meta["minute_exit"]} if s.meta.get("minute_exit") else {}),
+            "exit_on_entry_seal": bool(s.meta.get("exit_on_entry_seal")),
+        } if s.meta.get("minute_entry") == "next_minute_limit" else {}),
+        **({"entry_execution": "post_auction"} if s.meta.get("entry_execution") == "post_auction" else {}),
         "asset_types": s.meta.get("asset_types", ["stock"]),
         "timeframes": s.meta.get("timeframes", ["1d"]),
         "version": s.meta.get("version", "1.0.0"),
@@ -246,7 +256,7 @@ def _strategy_detail(
         "trailing_stop": overrides.get("trailing_stop", getattr(s, "trailing_stop", None)) if overrides else getattr(s, "trailing_stop", None),
         "trailing_take_profit_activate": overrides.get("trailing_take_profit_activate", getattr(s, "trailing_take_profit_activate", None)) if overrides else getattr(s, "trailing_take_profit_activate", None),
         "trailing_take_profit_drawdown": overrides.get("trailing_take_profit_drawdown", getattr(s, "trailing_take_profit_drawdown", None)) if overrides else getattr(s, "trailing_take_profit_drawdown", None),
-        "max_hold_days": overrides.get("max_hold_days", s.max_hold_days) if overrides else s.max_hold_days,
+        "max_hold_days": max_hold_days,
         "cooldown_loss_streak": (overrides or {}).get("cooldown_loss_streak", s.cooldown_loss_streak),
         "cooldown_days": (overrides or {}).get("cooldown_days", s.cooldown_days),
         "order_by": s.meta.get("order_by", "score"),

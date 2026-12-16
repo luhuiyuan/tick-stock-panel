@@ -98,12 +98,13 @@ def optimistic_partition_write(
     write_lock: threading.Lock | None,
     *,
     retries: int = 3,
+    metadata: dict[str, str] | None = None,
 ) -> pl.DataFrame:
     """Merge outside the lock; validate the snapshot and publish inside it."""
     if write_lock is None:
         existing, _ = read_parquet_snapshot(path)
         merged = build(existing)
-        atomic_write_parquet(merged, path)
+        atomic_write_parquet(merged, path, metadata=metadata)
         return merged
     for _ in range(retries):
         existing, base_fp = read_parquet_snapshot(path)
@@ -111,10 +112,10 @@ def optimistic_partition_write(
         with write_lock:
             if parquet_fingerprint(path) != base_fp:
                 continue
-            atomic_write_parquet(merged, path)
+            atomic_write_parquet(merged, path, metadata=metadata)
             return merged
     with write_lock:
         existing, _ = read_parquet_snapshot(path)
         merged = build(existing)
-        atomic_write_parquet(merged, path)
+        atomic_write_parquet(merged, path, metadata=metadata)
         return merged

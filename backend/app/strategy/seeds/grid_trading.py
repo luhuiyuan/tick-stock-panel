@@ -13,7 +13,7 @@ META = {
     "id": "grid_trading",
     "name": "网格交易",
     "description": "相对上一笔成交价每跌 3% 加一手、每涨 3% 减一手，初始 10 手",
-    "tags": ["网格", "高抛低吸"],
+    "tags": ["网格", "高抛低接"],
     "asset_types": ["stock", "etf"],
     "timeframes": ["1d"],
     "scaled_execution": "grid",

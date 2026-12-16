@@ -100,20 +100,6 @@ function TierReqChip({ tier, currentLabel }: { tier: string; currentLabel?: stri
   )
 }
 
-/** TickFlow「已适配全档位」标识: Expert 三色渐变(全档位体系里最醒目的身份色) */
-function AllTiersBadge({ size = 'text-[10px]' }: { size?: string }) {
-  const t = tierStyle('expert')
-  return (
-    <span
-      className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-medium leading-none"
-      style={t.tagBg}
-      title="无 Key 到 Expert 各订阅档位均有可用能力 — 日K全档位可用, 除权/分钟/财务等高级能力按订阅档位解锁"
-    >
-      <span className={size} style={t.labelTextStyle}>✦ 已适配全档位</span>
-    </span>
-  )
-}
-
 /** 提供方标签样式: 当前项高亮(accent), 其余弱化可点; 未就绪源禁用置灰 */
 function tagCls(active: boolean, disabled = false, interactive = true) {
   const base = 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] transition-colors select-none'
@@ -444,7 +430,7 @@ export function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
           <div className="text-[11px] leading-relaxed text-warning/90">
             <span className="font-medium">该数据源按积分计费。</span>
             {plugin.billing_note
-              || '各能力取数均消耗积分;拉取越频繁、范围越大,消耗越高,具体以商城「积分明细」为准。'}
+              || '调用频率和取数范围可能影响积分消耗，具体以数据供应商的计费说明为准。'}
           </div>
         </div>
       )}
@@ -867,7 +853,7 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
                     {pluginUnavailable ? (
                       <>
                         {/* 安装/卸载按钮只对"纯依赖型"内置插件显示(runtime≠none 且无 api_key_env);
-                            带 Key 配置的插件不可用时, 卡片本身可点击进详情配 Key(如 TdxQuant 依赖已内置)。
+                            带 Key 配置的插件不可用时, 卡片本身可点击进详情配 Key。
                             外部包(origin=external)由详情卡里的包管理扩展安装/升级, 卡片上不给安装入口。
                             声明了 gateway 的插件把「启动网关」作为主操作, 安装降为次要入口。 */}
                         {plugin?.origin !== 'external' && plugin?.runtime !== 'none' && !plugin?.api_key_env && (
@@ -1260,7 +1246,6 @@ function TickFlowDetail({ active, matrix }: { active: boolean; matrix?: Capabili
           <div className="flex items-center gap-2 flex-wrap">
             <h2 className="text-[16px] leading-6 font-semibold text-foreground">TickFlow</h2>
             <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">第三方</span>
-            <AllTiersBadge />
             {active && (
               <span className="inline-flex items-center gap-1 text-[10px] text-accent bg-accent/10 px-2 py-1 rounded">
                 <Check className="h-2.5 w-2.5" /> 服务中
