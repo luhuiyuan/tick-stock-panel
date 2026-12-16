@@ -561,6 +561,8 @@ test('capture results show snapshot identity and coverage without querying for a
   vi.mocked(api.engineJobs).mockResolvedValue({ items: [completed] })
   const getSnapshot = vi.spyOn(api, 'engineJobSnapshot').mockResolvedValue({
     snapshot_id: 'frozen-id', bundle_id: 'export-id', path: 'jobs/a/output',
+    backtest: { symbols: ['600000.SH'], start: '2026-01-01', end: '2026-06-30' },
+    publication: { subjects: ['panel-admin-research', 'research_demo'] },
     datasets: [{ dataset_id: 'daily-raw', version_id: 'v1', record_type: 'bar', scope: {},
       knowledge_basis: 'latest_reconstruction', price_basis: 'raw', source_ids: ['desk'],
       coverage: { status: 'partial', requested_units: 2, completed_units: 1, row_count: 1 } }],
@@ -571,6 +573,34 @@ test('capture results show snapshot identity and coverage without querying for a
   expect(host.textContent).toContain('快照标识 frozen-id')
   expect(host.textContent).toContain('1/2 个覆盖单位')
   expect(host.textContent).toContain('按采集时点重建')
+  expect(host.textContent).toContain('已发布给研究（2 个主体）')
+  expect([...host.querySelectorAll('button')].some(item => item.textContent?.includes('发布给研究'))).toBe(false)
+})
+
+test('deleting a finished capture confirms first and removes it from the task list', async () => {
+  vi.mocked(api.engineJobPlan).mockResolvedValue({ ...plan, plan_version: '1.2', request: captureRequest })
+  const completed = { ...job('a'), nodes: { 'prices.snapshot': {
+    status: 'succeeded' as const, attempts: [], artifact: null,
+  } } }
+  vi.mocked(api.engineJob).mockResolvedValue(completed)
+  vi.mocked(api.engineJobs).mockResolvedValue({ items: [completed] })
+  vi.spyOn(api, 'engineJobSnapshot').mockResolvedValue({
+    snapshot_id: 'frozen-id', bundle_id: 'export-id', path: 'jobs/a/output', datasets: [],
+  })
+  const remove = vi.spyOn(api, 'deleteEngineJob').mockResolvedValue({
+    deleted: 'a', snapshots: ['frozen-id'], unpublished: 1, released_bytes: 1024,
+  })
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  await render(<EngineResearch />, '/research/engines?job=a&node=prices')
+  await click('删除快照')
+  expect(confirm).toHaveBeenCalled()
+  expect(remove).not.toHaveBeenCalled()
+  confirm.mockReturnValue(true)
+  vi.mocked(api.engineJobs).mockResolvedValue({ items: [] })
+  await click('删除快照')
+  expect(remove).toHaveBeenCalledWith('a')
+  await flush()
+  expect(host.textContent).toContain('还没有研究任务')
 })
 
 test.each([401, 403, 503])(

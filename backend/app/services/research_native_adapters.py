@@ -186,11 +186,18 @@ def _require_matrix_dependencies(strategy, config):
 
 
 def _strategy_panel(source, inputs):
+    symbols = inputs.symbols or None  # None = every symbol the snapshot carries
+    # 全市场口径下，区间内必然有停牌、新上市、退市整理的标的没有日K。那是市场事实，
+    # 不是调用方选错了票；若逐只报错，整份 5225 只的读取会因 4 只停牌股而失败。
+    # 调用方显式点了名（≤10 只）时仍保持严格——缺数据必须让它看见。
+    allow_missing = not inputs.symbols
     if source.scope.evaluation_start is None:
         lookback = min(STRATEGY_WARMUP_LOOKBACK_DAYS, (inputs.start - source.scope.start).days)
         start = inputs.start - timedelta(days=lookback)
-        return filter_halt_days(source.read_panel(None, inputs.symbols, start, inputs.end, set()))
-    panel = filter_halt_days(source.read_panel(None, inputs.symbols, source.scope.start, inputs.end, set()))
+        return filter_halt_days(source.read_panel(
+            None, symbols, start, inputs.end, set(), allow_missing_symbols=allow_missing))
+    panel = filter_halt_days(source.read_panel(
+        None, symbols, source.scope.start, inputs.end, set(), allow_missing_symbols=allow_missing))
     # A later evaluation start can add bars from the original evaluation interval.
     prefix = (panel.filter(pl.col("date") < inputs.start).sort("date")
               .group_by("symbol", maintain_order=True).tail(STRATEGY_WARMUP_BARS))
@@ -202,13 +209,76 @@ def _available_warmup(panel, inputs):
         (pl.col("date") < inputs.start) &
         pl.all_horizontal(pl.col(c).is_finite() & (pl.col(c) > 0) for c in ("open", "high", "low", "close"))
     ).group_by("symbol").agg(pl.col("date").n_unique()).iter_rows())
+    if not inputs.symbols:
+        return min(counts.values()) if counts else 0
     return min(counts.get(symbol, 0) for symbol in inputs.symbols)
 
 
-def _require_warmup(strategy, config, available):
+def _warmup_counts(panel, start):
+    return dict(panel.filter(
+        (pl.col("date") < start) &
+        pl.all_horizontal(pl.col(c).is_finite() & (pl.col(c) > 0) for c in ("open", "high", "low", "close"))
+    ).group_by("symbol").agg(pl.col("date").n_unique().alias("bars")).iter_rows())
+
+
+def _eligible_symbols(panel, start, end, required_warmup):
+    """Names usable for one research window: complete series and enough warmup.
+
+    The rule is data-driven on purpose — no liquidity ranking, no hand-picked pool.
+    """
+    if panel.is_empty():
+        return []
+    span = panel.filter(pl.col("date").is_between(start, end))
+    sessions = span["date"].n_unique()
+    if not sessions:
+        return []
+    complete = set(
+        span.group_by("symbol").agg(pl.col("date").n_unique().alias("sessions"))
+        .filter(pl.col("sessions") == sessions)["symbol"].to_list()
+    )
+    if not complete:
+        return []
+    warm = _warmup_counts(panel, start)
+    return sorted(symbol for symbol in complete if warm.get(symbol, 0) >= required_warmup)
+
+
+def _universe_gap(panel, start, end, required_warmup, strategy_id, *, has_warmup=None):
+    """Concrete reason `_eligible_symbols` kept nothing, for preflight callers."""
+    if panel.is_empty():
+        return "快照在该区间没有可用日线行情"
+    span = panel.filter(pl.col("date").is_between(start, end))
+    sessions = span["date"].n_unique()
+    if not sessions:
+        return f"所选区间 {start} 至 {end} 内没有交易日行情"
+    complete = set(
+        span.group_by("symbol").agg(pl.col("date").n_unique().alias("sessions"))
+        .filter(pl.col("sessions") == sessions)["symbol"].to_list()
+    )
+    if not complete:
+        return f"所选区间 {start} 至 {end} 共 {sessions} 个交易日，没有每个交易日都有行情的标的"
+    warm = _warmup_counts(panel, start)
+    best = max((warm.get(symbol, 0) for symbol in complete), default=0)
+    hint = "（快照未勾选「用于策略研究」，没有冻结预热区）" if has_warmup is False else ""
+    return (
+        f"策略 {strategy_id} 需要至少 {required_warmup} 根预热日线，所选起点 {start} 前最多只有 {best} 根{hint}；"
+        "请改用预热需求更小的策略、把研究起点后移，或重建快照并勾选「用于策略研究」"
+    )
+
+
+def _require_warmup(strategy, config, available, *, has_warmup=None):
     required = int(strategy.matrix_strategy.required_warmup_bars(config.params))
     if available < required:
-        raise _unverified(("warmup",))
+        start = getattr(config, "start", None)
+        where = f"所选起点 {start} 前" if start else "起点前"
+        hint = (
+            "快照未勾选「用于策略研究」，没有冻结预热区；请重建快照并勾选该选项，或改用预热需求更小的策略"
+            if has_warmup is False else
+            "请把研究起点后移、改用预热需求更小的策略，或重建带预热区的快照"
+        )
+        raise _unverified(
+            ("warmup",),
+            f"策略需要至少 {required} 根预热日线，{where}只有 {available} 根；{hint}",
+        )
     return required
 
 
@@ -483,7 +553,8 @@ class NativeResearchAdapters:
         )(request)
 
     def _capture(self, request, inputs, snapshot, strict_plan):
-        if (not 1 <= len(inputs.symbols) <= _MAX_SYMBOLS or len(set(inputs.symbols)) != len(inputs.symbols)
+        if ((inputs.symbols and (len(inputs.symbols) > _MAX_SYMBOLS
+                                 or len(set(inputs.symbols)) != len(inputs.symbols)))
                 or inputs.end > latest_research_end(
                     snapshot, strategy_start=inputs.start if inputs.strategy_id is not None else None)):
             raise ValueError("隔离评价超出样本范围")
@@ -530,7 +601,24 @@ class NativeResearchAdapters:
             StrategyEngine.resolve_params(strategy, overrides=overrides), strategy,
         )
         configs = []
-        panel = _strategy_panel(snapshot, inputs)
+        broad = None
+        if not inputs.symbols:
+            # No symbol list means the frozen snapshot's whole universe; keep only the
+            # names that pass the data checks so the plan stays reproducible.
+            broad = _strategy_panel(snapshot, inputs)
+            required = int(strategy.matrix_strategy.required_warmup_bars(baseline))
+            kept = _eligible_symbols(broad, inputs.start, inputs.end, required)
+            if not kept:
+                raise ValueError(_universe_gap(
+                    broad, inputs.start, inputs.end, required, inputs.strategy_id,
+                    has_warmup=snapshot.scope.evaluation_start is not None,
+                ))
+            inputs = inputs.model_copy(update={"symbols": kept})
+            payload["inputs"] = inputs.model_dump(mode="json")
+        panel = (
+            broad.filter(pl.col("symbol").is_in(inputs.symbols))
+            if broad is not None else _strategy_panel(snapshot, inputs)
+        )
         available = _available_warmup(panel, inputs)
         needed = set()
         warmup = 0
@@ -546,7 +634,10 @@ class NativeResearchAdapters:
                 mode="position", snapshot=inputs.snapshot_ref, params=parameters, overrides=overrides,
             )
             needed.update(_require_matrix_dependencies(strategy, config))
-            warmup = max(warmup, _require_warmup(strategy, config, available))
+            warmup = max(warmup, _require_warmup(
+                strategy, config, available,
+                has_warmup=snapshot.scope.evaluation_start is not None,
+            ))
             configs.append(encode_backtest_config(config))
         formal = panel.filter(pl.col("date") >= inputs.start)
         if set(formal["symbol"].unique()) != set(inputs.symbols):
@@ -683,7 +774,8 @@ class NativeResearchAdapters:
         strategy = engine.get(inputs.strategy_id)
         available = _available_warmup(panel, inputs)
         for config in config_list:
-            _require_warmup(strategy, config, available)
+            _require_warmup(strategy, config, available,
+                            has_warmup=source.scope.evaluation_start is not None)
             _require_derived_inputs(_require_matrix_dependencies(strategy, config), payload["instruments"])
         policy = BacktestResultPolicy(
             include_benchmark=False, include_monte_carlo=False, include_strategy_info=False,
@@ -751,7 +843,10 @@ class NativeResearchAdapters:
                     return None
                 config = replace(template, params=parameters)
                 try:
-                    warmup = _require_warmup(strategy, config, available)
+                    warmup = _require_warmup(
+                        strategy, config, available,
+                        has_warmup=source.scope.evaluation_start is not None,
+                    )
                     if segmented and min(120, warmup) > window_plan["train"]["bars"]:
                         return None
                     fields = _require_matrix_dependencies(strategy, development_config(config))

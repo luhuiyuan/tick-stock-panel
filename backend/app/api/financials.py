@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 
 import polars as pl
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -68,7 +68,55 @@ def financial_status(request: Request):
         # 服务端是否正在同步(手动触发)——前端据此显示"同步中"并防重复点击,
         # 且刷新页面后仍能正确反映服务端状态。
         "syncing": bool(fs and fs.is_syncing),
+        "shares_cache": _shares_cache_stats(),
     }
+
+
+def _shares_cache():
+    from app.plugins.qatdx.archive_cache import get_cache
+
+    return get_cache()
+
+
+def _shares_cache_stats() -> dict:
+    cache = _shares_cache()
+    if cache is None:
+        return {"enabled": False}
+    try:
+        return cache.stats()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("读取股本缓存状态失败: %s", exc)
+        return {"enabled": False, "error": str(exc)}
+
+
+@router.post("/shares/cache/refresh")
+def shares_cache_refresh():
+    """刷新 gpcw 清单并清掉上游已不存在的分片(不触发全量下载)。"""
+    cache = _shares_cache()
+    if cache is None:
+        raise HTTPException(503, "股本缓存未启用")
+    removed = cache.prune()
+    return {"removed": removed, **_shares_cache_stats()}
+
+
+@router.post("/shares/cache/warm", status_code=202)
+def shares_cache_warm(background: BackgroundTasks):
+    """后台补齐缺失的报告期分片; 首次约需一次全量下载。"""
+    cache = _shares_cache()
+    if cache is None:
+        raise HTTPException(503, "股本缓存未启用")
+    background.add_task(cache.warm)
+    return {"status": "started", **_shares_cache_stats()}
+
+
+@router.delete("/shares/cache")
+def shares_cache_clear():
+    """清空本地归档与分片, 下次同步时重建。"""
+    cache = _shares_cache()
+    if cache is None:
+        raise HTTPException(503, "股本缓存未启用")
+    cache.clear()
+    return {"status": "cleared", **_shares_cache_stats()}
 
 
 @router.get("/metrics")

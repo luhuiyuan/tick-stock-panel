@@ -32,7 +32,7 @@ def test_warmup_is_per_symbol_distinct_and_excludes_halts():
         pl.when(pl.col('date') == days[2]).then(0.).otherwise(pl.col(c)).alias(c)
         for c in ('volume', 'amount'))
     panel = pl.concat([first, second, second.head(1)])
-    source = SimpleNamespace(scope=SimpleNamespace(evaluation_start=None, first_evaluation_day=days[0], start=days[0]), read_panel=lambda *_: panel)
+    source = SimpleNamespace(scope=SimpleNamespace(evaluation_start=None, first_evaluation_day=days[0], start=days[0]), read_panel=lambda *_, **__: panel)
     inputs = SimpleNamespace(start=days[4], end=days[4], symbols=['600000.SH', '600001.SH'])
     available = native._available_warmup(native._strategy_panel(source, inputs), inputs)
     assert available == 2
@@ -43,6 +43,24 @@ def test_warmup_is_per_symbol_distinct_and_excludes_halts():
     assert error.value.status_code == 422
     assert error.value.detail['code'] == 'RESEARCH_DEPENDENCIES_UNVERIFIED'
     assert error.value.detail['missing'] == ['warmup']
+    assert '3 根预热日线' in error.value.detail['message']
+    assert '只有 2 根' in error.value.detail['message']
+
+
+def test_snapshot_without_warmup_names_the_missing_preheat_option():
+    days = [date(2025, 1, 1) + timedelta(days=i) for i in range(5)]
+    panel = make_panel(days, [10.] * 5)
+    message = native._universe_gap(panel, days[3], days[4], 10, 'demo_strategy', has_warmup=False)
+    assert 'demo_strategy' in message
+    assert '至少 10 根预热日线' in message
+    assert '最多只有 3 根' in message
+    assert '用于策略研究' in message
+    strategy = SimpleNamespace(matrix_strategy=SimpleNamespace(required_warmup_bars=lambda p: p['lookback']))
+    with pytest.raises(HTTPException) as error:
+        invoke(native._require_warmup, strategy,
+               SimpleNamespace(params={'lookback': 3}, start=days[4]), 2, has_warmup=False)
+    assert '用于策略研究' in error.value.detail['message']
+    assert error.value.detail['missing'] == ['warmup']
 
 
 def test_long_strategy_prefix_does_not_consume_formal_span():
@@ -52,7 +70,7 @@ def test_long_strategy_prefix_does_not_consume_formal_span():
     panel = make_panel([*sorted(days[-262:]), start, end], [10.] * 264)
     calls = []
 
-    def read(_repo, _symbols, lower, upper, _fields):
+    def read(_repo, _symbols, lower, upper, _fields, **__):
         calls.append((lower, upper))
         return panel.filter(pl.col('date').is_between(lower, upper))
 
@@ -171,7 +189,7 @@ def test_first_limit_up_baseline_only_freezes_one_config(tmp_path, monkeypatch):
     panel = make_panel(days, [10.] * len(days))
     source = SimpleNamespace(scope=SimpleNamespace(evaluation_start=None, first_evaluation_day=days[0], start=days[0], end=days[-1]),
                              as_of=datetime.combine(days[-1] + timedelta(days=1), datetime.min.time(), tzinfo=CN_TZ),
-                             read_panel=lambda *_: panel)
+                             read_panel=lambda *_, **__: panel)
     inputs = native.ResearchInputs(strategy_id='first_limit_up', start=days[60], end=days[-1],
                                   symbols=['600000.SH'], snapshot_ref={'job_id': 'a' * 64, 'node_id': 'prices',
                                                                       'snapshot_id': 'b' * 64})
@@ -196,9 +214,10 @@ def test_research_snapshot_uses_1000_bars_per_symbol_at_a_later_start():
     first = make_panel(days, [10.] * len(days))
     second = make_panel([*days[::2], start], [10.] * 701, '600001.SH')
     scope = SimpleNamespace(start=days[0], end=start, evaluation_start=days[-90])
-    source = SimpleNamespace(scope=scope, read_panel=lambda *_: pl.concat([first, second]))
+    source = SimpleNamespace(scope=scope, read_panel=lambda *_, **__: pl.concat([first, second]))
     inputs = SimpleNamespace(start=start, end=start, symbols=['600000.SH', '600001.SH'])
     panel = native._strategy_panel(source, inputs)
     assert panel.filter(pl.col('date') < start).group_by('symbol').len().sort('symbol')['len'].to_list() == [1000, 700]
     assert panel.filter(pl.col('date') == start).height == 2
     assert native._available_warmup(panel, inputs) == 700
+

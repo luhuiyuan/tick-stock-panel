@@ -204,3 +204,77 @@ def test_date_filter_matches_signal_baseline_window(client):
 
     assert body["total"] == 1
     assert body["jobs"][0]["strategy_id"] == "sig-new"
+
+
+
+def test_strategy_tab_includes_mcp_research_with_page_actions(client, monkeypatch):
+    http, data_dir = client
+    monkeypatch.setattr(jobs, "admit_request", lambda request, cookie: None)
+    monkeypatch.setattr(jobs, "_daily_data_revisions", lambda: {})
+    store = BacktestJobStore(data_dir)
+    job = store.create(
+        request_key="agent-research:abc",
+        kind="mcp_research",
+        config={
+            "mode": "strategy_backtest",
+            "subject": "research_subject_a",
+            "plan_id": "0" * 32,
+            "strategy_id": "weekly_breakout_zhaoyi",
+            "request": {"strategy_id": "weekly_breakout_zhaoyi",
+                        "start": "2026-04-01", "end": "2026-06-30",
+                        "params": {"entry_weeks": 5}},
+            "backtest": {"strategy_id": "weekly_breakout_zhaoyi",
+                         "start": "2026-04-01", "end": "2026-06-30"},
+        },
+    )
+    wrote = store.write_result(job["id"], {"stats": {"total_return": 0.2}, "config": {"strategy_id": "weekly_breakout_zhaoyi"}})
+    with store.connection() as conn:
+        conn.execute(
+            "UPDATE jobs SET state='succeeded', duration_ms=75752, "
+            "result_path=?, created_at='2026-12-16T08:20:00' WHERE id=?",
+            (wrote, job["id"]),
+        )
+    _seed(data_dir, [("succeeded", "2026-12-16T08:10:00", "momentum")])
+
+    # 策略回测 tab 与普通策略回测同表，并标注 mcp_research
+    listed = http.get("/api/backtest-jobs/list", params={"kind": "strategy"}).json()
+    assert listed["total"] == 2
+    by_id = {row["job_id"]: row for row in listed["jobs"]}
+    row = by_id[job["id"]]
+    assert row["kind"] == "mcp_research"
+    assert row["status"] == "succeeded"
+    assert row["duration_ms"] == 75752
+    assert row["start"] == "2026-04-01" and row["end"] == "2026-06-30"
+    assert row["strategy_id"] == "weekly_breakout_zhaoyi"
+    assert row["research"] is True
+    assert row["has_result"] is True
+
+    # 不带 kind 的默认列表仍不混入研究回测任务
+    assert http.get("/api/backtest-jobs/list").json()["total"] == 1
+
+    # 页面按钮可用了：查看结果（详情 + 结果快照）
+    detail = http.get(f"/api/backtest-jobs/{job['id']}")
+    assert detail.status_code == 200
+    assert detail.json()["kind"] == "mcp_research"
+    result = http.get(f"/api/backtest-jobs/{job['id']}/result")
+    assert result.status_code == 200
+    assert result.json()["stats"]["total_return"] == 0.2
+
+    # 重跑：用冻结的回测配置生成普通策略回测任务
+    retried = http.post(f"/api/backtest-jobs/{job['id']}/retry")
+    assert retried.status_code == 200
+    new_id = retried.json()["job_id"]
+    assert store.get(new_id)["kind"] == "strategy"
+    assert store.get(new_id)["config"]["strategy_id"] == "weekly_breakout_zhaoyi"
+
+    # 取消：排队中的研究回测任务可取消
+    queued = store.create(request_key="agent-research:cancel", kind="mcp_research",
+                          config={"subject": "s", "request": {"start": "2026-01-01", "end": "2026-02-01"}})
+    cancelled = http.post(f"/api/backtest-jobs/{queued['id']}/cancel")
+    assert cancelled.status_code == 200 and cancelled.json()["ok"] is True
+    assert store.get(queued["id"])["state"] == "cancelled"
+
+    # 删除
+    deleted = http.delete(f"/api/backtest-jobs/{job['id']}")
+    assert deleted.status_code == 200 and deleted.json()["ok"] is True
+    assert store.get(job["id"]) is None

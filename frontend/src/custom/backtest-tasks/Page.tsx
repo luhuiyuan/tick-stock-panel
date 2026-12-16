@@ -56,7 +56,7 @@ function StatusBadge({ status }: { status: string }) {
 
 function resultUrl(job: BacktestJobSummary): string {
   if (job.kind === 'signal_assessment' || job.kind === 'signal_scan') return `/api/backtest-jobs/${encodeURIComponent(job.job_id)}/result`
-  if (job.kind === 'strategy') return `/backtest?tab=strategy&job_id=${encodeURIComponent(job.job_id)}`
+  if (job.kind === 'strategy' || job.kind === 'mcp_research') return `/backtest?tab=strategy&job_id=${encodeURIComponent(job.job_id)}`
   if (job.kind === 'robust_optimize') return `/backtest?tab=robustness&vmode=sensitivity&job_id=${encodeURIComponent(job.job_id)}`
   return `/backtest?tab=robustness&vmode=walkforward&job_id=${encodeURIComponent(job.job_id)}`
 }
@@ -79,7 +79,7 @@ function fmtMetric(job: BacktestJobSummary): string {
     }
     return outcome || '—'
   }
-  if (job.kind === 'strategy') {
+  if (job.kind === 'strategy' || job.kind === 'mcp_research') {
     const parts: string[] = []
     if (typeof m.total_return === 'number') parts.push(`收益 ${fmtPct(m.total_return)}`)
     else if (typeof m.avg_return === 'number') parts.push(`均收益 ${fmtPct(m.avg_return)}`)
@@ -283,7 +283,7 @@ function LegacyBacktestTasks() {
               {jobs.map(job => (
                 <tr key={job.job_id} className="border-b border-border/60 last:border-0 hover:bg-elevated/40">
                   <td className="px-3 py-2.5">
-                    <div className="font-mono text-xs text-accent">{job.job_id.slice(0, 10)}{job.formal_assessment ? " · 正式初检" : job.research && " · 研究"}</div>
+                    <div className="font-mono text-xs text-accent">{job.job_id.slice(0, 10)}{job.formal_assessment ? " · 正式初检" : job.kind === 'mcp_research' ? " · MCP 发起" : job.research && " · 研究"}</div>
                     <div className="text-[10px] text-muted">{JOB_KIND_LABEL[job.kind]}</div>
                   </td>
                   <td className="px-3 py-2.5">
@@ -324,13 +324,13 @@ function LegacyBacktestTasks() {
                           <XCircle className="size-3" /> 取消
                         </button>
                       )}
-                      {!isActive(job) && (!job.research || !job.has_result) && (
+                      {!isActive(job) && (job.kind === 'mcp_research' || !job.research || !job.has_result) && (
                         <button disabled={busy === job.job_id + 'retry'} onClick={() => void act(job.job_id, 'retry')}
                           title="重跑" className="inline-flex items-center gap-1 rounded-btn border border-border px-2 py-1 text-xs text-secondary hover:text-accent disabled:opacity-50">
                           <RotateCcw className="size-3" /> 重跑
                         </button>
                       )}
-                      {!job.research && <button disabled={busy === job.job_id + 'delete'} onClick={() => void act(job.job_id, 'delete')}
+                      {(!job.research || job.kind === 'mcp_research') && <button disabled={busy === job.job_id + 'delete'} onClick={() => void act(job.job_id, 'delete')}
                         title="删除" className="inline-flex items-center rounded-btn border border-border p-1 text-muted hover:text-danger disabled:opacity-50">
                         <Trash2 className="size-3" />
                       </button>}

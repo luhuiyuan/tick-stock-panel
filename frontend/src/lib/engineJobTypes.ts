@@ -150,6 +150,7 @@ export interface EngineSnapshotSummary {
   bundle_id: string
   path: string
   backtest?: DailySnapshotScope | null
+  publication?: { subjects: string[] } | null
   datasets: {
     version_id: string
     dataset_id: string

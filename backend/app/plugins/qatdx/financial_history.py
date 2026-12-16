@@ -51,9 +51,19 @@ def fetch_history(symbols: list[str], *, latest_only: bool = False) -> pl.DataFr
     gpcw 238/239 are interpreted as shares (not xdxr's 万股). Real-data unit
     and first-announcement/revision semantics still require domestic acceptance.
     Provenance travels with records so the single Parquet publish is atomic.
+
+    When a :mod:`archive_cache` is configured the catalog is materialised once
+    per report period and every later call is a local filtered read, so a
+    300-symbol batch no longer re-downloads the whole 1988→now history.
     """
     if not symbols:
         return pl.DataFrame()
+    from .archive_cache import get_cache
+
+    cache = get_cache()
+    if cache is not None:
+        return cache.read(list(symbols), latest_only=latest_only)
+
     deadline = time.monotonic() + _BUDGET_SECONDS
     catalog = _download(_BASE + "gpcw.txt", deadline, 2 * 1024 * 1024)
     catalog_sha = hashlib.sha256(catalog).hexdigest()

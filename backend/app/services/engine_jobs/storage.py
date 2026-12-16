@@ -37,6 +37,9 @@ class JobStore:
         for name in ("inputs", "jobs", "owner"):
             self.path(name).mkdir(exist_ok=True)
         self.database = self.path("jobs.sqlite3")
+        # Parsing a full-market plan (thousands of symbols) costs seconds and the
+        # plan blob never changes after creation; keep a small parsed LRU.
+        self._plans = {}
         with self.connection() as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, 1):
@@ -164,6 +167,26 @@ class JobStore:
             connection.commit()
         return state
 
+    def delete(self, job_id):
+        with self.connection() as connection:
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    "SELECT state,pinned FROM job_catalog WHERE id=?", (job_id,)
+                ).fetchone()
+                if row is None:
+                    raise JobError("NOT_FOUND", "研究任务不存在")
+                state = json.loads(row[0])
+                if state.get("status") not in TERMINAL:
+                    raise JobError("STATE_CONFLICT", "任务仍在运行，请先取消并等待停止后再删除")
+                table = "pinned_jobs" if row[1] else "jobs"
+                connection.execute(f"DELETE FROM {table} WHERE id=?", (job_id,))
+                connection.commit()
+                self._plans.pop(job_id, None)
+            except BaseException:
+                connection.rollback()
+                raise
+
     def get(self, job_id):
         with self.connection() as connection:
             row = connection.execute(
@@ -174,6 +197,9 @@ class JobStore:
         return json.loads(row[0])
 
     def plan(self, job_id):
+        cached = self._plans.get(job_id)
+        if cached is not None:
+            return cached
         with self.connection() as connection:
             row = connection.execute(
                 "SELECT plan FROM job_catalog WHERE id=?", (job_id,)
@@ -183,6 +209,9 @@ class JobStore:
         plan = JobPlan.model_validate_json(row[0])
         if plan.plan_id != job_id:
             raise JobError("ARTIFACT_CORRUPT", "研究计划指纹不一致")
+        if len(self._plans) >= 8:
+            self._plans.pop(next(iter(self._plans)))
+        self._plans[job_id] = plan
         return plan
 
     def find_request(self, key):

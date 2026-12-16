@@ -75,7 +75,8 @@ def test_main_middleware_and_shared_owner(isolated, tmp_path, monkeypatch):  # n
         caps = client.get(f'{EXTERNAL}/capabilities', headers=headers).json()
         assert not caps['submission_enabled'] and not caps['execution_advertised']
         assert caps['limits']['strategy_candidates'] == 8
-        assert len(caps['request_schemas']['strategy']['anyOf']) == 2
+        assert 'params' in caps['request_schemas']['strategy']['properties']
+        assert 'snapshot_ref' not in caps['request_schemas']['strategy']['properties']
         path = f'{EXTERNAL}/inputs?kind=snapshot&limit=1'
         published = client.get(path, headers=headers).json()
         assert [row['snapshot_ref'] for row in published['items']] == [factor['snapshot_ref']]

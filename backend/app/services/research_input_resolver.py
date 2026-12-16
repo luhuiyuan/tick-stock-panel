@@ -33,7 +33,9 @@ class ResearchInputs(BaseModel):
     snapshot_ref: DailySnapshotRef
     start: date
     end: date
-    symbols: list[str] = Field(min_length=1)
+    # Empty means "every symbol the frozen snapshot carries"; preflight narrows it
+    # to the names that actually have a complete, warm-enough series.
+    symbols: list[str] = Field(default_factory=list)
     strategy_id: str | None = None
     expected_strategy_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     factor_ids: list[str] | None = Field(default=None, min_length=1)

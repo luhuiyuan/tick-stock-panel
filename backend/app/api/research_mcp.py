@@ -21,7 +21,8 @@ class _HttpsTasks(ResearchTasks):
     def __init__(self, tasks: ResearchTasks, identity: tuple[str, list[str]]):
         super().__init__(tasks.store, tasks.data_dir, admission=tasks.admission,
                          describe_strategy=tasks.describe_strategy, describe_factors=tasks.describe_factors,
-                         discover_inputs=tasks.discover_inputs, runner_ready=tasks.runner_ready)
+                         discover_inputs=tasks.discover_inputs, runner_ready=tasks.runner_ready,
+                         backtest_admission=tasks.backtest_admission)
         self.identity = identity
 
     def _identity(self, token: str, client_ip: str | None, scope: str) -> tuple[str, list[str]]:
@@ -46,7 +47,7 @@ def _dispatch(tasks: ResearchTasks, operation: str, args: dict[str, Any]) -> dic
         return {'items': items, 'total': total}
     if operation == 'cancel':
         return {'accepted': tasks.cancel('', **args, **caller)}
-    if operation in {'list_inputs', 'strategy_parameters', 'factor_inputs', 'status', 'result'}:
+    if operation in {'list_inputs', 'strategy_parameters', 'factor_inputs', 'status', 'result', 'data_status'}:
         return getattr(tasks, operation)('', **args, **caller)
     raise RuntimeError('Unregistered research operation')
 

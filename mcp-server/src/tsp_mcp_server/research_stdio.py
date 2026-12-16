@@ -30,6 +30,8 @@ async def run(base: str, token: str) -> None:
             method, path, query, body = 'GET', '/tasks', None, None
             if operation == 'capabilities':
                 path = '/capabilities'
+            elif operation == 'data_status':
+                path = '/data-status'
             elif operation == 'list_inputs':
                 path, query = '/inputs', args
             elif operation == 'strategy_parameters':

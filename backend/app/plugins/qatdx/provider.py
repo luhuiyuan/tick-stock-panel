@@ -968,11 +968,19 @@ class QatdxProvider:
         return rows
 
     def get_financials(self, table: str, symbols: list[str], latest_only: bool = False) -> pl.DataFrame:
-        if table != "shares":
-            return pl.DataFrame()
+        """财务五张表, 全部来自 gpcw 历史归档(同一份行, 只是取不同列)。
+
+        ``shares`` 走已有的股本链; ``metrics``/``income``/``balance_sheet``/
+        ``cash_flow`` 走 ``statements``, 数据源与缓存和股本完全共享 —— 归档
+        每个报告期只下载解析一次, 五张表都从本地分片读取。
+        """
         from .financial_history import fetch_history
 
-        return fetch_history(symbols, latest_only=latest_only)
+        if table == "shares":
+            return fetch_history(symbols, latest_only=latest_only)
+        from .statements import fetch_statements
+
+        return fetch_statements(table, symbols, latest_only=latest_only)
 
     def get_transactions(self, symbols: list[str], trade_day: date) -> pl.DataFrame:
         rows = []

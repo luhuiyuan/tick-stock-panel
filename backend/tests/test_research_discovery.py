@@ -25,17 +25,18 @@ def test_discovery_distinguishes_coverage_from_preflight_bounds(tmp_path, monkey
 def test_advertised_json_schema_matches_request_branches():
     jsonschema = pytest.importorskip('jsonschema')  # Available in the isolated MCP SDK environment.
     caps = contract()
+    strategy_schema = jsonschema.Draft202012Validator(caps['request_schemas']['strategy'])
+    strategy = caps['examples']['strategy']
+    for valid in (strategy, {**strategy, 'symbols': ['600000.SH'], 'params': None},
+                  {**strategy, 'overrides': {'basic_filter': {'exclude_st': True}}},
+                  {k: v for k, v in strategy.items() if k != 'params'}):
+        strategy_schema.validate(valid)
+    for invalid in ({**strategy, 'snapshot_ref': {'job_id': 'a' * 64, 'node_id': 'prices', 'snapshot_id': 'b' * 64}},
+                    {**strategy, 'candidates': [{'n_entry': 30}]}, {**strategy, 'search_method': 'grid'},
+                    {**strategy, 'unknown_field': 1}):
+        assert not strategy_schema.is_valid(invalid)
     base = {'snapshot_ref': {'job_id': 'a' * 64, 'node_id': 'prices', 'snapshot_id': 'b' * 64},
             'start': '2025-01-01', 'end': '2025-02-01', 'symbols': ['600000.SH']}
-    explicit = {**base, **caps['examples']['explicit']}
-    search = {**base, **caps['examples']['search']}
-    strategy_schema = jsonschema.Draft202012Validator(caps['request_schemas']['strategy'])
-    for valid in (explicit, {**explicit, 'candidates': []}, search, {**search, 'evaluation_mode': 'segmented', 'blind_ratio': 0}):
-        strategy_schema.validate(valid)
-    for invalid in ({**explicit, 'seed': 42}, {**explicit, 'search_method': None}, {**explicit, 'candidates': [{}]},
-                    {**search, 'trials': None}, {k: v for k, v in search.items() if k != 'trials'},
-                    {**search, 'train_ratio': .55}, {**search, 'search_parameters': ['lookback', 'lookback']}):
-        assert not strategy_schema.is_valid(invalid)
     explore = {**base, **caps['examples']['factor']}
     confirm = {**explore, 'factor_mode': 'independent_confirmation', 'research_series': 'series'}
     native = {**base, 'factor_mode': 'exploration', 'factor_ids': ['existing_factor']}

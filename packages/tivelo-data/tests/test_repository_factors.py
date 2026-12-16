@@ -141,20 +141,22 @@ def test_fixed_baseline_events_duplicates_warmup_and_coverage(tmp_path):
         ],
     )
     p = read(tmp_path, spec(symbols=(A, B)))
-    assert [(v.effective_at, v.value) for v in p.records] == [
-        (stamp(DAY), 1),
-        (stamp(tomorrow), 2),
-        (stamp(last), Decimal("2.5")),
+    assert [(v.instrument_id, v.effective_at, v.value) for v in p.records] == [
+        (A, stamp(DAY), 1),
+        (A, stamp(tomorrow), 2),
+        (A, stamp(last), Decimal("2.5")),
+        # B 在因子表里一行都没有：区间内无除权，累计口径下因子恒为 1。
+        (B, stamp(DAY), 1),
     ]
     assert (p.coverage.status, p.coverage.completed_units, p.coverage.row_count) == (
-        "partial",
-        1,
-        3,
+        "complete",
+        2,
+        4,
     )
-    assert [(v.instrument_id, v.reason) for v in p.coverage.issues] == [(B, "missing")]
+    assert p.coverage.issues == ()
     narrow = read(tmp_path, spec(start=tomorrow))
     assert [(v.effective_at, v.value, v.baseline_id) for v in narrow.records] == [
-        (v.effective_at, v.value, v.baseline_id) for v in p.records[1:]
+        (v.effective_at, v.value, v.baseline_id) for v in p.records[1:3]
     ]
     event = read(tmp_path, spec("event_ratio", start=tomorrow))
     assert event.coverage.status == "complete"
@@ -166,8 +168,11 @@ def test_fixed_baseline_events_duplicates_warmup_and_coverage(tmp_path):
         v.factor_kind == "event_ratio" and v.definition_id == DEFINITIONS["event_ratio"]
         for v in event.records
     )
-    missing = read(tmp_path, spec(symbols=(B,)))
-    assert missing.coverage.status == "empty" and missing.records == ()
+    # 无事件的标的补基线锚点；event_ratio 不造行，仍是 empty。
+    no_event = read(tmp_path, spec(symbols=(B,)))
+    assert no_event.coverage.status == "complete"
+    assert [(v.effective_at, v.value) for v in no_event.records] == [(stamp(DAY), 1)]
+    assert read(tmp_path, spec("event_ratio", symbols=(B,))).coverage.status == "empty"
     # Previous evidence can carry forward, even in a window containing no event.
     later = last + timedelta(days=3)
     assert read(tmp_path, spec(start=later, end=later + timedelta(days=1))).records[

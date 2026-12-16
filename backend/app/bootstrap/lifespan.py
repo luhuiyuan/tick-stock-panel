@@ -61,6 +61,14 @@ def _bootstrap_storage_and_seeds(
         repo = repository_cls(store)
     app.state.datastore = store
     app.state.repo = repo
+    # gpcw 历史股本按报告期落盘缓存: 上游只有"按期打包的全市场文件", 没有按股票
+    # 查询的接口。不缓存时每次 enrich 批次都要重下 1988 年以来的全部归档。
+    try:
+        from app.plugins.qatdx.archive_cache import configure_cache
+
+        configure_cache(store.data_dir / "cache" / "gpcw")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("share archive cache 初始化失败 (回退为直读远端): %s", exc)
     app.state.verified_signal_baseline = None
     app.state.formal_baseline_rejected = False
     # 研究页只读已落盘结果。没有文件时不扫描，等用户点重新计算。

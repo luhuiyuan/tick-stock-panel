@@ -1513,3 +1513,66 @@ def build(*, parameters_json, dependencies):
     )
     assert failure["nodes"]["tape.execute"]["artifact"] is None
     assert failure["nodes"]["tape.report"]["artifact"] is None
+
+
+def test_delete_finished_capture_removes_task_snapshot_and_publication(make_manager, seed):
+    from tivelo_contracts.artifacts import SnapshotBundle
+    from tivelo_contracts.errors import ErrorCode, TiveloError
+
+    from app.services.engine_jobs.preparation import engine
+    from app.services.research_publications import current, publish
+
+    manager = make_manager()
+    job_id = manager.submit(preparing_request(manager, seed, key="delete:1"))["job_id"]
+    completed = drain(manager, job_id, maximum=64)
+    assert completed["status"] == "succeeded", completed
+    artifact = completed["nodes"]["daily.snapshot"]["artifact"]
+    bundle = SnapshotBundle.model_validate_json(
+        manager.store.path(artifact["path"], "bundle.json").read_bytes()
+    )
+    snapshot_id = bundle.snapshot.snapshot_id
+    data = engine(manager.store).store
+    assert data.snapshot(snapshot_id).snapshot_id == snapshot_id
+    publish(
+        manager.store.data_dir,
+        snapshot_ref={"job_id": job_id, "node_id": "daily", "snapshot_id": snapshot_id},
+        subjects=["panel-admin-research"],
+    )
+    assert [item["snapshot_ref"]["job_id"] for item in current(manager.store.data_dir)] == [job_id]
+    assert manager.store.path("jobs", job_id).is_dir()
+
+    app = FastAPI()
+    app.include_router(router)
+    app.state.engine_job_manager = manager
+    client = TestClient(app)
+    viewed = client.get(f"/api/engine-jobs/{job_id}/snapshots/daily")
+    assert viewed.status_code == 200, viewed.text
+    assert viewed.json()["publication"] == {"subjects": ["panel-admin-research"]}
+    response = client.delete(f"/api/engine-jobs/{job_id}")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["deleted"] == job_id
+    assert body["snapshots"] == [snapshot_id]
+    assert body["unpublished"] == 1
+    assert body["released_bytes"] > 0
+    assert not manager.store.path("jobs", job_id).exists()
+    assert current(manager.store.data_dir) == []
+    with pytest.raises(JobError) as missing:
+        manager.store.get(job_id)
+    assert missing.value.code == "NOT_FOUND"
+    with pytest.raises(TiveloError) as gone:
+        data.snapshot(snapshot_id)
+    assert gone.value.code == ErrorCode.SNAPSHOT_NOT_FOUND
+    assert client.delete(f"/api/engine-jobs/{job_id}").status_code == 404
+
+
+def test_delete_rejects_active_task(make_manager, seed):
+    manager = make_manager()
+    job_id = manager.submit(preparing_request(manager, seed, key="delete:2"))["job_id"]
+    app = FastAPI()
+    app.include_router(router)
+    app.state.engine_job_manager = manager
+    client = TestClient(app)
+    assert client.delete(f"/api/engine-jobs/{job_id}").status_code == 409
+    assert manager.store.get(job_id)["status"] == "queued"
+    assert manager.store.path("jobs", job_id).is_dir()

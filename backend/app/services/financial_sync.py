@@ -604,7 +604,10 @@ class FinancialScheduler:
             if not fn:
                 return {}
             rows = fn(self._data_dir, self._capset)
-            self._record_sync(table)
+            if rows:
+                self._record_sync(table)
+            else:
+                logger.warning("sync_%s: 本次未写入任何记录, 不更新最后同步时间", table)
             return {table: rows}
         # 全部同步
         symbols = _get_symbols(self._data_dir)
@@ -613,7 +616,13 @@ class FinancialScheduler:
             result[t] = _sync_history_table_for_symbols(
                 t, symbols, self._data_dir, self._capset
             )
-            self._record_sync(t)
+            # 写入 0 行时不得记录"最后同步时间": 当前数据源可能根本不提供这张表
+            # (例如 qatdx 早期只实现了 shares), 记录时间会让界面显示
+            # "12/14 16:14 · 尚无数据", 看起来像同步失败而不是源不支持。
+            if result[t]:
+                self._record_sync(t)
+            else:
+                logger.warning("sync_%s: 本次未写入任何记录, 不更新最后同步时间", t)
         _refresh_financials_views(self._data_dir)
         return result
 

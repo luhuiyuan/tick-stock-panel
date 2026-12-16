@@ -1,7 +1,7 @@
 """Explicit, subject-scoped discovery of existing research inputs (not an engine job listing)."""
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -60,7 +60,42 @@ class SnapshotRequest(BaseModel):
     snapshot_ref: DailySnapshotRef
     start: date
     end: date
-    symbols: list[str] = Field(min_length=1, max_length=MAX_SYMBOLS, json_schema_extra={'uniqueItems': True})
+    # Omit symbols to research every usable name in the frozen snapshot. An explicit
+    # list stays capped so a typo cannot quietly turn into a 5000-symbol evaluation.
+    symbols: list[str] = Field(default_factory=list, json_schema_extra={'uniqueItems': True})
+
+
+class StrategyBacktestRequest(BaseModel):
+    """V1 策略研究请求：走工作区行情与普通策略回测链路，不依赖研究快照。"""
+    model_config = ConfigDict(extra='forbid')
+    strategy_id: str = Field(min_length=1, max_length=128, pattern=r'^[A-Za-z0-9_.-]{1,128}$')
+    start: date
+    end: date
+    params: dict[str, bool | int | float | str] | None = None
+    symbols: list[str] | None = Field(default=None, json_schema_extra={'uniqueItems': True})
+    overrides: dict[str, Any] | None = None
+    matching: Literal['close_t', 'open_t', 'open_t+1'] = 'open_t+1'
+    entry_fill: Literal['close_t', 'open_t', 'open_t+1'] | None = None
+    exit_fill: Literal['close_t', 'open_t+1', 'signal_next_minute'] | None = None
+    fees_pct: float = 0.0002
+    commission_pct: float | None = None
+    stamp_tax_pct: float | None = None
+    slippage_bps: float = 5.0
+    max_positions: int = 10
+    max_exposure_pct: float = 1.0
+    initial_capital: float = 1_000_000.0
+    position_sizing: Literal['equal', 'score_weight', 'policy'] = 'equal'
+    position_policy: str | None = None
+    position_policy_params: dict[str, Any] | None = None
+    mode: Literal['position', 'full'] = 'position'
+    holding_days: int = 5
+    asset_type: Literal['stock'] = 'stock'
+    minute_fill: bool = False
+    regime_filter: dict[str, Any] | None = None
+    entry_filters: dict[str, Any] | None = None
+    filter_data_version: str | None = None
+    price_basis: Literal['qfq', 'hfq', 'dynamic'] = 'qfq'
+    audit_future_leak: bool = True
 
 
 class StrategyRequest(SnapshotRequest):
@@ -115,28 +150,38 @@ class ConfirmFactorRequest(FactorRequest):
 
 
 def contract():
+    from app.config import settings
+
     return {
-        'limits': {'strategy_candidates': MAX_CANDIDATES, 'factor_candidates': MAX_CANDIDATES,
+        'limits': {'strategy_symbols': MAX_SYMBOLS, 'strategy_candidates': MAX_CANDIDATES,
+                   'factor_candidates': MAX_CANDIDATES,
                    'search_parameters': MAX_PARAMETERS, 'axis_points': MAX_AXIS_SIZE,
+                   'strategy_max_days': 186 if settings.backtest_range_guard else None,
                    'symbols': MAX_SYMBOLS, 'max_days_from_snapshot_start_exclusive': SNAPSHOT_SPAN_EXCLUSIVE_DAYS,
                    'max_strategy_evaluation_days': SNAPSHOT_SPAN_EXCLUSIVE_DAYS,
                    'max_strategy_warmup_lookback_days': STRATEGY_WARMUP_LOOKBACK_DAYS,
                    'max_strategy_warmup_bars': STRATEGY_WARMUP_BARS},
-        'request_schemas': {'strategy': TypeAdapter(ExplicitStrategyRequest | SearchStrategyRequest).json_schema(),
+        'request_schemas': {'strategy': TypeAdapter(StrategyBacktestRequest).json_schema(),
                             'factor': TypeAdapter(ExploreFactorRequest | ConfirmFactorRequest).json_schema(),
                             'pool_probe': FactorPoolProbe.model_json_schema()},
-        'request_notes': ['Use an explicit unique subset of listed symbols. Factors use max_research_end; strategies use max_strategy_end and a bounded evaluation span.',
-                          'Omit unused keys. Use either candidates or search_method/search_parameters/trials, never both.',
-                          'Use candidates: [] only for a strategy with no optimizable parameters.',
-                          'A null max_research_end means there is no eligible date range. Preflight still checks observations and dependencies.',
-                          'Use supported factor IDs or draft_ aliases. When supplying factor_exploration, give each submitted factor and draft a direction.',
-                          'Independent confirmation requires factor_exploration and a trusted research_series.'],
+        'request_notes': [
+            'Strategy requests run on the workspace daily data through the normal strategy backtest queue: '
+            'omit snapshot_ref; omit symbols for the whole market (explicit symbols are capped). '
+            'Only one params override is supported per request.',
+            'Factor requests keep the existing snapshot-based contract unchanged and still require snapshot_ref.',
+            'Use either a single params dict or none; candidates/search_method are not supported for strategies.',
+            'A null strategy_max_days means the server range guard is disabled.',
+            'Use research_data_status to read the latest/earliest trading day and current data revisions.',
+            'Use supported factor IDs or draft_ aliases. When supplying factor_exploration, give each submitted factor and draft a direction.',
+            'Independent confirmation requires factor_exploration and a trusted research_series.'],
         'examples': {
-            'search': {'strategy_id': 'example_strategy', 'search_method': 'tpe', 'search_parameters': ['lookback'], 'trials': 4},
-            'explicit': {'strategy_id': 'example_strategy', 'candidates': [{'lookback': 20}]},
-            'factor': {'factor_ids': ['existing_factor'], 'factor_mode': 'exploration', 'factor_exploration': {
-                'drafts': {'draft_price': {'formula': 'close'}},
-                'directions': {'existing_factor': 'negative', 'draft_price': 'positive'},
-                'combinations': [{'existing_factor': 1, 'draft_price': 2}]}},
+            'strategy': {'strategy_id': 'custom_consecutive_limit_ups_v2', 'start': '2025-12-16',
+                         'end': '2026-12-16', 'params': {'min_boards': 2, 'max_boards': 4}},
+            'factor': {'snapshot_ref': {'job_id': 'a' * 64, 'node_id': 'prices', 'snapshot_id': 'b' * 64},
+                       'start': '2025-01-01', 'end': '2025-03-01', 'symbols': ['600000.SH'],
+                       'factor_ids': ['existing_factor'], 'factor_mode': 'exploration', 'factor_exploration': {
+                           'drafts': {'draft_price': {'formula': 'close'}},
+                           'directions': {'existing_factor': 'negative', 'draft_price': 'positive'},
+                           'combinations': [{'existing_factor': 1, 'draft_price': 2}]}},
         },
     }

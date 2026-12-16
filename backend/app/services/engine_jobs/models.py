@@ -1,5 +1,6 @@
 """Immutable workbench requests; calculation contracts remain in Tivelo."""
 
+from functools import cached_property
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import Field, StringConstraints, model_serializer, model_validator
@@ -196,7 +197,7 @@ class JobPlan(Contract):
             raise ValueError("effective budget can only tighten the requested memory limit")
         return self
 
-    @property
+    @cached_property
     def plan_id(self):
         return fingerprint(self)
 

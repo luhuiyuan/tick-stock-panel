@@ -9,8 +9,8 @@
  * 按子项罗列而非拆成独立能力 —— 与设置页能力路由矩阵的粒度保持一致。
  */
 import { useEffect, useState } from 'react'
-import { Loader2, Download, CheckCircle2, Hourglass, Clock, Table2 } from 'lucide-react'
-import { useFinancialStatus, useFinancialSync } from '@/lib/useFinancials'
+import { Loader2, Download, CheckCircle2, Hourglass, Clock, Table2, Database, RefreshCw, Trash2 } from 'lucide-react'
+import { useFinancialStatus, useFinancialSync, useSharesCacheRefresh, useSharesCacheWarm, useSharesCacheClear } from '@/lib/useFinancials'
 import { fmtBigNum } from '@/lib/format'
 import { toast } from '@/components/Toast'
 
@@ -24,9 +24,24 @@ const TABLE_LABELS: Record<string, string> = {
 // 与后端 FINANCIAL_TABLES 同序 (核心指标 → 三张报表 → 股本)
 const TABLE_ORDER = ['metrics', 'income', 'balance_sheet', 'cash_flow', 'shares'] as const
 
+function fmtBytes(n: number): string {
+  if (!n) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let value = n
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value.toFixed(unit === 0 || value >= 10 ? 0 : 1)} ${units[unit]}`
+}
+
 export function FinancialSyncPanel() {
   const { data: status, isLoading } = useFinancialStatus()
   const syncMut = useFinancialSync()
+  const refreshMut = useSharesCacheRefresh()
+  const warmMut = useSharesCacheWarm()
+  const clearMut = useSharesCacheClear()
 
   // 本次同步的起止追踪: 后端每张表完成即更新 last_sync, 用时间戳判断进度,
   // 与财务分析页同一套口径 (那里是全页 5 张卡, 这里是紧凑列表)。
@@ -36,6 +51,8 @@ export function FinancialSyncPanel() {
   const syncing = (status?.syncing ?? false) || syncMut.isPending
   const lastSync = status?.last_sync ?? {}
   const tables = status?.tables ?? {}
+  const cache = status?.shares_cache
+  const cacheBusy = refreshMut.isPending || warmMut.isPending || clearMut.isPending
 
   // 同步自然结束 (服务端 syncing 由 true→false) 即清空本轮记录。
   // 不依赖 mutation 的 onSettled —— 它瞬间触发, 会误清。
@@ -88,8 +105,37 @@ export function FinancialSyncPanel() {
     })
   }
 
-  if (isLoading) {
-    return (
+  const handleWarmCache = () => {
+    warmMut.mutate(undefined, {
+      onSuccess: r => toast(
+        r.pending_periods
+          ? `已开始补齐 ${r.pending_periods} 个报告期,稍后刷新查看`
+          : '缓存已是最新,无需补齐',
+        'success',
+      ),
+      onError: () => toast('补齐缓存失败,请稍后重试', 'error'),
+    })
+  }
+
+  const handleRefreshCache = () => {
+    refreshMut.mutate(undefined, {
+      onSuccess: r => toast(
+        r.removed ? `清单已刷新,清理 ${r.removed} 个失效文件` : '清单已刷新,无失效文件',
+        'success',
+      ),
+      onError: () => toast('刷新清单失败,请检查数据源连通性', 'error'),
+    })
+  }
+
+  const handleClearCache = () => {
+    if (!window.confirm('清空股本历史缓存？下次同步需要重新下载全部报告期（约 1-2 分钟）。')) return
+    clearMut.mutate(undefined, {
+      onSuccess: () => toast('缓存已清空,下次同步时自动重建', 'success'),
+      onError: () => toast('清空缓存失败', 'error'),
+    })
+  }
+
+  if (isLoading) {    return (
       <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted">
         <Loader2 className="h-4 w-4 animate-spin" /> 读取财务数据状态…
       </div>
@@ -172,6 +218,69 @@ export function FinancialSyncPanel() {
           )
         })}
       </div>
+
+      {cache?.enabled && (
+        <div className="rounded-card border border-border bg-base/20 px-3 py-2.5">
+          <div className="flex items-center gap-2">
+            <Database className="h-3.5 w-3.5 shrink-0 text-accent/70" />
+            <span className="shrink-0 text-xs text-foreground">股本历史缓存</span>
+            <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted">
+              {cache.cached_periods ?? 0}/{cache.catalog_periods ?? 0} 期
+            </span>
+            {(cache.pending_periods ?? 0) > 0 && (
+              <span className="shrink-0 rounded-full bg-accent/10 px-1.5 py-0.5 text-[10px] text-accent">
+                待补 {cache.pending_periods}
+              </span>
+            )}
+            <div className="ml-auto flex shrink-0 items-center gap-0.5">
+              <button
+                onClick={handleWarmCache}
+                disabled={cacheBusy}
+                title="补齐缺失的报告期分片(首次会下载全部归档)"
+                aria-label="补齐缺失报告期"
+                className="rounded-btn p-1 text-muted transition-colors hover:bg-elevated hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:cursor-not-allowed disabled:opacity-30"
+              >
+                {warmMut.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                onClick={handleRefreshCache}
+                disabled={cacheBusy}
+                title="刷新上游清单并清理失效分片"
+                aria-label="刷新清单"
+                className="rounded-btn p-1 text-muted transition-colors hover:bg-elevated hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:cursor-not-allowed disabled:opacity-30"
+              >
+                {refreshMut.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                onClick={handleClearCache}
+                disabled={cacheBusy}
+                title="清空本地缓存,下次同步重建"
+                aria-label="清空缓存"
+                className="rounded-btn p-1 text-muted transition-colors hover:bg-elevated hover:text-bear focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:cursor-not-allowed disabled:opacity-30"
+              >
+                {clearMut.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-muted">
+            <span>
+              覆盖 <span className="font-mono tabular-nums text-secondary">{cache.first_period ?? '—'}</span>
+              {' ~ '}
+              <span className="font-mono tabular-nums text-secondary">{cache.last_period ?? '—'}</span>
+            </span>
+            <span>
+              <span className="font-mono tabular-nums text-secondary">{fmtBigNum(cache.rows ?? 0)}</span> 行
+            </span>
+            <span className="font-mono tabular-nums">{fmtBytes(cache.total_bytes ?? 0)}</span>
+            {cache.updated_at && (
+              <span className="flex items-center gap-1">
+                <Clock className="h-2.5 w-2.5" />
+                {new Date(cache.updated_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="flex items-center gap-2">
         {syncing && (

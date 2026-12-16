@@ -8,7 +8,7 @@ import type { TurningCasePage, TurningCaseType, TurningDirection, TurningResult,
 import type { NavLayout } from './navLayout'
 import type { StockInfoBarLayout } from './stock-info-fields'
 import type { ChartIndicatorDefinition, ChartIndicatorLibrary, IndicatorEvaluation, IndicatorEvaluationRequest, IndicatorImportPreview, IndicatorLibraryResponse, IndicatorPackage } from './custom-chart-indicators'
-import type { EngineCalendarPreset, EngineInputCatalog, EngineJobPlan, EngineJobPreview, EngineJobRecord, EngineJobRequest, EngineResearchReport, EngineScheduleCalendar, EngineScheduleDelivery, EngineScheduleRecord, EngineScheduleRequest, EngineSnapshotSummary } from './engineJobTypes'
+import type { EngineCalendarPreset, EngineInputCatalog, EngineJobPlan, EngineJobPreview, EngineJobRecord, EngineJobRequest, EngineRepositoryDailyInput, EngineResearchReport, EngineScheduleCalendar, EngineScheduleDelivery, EngineScheduleRecord, EngineScheduleRequest, EngineSnapshotSummary } from './engineJobTypes'
 import type { EnginePriceChoice, EnginePriceVariant } from './engineJobTypes'
 export type { EngineJobPlan, EngineJobRecord, EngineJobRequest, EngineResearchReport } from './engineJobTypes'
 
@@ -140,12 +140,36 @@ export interface CapabilitiesResponse {
 }
 
 // ===== Financials =====
+/** gpcw 历史股本的分报告期本地缓存状态 */
+export interface SharesArchiveCache {
+  enabled: boolean
+  error?: string
+  root?: string
+  catalog_sha256?: string
+  /** 上游清单里的报告期总数 */
+  catalog_periods?: number
+  /** 已落盘的分片数 */
+  cached_periods?: number
+  /** 尚未落盘、下次同步会补齐的期数 */
+  pending_periods?: number
+  first_period?: string | null
+  last_period?: string | null
+  rows?: number
+  archive_bytes?: number
+  part_bytes?: number
+  total_bytes?: number
+  updated_at?: string | null
+  hits?: number
+  misses?: number
+}
+
 export interface FinancialStatus {
   available: boolean
   tables: Record<string, { rows: number; symbols: number }>
   last_sync: Record<string, string>
   /** 服务端是否正在同步(手动触发)——驱动"同步中"UI 并防重复点击 */
   syncing?: boolean
+  shares_cache?: SharesArchiveCache
 }
 
 export interface FinancialMetricRecord {
@@ -3297,6 +3321,7 @@ export const api = {
     method: 'POST', body: JSON.stringify(body), quiet: true,
   }),
   engineJobs: (limit = 50) => request<{ items: EngineJobRecord[] }>(`/api/engine-jobs?limit=${limit}`, { quiet: true }),
+  engineUniverse: () => request<{ items: EngineRepositoryDailyInput['symbols']; count: number }>('/api/engine-jobs/universe', { quiet: true }),
   engineScheduleSchema: () => request<Record<string, unknown>>('/api/engine-jobs/schedules/schema', { quiet: true }),
   engineSchedules: (limit = 50) => request<{ items: EngineScheduleRecord[] }>(`/api/engine-jobs/schedules?limit=${limit}`, { quiet: true }),
   engineSchedule: (id: string) => request<EngineScheduleRecord>(`/api/engine-jobs/schedules/${encodeURIComponent(id)}`, { quiet: true }),
@@ -3316,6 +3341,10 @@ export const api = {
     method: 'POST', body: JSON.stringify(body), quiet: true,
   }),
   cancelEngineJob: (id: string) => request<EngineJobRecord>(`/api/engine-jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', quiet: true }),
+  deleteEngineJob: (id: string) => request<{ deleted: string; snapshots: string[]; unpublished: number; released_bytes: number; warning?: string }>(
+    `/api/engine-jobs/${encodeURIComponent(id)}`, { method: 'DELETE', quiet: true }),
+  publishEngineSnapshot: (id: string, nodeId: string) => request<{ published: { subjects: string[]; snapshot_ref: Record<string, string> } }>(
+    `/api/engine-jobs/${encodeURIComponent(id)}/snapshots/${encodeURIComponent(nodeId)}/publish`, { method: 'POST', quiet: true }),
   retryEngineJob: (id: string) => request<EngineJobRecord>(`/api/engine-jobs/${encodeURIComponent(id)}/retry`, { method: 'POST', quiet: true }),
   engineJobReport: (id: string, nodeId: string) => request<EngineResearchReport>(
     `/api/engine-jobs/${encodeURIComponent(id)}/reports/${encodeURIComponent(nodeId)}`,
@@ -5638,6 +5667,18 @@ export const api = {
     request<{ status: string; synced: { started: boolean; reason?: string } }>(
       `/api/financials/sync/${table}`, { method: 'POST' },
     ),
+
+  /** gpcw 股本缓存: 刷新上游清单并清掉失效分片(不触发全量下载) */
+  financialSharesCacheRefresh: () =>
+    request<{ removed: number } & SharesArchiveCache>('/api/financials/shares/cache/refresh', { method: 'POST' }),
+
+  /** gpcw 股本缓存: 后台补齐缺失报告期(首次会全量下载) */
+  financialSharesCacheWarm: () =>
+    request<{ status: string } & SharesArchiveCache>('/api/financials/shares/cache/warm', { method: 'POST' }),
+
+  /** gpcw 股本缓存: 清空本地归档与分片, 下次同步重建 */
+  financialSharesCacheClear: () =>
+    request<{ status: string } & SharesArchiveCache>('/api/financials/shares/cache', { method: 'DELETE' }),
 
   /** AI 分析报告 CRUD */
   financialReportsList: () =>

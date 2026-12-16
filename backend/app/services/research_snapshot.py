@@ -15,6 +15,8 @@ def open_research_daily_snapshot(
     source = SnapshotDailySource.open(data_dir, ref)
     if not source.scope.first_evaluation_day <= start <= end <= source.scope.end:
         raise ValueError("研究日期必须在已发布日线快照范围内")
-    if not symbols or set(symbols) - set(source.scope.symbols.values()):
+    # An empty symbol list means "the snapshot's whole universe": the snapshot is
+    # already an immutable, pinned scope, so the caller no longer has to name names.
+    if symbols and set(symbols) - set(source.scope.symbols.values()):
         raise ValueError("研究标的必须显式指定且全部位于日线快照中")
     return source

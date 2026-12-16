@@ -30,12 +30,14 @@ from app.market_time import cn_today
 from app.services.backtest_job_store import (
     ACTIVE,
     AGENT_RESEARCH_KIND,
+    MCP_RESEARCH_KIND,
     KINDS,
     FORMAL_KEY_PREFIX,
     RESEARCH_KEY_PREFIX,
     SIGNAL_JOB_KINDS,
     STRATEGY_ASSESSMENT_KEY_PREFIX,
     TERMINAL,
+    BacktestJobError,
     BacktestJobStore,
 )
 from app.services.engine_jobs.daily_snapshot import DailySnapshotRef
@@ -306,6 +308,7 @@ def _request_key(kind: str, config_snapshot: dict[str, Any]) -> str:
 def _persist_profile(data: dict[str, Any]) -> None:
     """任务终态回写策略档案; 档案写入失败不影响回测主流程。"""
     if (data.get("kind") in SIGNAL_JOB_KINDS
+            or data.get("kind") == MCP_RESEARCH_KIND
             or data.get("request_key", "").startswith(STRATEGY_ASSESSMENT_KEY_PREFIX)
             or (data.get("request_key", "").startswith(RESEARCH_KEY_PREFIX)
                 and not data["request_key"].startswith(FORMAL_KEY_PREFIX))):
@@ -354,10 +357,13 @@ def _run_job(job: dict[str, Any], store: BacktestJobStore) -> None:
                 if config != locked["config"]:
                     raise ResearchConflictError("任务输入与已确认研究计划不一致")
                 verify_dependencies(Path(settings.data_dir), locked["dependencies"])
+            worker_kind = "backtest" if kind in ("strategy", MCP_RESEARCH_KIND) else kind
+            source_kind = "strategy" if kind == MCP_RESEARCH_KIND else kind
+            worker_config = config["backtest"] if kind == MCP_RESEARCH_KIND else config
             task = make_worker_task(
-                "backtest" if kind == "strategy" else kind,
+                worker_kind,
                 Path(settings.data_dir),
-                config if kind in SIGNAL_JOB_KINDS else _rebuild_config(kind, config),
+                worker_config if kind in SIGNAL_JOB_KINDS else _rebuild_config(source_kind, worker_config),
             )
             if kind == "signal_assessment":
                 task["signal_detail_path"] = str(store.signal_detail_path(job_id))
@@ -531,6 +537,18 @@ def _extract_metrics(
     return _json_safe(metrics)
 
 
+def cancel_mcp_research_job(job_id: str, subject: str, *, store=None) -> bool:
+    """Cancel an MCP strategy research job for its owning subject."""
+    store = store or get_store()
+    job = store.get(job_id)
+    if not job or job["kind"] != MCP_RESEARCH_KIND or (job.get("config") or {}).get("subject") != subject:
+        raise BacktestJobError("NOT_FOUND", "研究任务不存在")
+    ok = store.cancel_research_as_owner(job_id, subject)
+    if ok:
+        _cancel_event_for(job_id).set()
+    return ok
+
+
 def _owner_loop(signal_inputs=None, research_runner=None) -> None:
     global _store
     store = get_store()
@@ -689,8 +707,12 @@ def _job_window(cfg: dict[str, Any]) -> tuple[Any, Any]:
     """任务区间：策略任务直接读 start/end，信号初检写在 baseline.calendar。
 
     信号初检/扫参的 config 没有 start/end，冻结基准把交易日序列放在
-    baseline.calendar 里，取首尾即实际回测区间。
+    baseline.calendar 里，取首尾即实际回测区间。MCP 研究任务的 config 是
+    计划包装层，真实请求在 request 里。
     """
+    request_cfg = cfg.get("request")
+    if isinstance(request_cfg, dict) and request_cfg.get("start") and request_cfg.get("end"):
+        return request_cfg.get("start"), request_cfg.get("end")
     start, end = cfg.get("start"), cfg.get("end")
     if start and end:
         return start, end
@@ -726,7 +748,8 @@ def _public_job(job: dict[str, Any], names: dict[str, str] | None = None) -> dic
             job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX) and FORMAL_INPUT in cfg
         )) else {}),
         **({"performance_assessment": True} if job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX) else {}),
-        **({"research": True} if job["request_key"].startswith(RESEARCH_KEY_PREFIX) else {}),
+        **({"research": True} if (job["kind"] == MCP_RESEARCH_KIND
+                                  or job["request_key"].startswith(RESEARCH_KEY_PREFIX)) else {}),
     }
 
 
@@ -741,7 +764,7 @@ def list_jobs(
     limit: int = 100,
     offset: int = 0,
 ):
-    if kind and kind not in (*KINDS, *SIGNAL_JOB_KINDS):
+    if kind and kind not in (*KINDS, *SIGNAL_JOB_KINDS, MCP_RESEARCH_KIND):
         raise HTTPException(400, f"未知任务类型: {kind}")
     store = get_store()
     names = _strategy_names(request)
@@ -797,6 +820,17 @@ def retry_job(job_id: str, request: Request):
         raise HTTPException(404, "任务不存在")
     if job["state"] in ACTIVE:
         raise HTTPException(409, "任务正在运行, 无法重跑")
+    if job["kind"] == MCP_RESEARCH_KIND:
+        # 重跑生成普通策略回测任务（使用研究任务冻结的回测配置快照）。
+        snapshot = (job.get("config") or {}).get("backtest") or {}
+        request_key = _request_key("strategy", snapshot) + f"|force={int(time.time() * 1000)}"
+        new_job = store.create(
+            request_key=request_key,
+            kind="strategy",
+            config=snapshot,
+            data_revisions=_daily_data_revisions(),
+        )
+        return {"job_id": new_job["id"], "status": new_job["state"], "reused": False}
     if job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX):
         from app.api.auth import require_management
         from app.services.performance_strategy_jobs import PerformanceStrategyJobs

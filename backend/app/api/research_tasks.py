@@ -29,6 +29,7 @@ _STATUS = {
     "RESEARCH_NETWORK_DENIED": 403,
     "NOT_FOUND": 404,
     "PLAN_NOT_FOUND": 404,
+    "PLAN_EXPIRED": 410,
     "IDEMPOTENCY_CONFLICT": 409,
     "PLAN_INPUT_DRIFT": 409,
     "RESEARCH_HOLDOUT_REUSE": 409,
@@ -85,6 +86,11 @@ def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], st
         token, source = caller
         return invoke(tasks.capabilities, token, client_ip=source)
 
+    @router.get("/data-status")
+    def data_status(caller: caller_dep):
+        token, source = caller
+        return invoke(tasks.data_status, token, client_ip=source)
+
     @router.get("/inputs")
     def list_inputs(caller: caller_dep, kind: Literal["strategy", "snapshot"],
                     offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
@@ -124,9 +130,11 @@ def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], st
         return invoke(tasks.status, token, job_id, client_ip=source)
 
     @router.get("/tasks/{job_id}/result")
-    def result(job_id: str, caller: caller_dep, offset: page_offset = 0, limit: page_limit = 50):
+    def result(job_id: str, caller: caller_dep, section: str = "summary",
+               offset: page_offset = 0, limit: int = Query(50, ge=1, le=1000)):
         token, source = caller
-        return invoke(tasks.result, token, job_id, client_ip=source, offset=offset, limit=limit)
+        return invoke(tasks.result, token, job_id, client_ip=source, section=section,
+                      offset=offset, limit=limit)
 
     @router.post("/tasks/{job_id}/cancel")
     def cancel(job_id: str, caller: caller_dep):

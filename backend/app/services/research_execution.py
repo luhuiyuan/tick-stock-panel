@@ -153,7 +153,7 @@ def _finish(store, job_id, deadline, evaluate, *, clock=monotonic):
             store.result_path(job_id).unlink(missing_ok=True)
 
 
-def make_isolated_research_runner(evidence_pins, *, timeout_seconds: int = 120, slot_wait_seconds: int = 120):
+def make_isolated_research_runner(evidence_pins, *, timeout_seconds: int = 600, slot_wait_seconds: int = 120):
     from app.backtest.worker import BacktestWorkerError, _effective_rss_limit_bytes, run_worker_task
     from app.services.heavy_job_limiter import shared_heavy_job_limiter
     from app.services.shared_work import WorkBusyError
@@ -185,8 +185,9 @@ def make_isolated_research_runner(evidence_pins, *, timeout_seconds: int = 120, 
                 deadline = monotonic() + timeout_seconds
                 if intent.is_set():
                     raise BacktestJobError('RESEARCH_CANCELLED', '研究已取消')
-                # Research keeps a finite cap even when the ordinary worker setting disables its cap.
-                cap = 1024**3
+                # Whole-universe research materializes ~5.6M bars; 1 GiB cut it off
+                # mid-flight, so the research cap is 3 GiB (still below the UX default).
+                cap = 3 * 1024**3
                 rss_limit = min(_effective_rss_limit_bytes() or cap, cap)
                 task = {'kind': 'agent_research', 'data_dir': str(store.root.parent), 'job_id': job_id,
                         'deadline': deadline, 'evidence_pins': evidence_pins}

@@ -28,7 +28,7 @@ QAData/data_marketvalue.py. DAT layout follows the vendored pytdx crawler.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import date
 from io import BytesIO
 from math import isfinite
@@ -90,6 +90,85 @@ def _announcement_date(raw: float, period_end: date) -> date | None:
         return None
 
 
+def _archive_payload(payload: bytes) -> bytes:
+    """Unwrap the single DAT inside a gpcw ZIP archive."""
+    if payload.startswith(b"PK\x03\x04"):
+        with ZipFile(BytesIO(payload)) as archive:
+            members = [member for member in archive.infolist() if member.filename.lower().endswith(".dat")]
+            if len(members) != 1:
+                raise ValueError("TDX financial ZIP must contain exactly one DAT")
+            if members[0].file_size > 256 * 1024 * 1024:
+                raise ValueError("TDX financial DAT exceeds size limit")
+            payload = archive.read(members[0])
+    return payload
+
+
+def _iter_share_rows(
+    payload: bytes,
+    *,
+    scale: int,
+    codes: set[str] | None = None,
+) -> Iterator[tuple[str, date, date | None, float | None, float | None]]:
+    """Yield (code, period_end, announce_date, total_shares, float_shares).
+
+    ``codes=None`` keeps every row in the archive, which is what the persistent
+    archive cache needs: one immutable slice per report period, independent of
+    whichever symbols a caller happens to ask for.
+    """
+    payload = _archive_payload(payload)
+    if len(payload) < _HEADER.size:
+        raise ValueError("Incomplete TDX financial header")
+    _, report_date, count, _, row_size, _ = _HEADER.unpack_from(payload)
+    period_end = date(report_date // 10_000, report_date // 100 % 100, report_date % 100)
+    index_end = _HEADER.size + count * _INDEX.size
+    if index_end > len(payload) or row_size % _FLOAT.size or row_size < _FLOAT_FIELD * _FLOAT.size:
+        raise ValueError("Invalid TDX financial index or share record size")
+
+    def field(offset: int, number: int) -> float:
+        return _FLOAT.unpack_from(payload, offset + (number - 1) * _FLOAT.size)[0]
+
+    for pos in range(_HEADER.size, index_end, _INDEX.size):
+        raw_code, _, offset = _INDEX.unpack_from(payload, pos)
+        if offset < index_end or offset + row_size > len(payload):
+            raise ValueError("TDX financial row offset outside data section")
+        code = raw_code.decode("ascii")
+        if codes is not None and code not in codes:
+            continue
+        yield (
+            code,
+            period_end,
+            _announcement_date(field(offset, _ANNOUNCE_FIELD), period_end)
+            if row_size >= _ANNOUNCE_FIELD * _FLOAT.size else None,
+            _positive_shares(field(offset, _TOTAL_FIELD), scale),
+            _positive_shares(field(offset, _FLOAT_FIELD), scale),
+        )
+
+
+def parse_share_codes(
+    payload: bytes,
+    *,
+    raw_share_unit: Literal["shares", "ten_thousand_shares"] = "shares",
+) -> list[dict]:
+    """Read every row of one archive keyed by bare 6-digit code.
+
+    Used to build a period slice that any later symbol query can reuse, so the
+    same archive is never downloaded or parsed twice.
+    """
+    scale = {"shares": 1, "ten_thousand_shares": 10_000}.get(raw_share_unit)
+    if scale is None:
+        raise ValueError(f"Unsupported financial archive share unit: {raw_share_unit}")
+    return [
+        {
+            "code": code,
+            "period_end": period_end,
+            "announce_date": announce,
+            "total_shares": total,
+            "float_shares": floating,
+        }
+        for code, period_end, announce, total, floating in _iter_share_rows(payload, scale=scale)
+    ]
+
+
 def parse_financial_shares(
     payload: bytes,
     *,
@@ -118,43 +197,16 @@ def parse_financial_shares(
             raise ValueError(f"Ambiguous financial archive code: {code}")
         by_code[code] = normalized
 
-    if payload.startswith(b"PK\x03\x04"):
-        with ZipFile(BytesIO(payload)) as archive:
-            members = [member for member in archive.infolist() if member.filename.lower().endswith(".dat")]
-            if len(members) != 1:
-                raise ValueError("TDX financial ZIP must contain exactly one DAT")
-            if members[0].file_size > 256 * 1024 * 1024:
-                raise ValueError("TDX financial DAT exceeds size limit")
-            payload = archive.read(members[0])
-
-    if len(payload) < _HEADER.size:
-        raise ValueError("Incomplete TDX financial header")
-    _, report_date, count, _, row_size, _ = _HEADER.unpack_from(payload)
-    period_end = date(report_date // 10_000, report_date // 100 % 100, report_date % 100)
-    index_end = _HEADER.size + count * _INDEX.size
-    if index_end > len(payload) or row_size % _FLOAT.size or row_size < _FLOAT_FIELD * _FLOAT.size:
-        raise ValueError("Invalid TDX financial index or share record size")
-
-    def field(offset: int, number: int) -> float:
-        return _FLOAT.unpack_from(payload, offset + (number - 1) * _FLOAT.size)[0]
-
     rows: list[FinancialShareRow] = []
-    for pos in range(_HEADER.size, index_end, _INDEX.size):
-        code, _, offset = _INDEX.unpack_from(payload, pos)
-        if offset < index_end or offset + row_size > len(payload):
-            raise ValueError("TDX financial row offset outside data section")
-        symbol = by_code.get(code.decode("ascii"))
-        if symbol is None:
-            continue
+    for code, period_end, announce, total, floating in _iter_share_rows(
+        payload, scale=scale, codes=set(by_code)
+    ):
         rows.append({
-            "symbol": symbol,
+            "symbol": by_code[code],
             "period_end": period_end,
-            "announce_date": (
-                _announcement_date(field(offset, _ANNOUNCE_FIELD), period_end)
-                if row_size >= _ANNOUNCE_FIELD * _FLOAT.size else None
-            ),
-            "total_shares": _positive_shares(field(offset, _TOTAL_FIELD), scale),
-            "float_shares": _positive_shares(field(offset, _FLOAT_FIELD), scale),
+            "announce_date": announce,
+            "total_shares": total,
+            "float_shares": floating,
         })
     return rows
 

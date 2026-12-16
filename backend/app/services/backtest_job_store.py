@@ -23,6 +23,7 @@ FORMAL_KEY_PREFIX = RESEARCH_KEY_PREFIX + "formal:"
 SIGNAL_KEY_PREFIX = RESEARCH_KEY_PREFIX + "signal:"
 STRATEGY_ASSESSMENT_KEY_PREFIX = "performance-strategy-assessment:"
 AGENT_RESEARCH_KIND = "agent_research"
+MCP_RESEARCH_KIND = "mcp_research"
 PANEL_RESEARCH_SUBJECT = "panel-admin-research"
 SIGNAL_JOB_KINDS = ("signal_assessment", "signal_scan")
 KINDS = ("strategy", "robust_optimize", "walkforward")
@@ -50,8 +51,12 @@ def config_window(config: dict[str, Any]) -> tuple[str, str]:
     """任务实际回测区间。
 
     策略任务直接写 ``start``/``end``；信号初检与扫参没有这两个字段，冻结基准
-    把交易日序列放在 ``baseline.calendar``，取首尾即区间。
+    把交易日序列放在 ``baseline.calendar``，取首尾即区间。MCP 研究回测任务的
+    config 是计划包装层，真实请求在 ``request`` 里。
     """
+    request = config.get("request")
+    if isinstance(request, dict) and request.get("start") and request.get("end"):
+        return str(request["start"]), str(request["end"])
     start, end = config.get("start"), config.get("end")
     if start and end:
         return str(start), str(end)
@@ -248,7 +253,7 @@ class BacktestJobStore:
         data_revisions: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Create a queued job. Returns existing row if request_key already present (idempotent)."""
-        if kind not in KINDS:
+        if kind not in (*KINDS, MCP_RESEARCH_KIND):
             raise BacktestJobError("BAD_KIND", f"未知任务类型: {kind}")
         return self._create(request_key, kind, config, data_revisions)
 
@@ -369,8 +374,8 @@ class BacktestJobStore:
         limit: int = 100,
         names: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
-        clauses: list[str] = ["kind<>?"]
-        params: list[Any] = [AGENT_RESEARCH_KIND]
+        clauses: list[str] = ["kind<>?", "kind<>?"]
+        params: list[Any] = [AGENT_RESEARCH_KIND, MCP_RESEARCH_KIND]
         if kind:
             clauses.append("kind=?")
             params.append(kind)
@@ -431,9 +436,13 @@ class BacktestJobStore:
         offset = max(0, int(offset))
         clauses: list[str] = []
         params: list[Any] = []
+        # 页面「策略回测」tab 与 MCP 研究回测同表展示（标注来源），其余场景默认隐藏
+        # 研究任务；显式 kind=mcp_research 也允许查看。
+        mcp_listed = kind in ("strategy", MCP_RESEARCH_KIND)
         if not include_agent_research:
-            clauses.append("kind<>?")
-            params.append(AGENT_RESEARCH_KIND)
+            hidden = (AGENT_RESEARCH_KIND,) if mcp_listed else (AGENT_RESEARCH_KIND, MCP_RESEARCH_KIND)
+            clauses.append("kind NOT IN (%s)" % ",".join("?" for _ in hidden))
+            params.extend(hidden)
         if research_source is not None:
             operator = "=" if research_source == "panel" else "<>"
             clauses.append(f"kind=? AND json_extract(config, '$.subject'){operator}?")
@@ -445,7 +454,10 @@ class BacktestJobStore:
         if research_subject is not None:
             clauses.append("kind=? AND json_extract(config, '$.subject')=?")
             params.extend((AGENT_RESEARCH_KIND, research_subject))
-        if kind:
+        if kind == "strategy":
+            clauses.append("kind IN (?,?)")
+            params.extend(("strategy", MCP_RESEARCH_KIND))
+        elif kind:
             clauses.append("kind=?")
             params.append(kind)
         if status:
@@ -478,6 +490,22 @@ class BacktestJobStore:
                 return True
             items = [i for i in items if in_range(i)]
         return items[offset:offset + limit], len(items)
+
+    def list_research_page(
+        self, *, subject: str, offset: int = 0, limit: int = 50,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """按 subject 分页列出外部研究任务（旧快照研究与新回测研究）。"""
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        where = "WHERE kind IN (?,?) AND json_extract(config, '$.subject')=?"
+        params: tuple[Any, ...] = (AGENT_RESEARCH_KIND, MCP_RESEARCH_KIND, subject)
+        with self.connection() as conn:
+            total = int(conn.execute(f"SELECT COUNT(*) FROM jobs {where}", params).fetchone()[0])
+            rows = conn.execute(
+                f"SELECT * FROM jobs {where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            ).fetchall()
+        return [self._row_to_dict(r) for r in rows], total
 
     def next_queued(self, *, research_enabled: bool = False) -> dict[str, Any] | None:
         """Atomically claim the oldest queued job (mark running) for the single owner."""
@@ -534,15 +562,22 @@ class BacktestJobStore:
 
     def cancel_research_as_admin(self, job_id: str) -> bool:
         # This deployment has one authenticated panel administrator. Never store the session token.
-        return self._cancel_research(job_id, actor="panel-admin", owner=None)
+        return self._cancel_research(job_id, actor="panel-admin", owner=None, kinds=(AGENT_RESEARCH_KIND,))
 
     def cancel_research_as_owner(self, job_id: str, subject: str) -> bool:
-        return self._cancel_research(job_id, actor=subject, owner=subject)
+        return self._cancel_research(
+            job_id, actor=subject, owner=subject, kinds=(AGENT_RESEARCH_KIND, MCP_RESEARCH_KIND),
+        )
 
-    def _cancel_research(self, job_id: str, *, actor: str, owner: str | None) -> bool:
+    def _cancel_research(
+        self, job_id: str, *, actor: str, owner: str | None, kinds: tuple[str, ...] = (AGENT_RESEARCH_KIND,),
+    ) -> bool:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT * FROM jobs WHERE id=? AND kind=?", (job_id, AGENT_RESEARCH_KIND)).fetchone()
+            row = conn.execute(
+                f"SELECT * FROM jobs WHERE id=? AND kind IN ({','.join('?' * len(kinds))})",
+                (job_id, *kinds),
+            ).fetchone()
             if row is None:
                 raise BacktestJobError("NOT_FOUND", "研究任务不存在")
             data = self._row_to_dict(row)

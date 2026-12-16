@@ -12,11 +12,13 @@ from app.config import settings
 from app.services import auth
 from app.services.backtest_job_store import BacktestJobError
 from app.services.research_access import ResearchTasks
+from app.services.research_backtest_admission import StrategyBacktestAdmission
 from app.services.research_discovery import Publication, snapshots
 from app.services.research_execution import make_isolated_research_runner
 from app.services.research_factor_evidence_files import PinnedFactorEvidence
 from app.services.research_native_adapters import NativeResearchAdapters
 from app.services.research_plan import ResearchInputGate, ResearchPlanAdmission
+from app.services.research_publications import entries as publication_entries
 from app.services.research_strategy_parameters import describe_strategy_parameters
 
 
@@ -39,16 +41,20 @@ class ResearchHost:
         def write_allowed(request: Request) -> bool:
             return not auth_api.is_cross_origin_request(request, allowed_origins)
 
-        publications = TypeAdapter(list[Publication]).validate_json(settings.research_snapshot_publications)
-
         def discover(subject, kind):
             if kind == "snapshot":
-                return snapshots(self.store.root.parent, publications, subject)
+                merged = TypeAdapter(list[Publication]).validate_python(
+                    publication_entries(self.store.root.parent, settings.research_snapshot_publications))
+                return snapshots(self.store.root.parent, merged, subject)
             return self._adapter().discover_strategies()
 
+        backtest_admission = StrategyBacktestAdmission(
+            self.store, self.store.root.parent, describe_strategy=describe,
+        )
         tasks = ResearchTasks(self.store, self.store.root.parent, admission=admission,
                               describe_strategy=describe, describe_factors=lambda probe: self._adapter().describe_factors(probe),
-                              discover_inputs=discover, runner_ready=self.ready)
+                              discover_inputs=discover, runner_ready=self.ready,
+                              backtest_admission=backtest_admission)
         external = make_research_router(tasks, auth_api._client_ip)
         self.external_routes = tuple(external.routes)
         app.include_router(external)

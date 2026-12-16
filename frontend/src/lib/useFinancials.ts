@@ -83,3 +83,28 @@ export function useFinancialSync() {
     },
   })
 }
+
+/**
+ * gpcw 历史股本缓存的运维动作。
+ * 三个动作都会改变 status.shares_cache, 完成后统一失效 status 查询。
+ */
+function useSharesCacheAction<T>(fn: () => Promise<T>) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => qc.invalidateQueries({ queryKey: FINANCIAL_QK.status }),
+  })
+}
+
+export function useSharesCacheRefresh() {
+  return useSharesCacheAction(api.financialSharesCacheRefresh)
+}
+
+/** 后台补齐缺失报告期; 首次全量下载较慢, 靠 status 轮询观察进度 */
+export function useSharesCacheWarm() {
+  return useSharesCacheAction(api.financialSharesCacheWarm)
+}
+
+export function useSharesCacheClear() {
+  return useSharesCacheAction(api.financialSharesCacheClear)
+}

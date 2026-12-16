@@ -23,7 +23,8 @@ def test_research_resolves_only_explicit_snapshot_scope(tmp_path, monkeypatch, c
     end = date(2025, 2, 1) if case == "date" else jan31
     symbols = {"symbol": ["000001"], "empty": []}.get(case, ["600000"])
     params = {"snapshot_ref": ref, "start": jan1, "end": end, "symbols": symbols}
-    if case == "covered":
+    if case in ("covered", "empty"):
+        # An empty symbol list means "the snapshot's whole universe".
         assert open_research_daily_snapshot(tmp_path, **params) is source
     else:
         with pytest.raises(ValueError):

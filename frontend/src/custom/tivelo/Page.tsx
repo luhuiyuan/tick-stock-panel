@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ArrowUpRight, ChevronRight, Copy, Database, Plus, RefreshCw, RotateCcw, Square, Workflow } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronRight, Copy, Database, Plus, RefreshCw, RotateCcw, Square, Trash2, Workflow } from 'lucide-react'
 import { EmptyState } from '@/components/EmptyState'
 import { PageHeader } from '@/components/PageHeader'
 import { api, ApiError } from '@/lib/api'
@@ -168,12 +168,14 @@ export function JobDetail({
   nodeId = '',
   onNode,
   onCopy,
+  onDeleted,
 }: {
   id: string
   job: Pick<UseQueryResult<EngineJobRecord>, 'data' | 'error' | 'isPending' | 'isFetching' | 'refetch'>
   nodeId?: string
   onNode?: (nodeId: string) => void
   onCopy?: (request: EngineJobRequest) => void
+  onDeleted?: (jobId: string) => void
 }) {
   const client = useQueryClient()
   const plan = useQuery({
@@ -207,6 +209,15 @@ export function JobDetail({
       await client.invalidateQueries({ queryKey: QK.engineJobsRoot })
     },
   })
+  // Hooks 必须在提前返回之前调用: 任务从 pending 变为有数据时若 hook 数量变化, React 会抛错.
+  const publish = useMutation({
+    mutationFn: () => api.publishEngineSnapshot(id, selectedNode),
+    onSuccess: () => client.invalidateQueries({ queryKey: QK.engineJobSnapshot(id, selectedNode) }),
+  })
+  const remove = useMutation({
+    mutationFn: () => api.deleteEngineJob(id),
+    onSuccess: () => onDeleted?.(id),
+  })
   if (job.isPending) return <LoadingLines label="正在读取研究任务" />
   if (!job.data || unavailable(job.error))
     return (
@@ -231,6 +242,7 @@ export function JobDetail({
     )
   const disabled = action.isPending || unavailable(plan.error) || unavailable(action.error)
   const publishedCapture = snapshotReady && !!snapshot.data && !snapshot.error
+  const snapshotTask = taskLabel(state) === '数据快照'
   const backtestScope = snapshot.data?.backtest
   return (
     <article className="w-full min-w-0 max-w-6xl space-y-3 p-3 sm:px-4" aria-labelledby="research-task-title">
@@ -264,6 +276,20 @@ export function JobDetail({
             <Copy aria-hidden="true" className="size-3.5" />
             复制为新任务
           </Button>}
+          {onDeleted && !active(state.status) && (
+            <Button
+              variant="danger"
+              disabled={disabled || remove.isPending}
+              onClick={() => {
+                const published = publishedCapture ? '已发布的快照会同时从研究列表撤销，' : ''
+                if (!window.confirm(`确定删除这个${snapshotTask ? '快照' : '任务'}？${published}任务记录与制品将被永久删除，不可恢复。`)) return
+                remove.mutate()
+              }}
+            >
+              <Trash2 aria-hidden="true" className="size-3.5" />
+              {remove.isPending ? '正在删除…' : snapshotTask ? '删除快照' : '删除任务'}
+            </Button>
+          )}
         </div>
         <div className="flex w-full flex-wrap items-baseline gap-x-3 text-xs text-secondary">
           <p className="tabular-nums">
@@ -310,6 +336,7 @@ export function JobDetail({
           )}
         </ErrorNotice>
       )}
+      {remove.error && <ErrorNotice error={remove.error} />}
       {state.status === 'cancelling' && (
         <p role="status" className="text-sm leading-6 text-secondary">
           已请求取消，正在等待执行进程停止。已发布的结果会保留。
@@ -367,7 +394,10 @@ export function JobDetail({
                       {backtestScope.symbols.length > 2 && ` 等 ${backtestScope.symbols.length} 只股票`}
                     </p>
                     <p className="text-xs tabular-nums text-secondary">
-                      {backtestScope.start} 至 {backtestScope.end}
+                      评价区间 {backtestScope.start} 至 {backtestScope.end}
+                      {backtestScope.warmup_start
+                        ? ` · 预热自 ${backtestScope.warmup_start}（最多 ${backtestScope.max_warmup_bars ?? 1000} 根）`
+                        : ' · 无预热区（创建时未勾选「用于策略研究」）'}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -384,9 +414,20 @@ export function JobDetail({
                     <Link to={`/factors?${new URLSearchParams({ tab: 'discover', view: 'research', snapshotJob: id, snapshotNode: selectedNode })}`} className={buttonClass()}>
                       用此快照做因子研究
                     </Link>
+                    {snapshot.data.publication?.subjects?.length ? (
+                      <span role="status" className="inline-flex items-center gap-1 rounded-btn border border-emerald-600/30 bg-emerald-600/10 px-2 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                        <Check aria-hidden="true" className="size-3.5" />
+                        已发布给研究（{snapshot.data.publication.subjects.length} 个主体）
+                      </span>
+                    ) : (
+                      <Button compact disabled={publish.isPending || snapshot.isFetching} onClick={() => publish.mutate()}>
+                        {publish.isPending ? '发布中…' : '发布给研究'}
+                      </Button>
+                    )}
                   </div>
                 </div>
               )}
+              {publish.error && <ErrorNotice error={publish.error} />}
               {!backtestScope && capture.datasets.some(item => item.kind === 'tsp_repository_factors') && (
                 <p className="text-secondary">策略回测需要同一范围的原始日K和完整复权因子。可按下方覆盖信息补齐数据，再生成快照。</p>
               )}
@@ -542,6 +583,20 @@ export function EngineResearch() {
     void client.invalidateQueries({ queryKey: QK.engineJobsRoot })
     select(job.job_id)
   }
+  function deleted(jobId: string) {
+    client.setQueryData<{ items: EngineJobRecord[] }>(QK.engineJobs(100), (previous) =>
+      previous ? { ...previous, items: previous.items.filter((item) => item.job_id !== jobId) } : previous,
+    )
+    client.removeQueries({ queryKey: QK.engineJob(jobId) })
+    client.removeQueries({ queryKey: QK.engineJobPlan(jobId) })
+    void client.invalidateQueries({ queryKey: QK.engineJobsRoot })
+    setParams((previous) => {
+      const next = new URLSearchParams(previous)
+      if (next.get('job') === jobId) next.delete('job')
+      next.delete('node')
+      return next
+    }, { replace: true })
+  }
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col bg-base text-foreground">
       <PageHeader
@@ -666,6 +721,7 @@ export function EngineResearch() {
               nodeId={params.get('node') ?? ''}
               onNode={(node) => select(selected, node)}
               onCopy={(initial) => setForm({ kind: 'job', initial })}
+              onDeleted={deleted}
             />
           ) : jobs.isPending ? (
             <LoadingLines label="正在读取研究工作台" />

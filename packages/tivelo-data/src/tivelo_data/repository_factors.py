@@ -251,14 +251,31 @@ class RepositoryFactorProvider(PagedRepositoryProvider):
                        ORDER BY symbol, trade_date, ordinal""",
                     [escape(scan.as_posix()), list(self.bindings), self.end, lower, lower],
                 )
+                # 整表是否为空，用来区分「市场确实没有除权」与「因子源没同步上来」。
+                # 前者是事实（因子恒为 1），后者必须继续报 missing。
+                source_rows = pq.ParquetFile(frozen).metadata.num_rows
+                unusable: set[str] = set()
                 with query.to_arrow_reader(2048) as batches:
                     for symbol, group in groupby(_rows(batches, context), itemgetter(0)):
                         instrument = self.bindings[symbol]
                         dates = _unique_dates(group, raw_digest, self.source.baseline_date)
                         first = next(dates, None)
                         if first is None:
+                            # 有行，但全部证据无效（例如早于基线且比值为 0）。
+                            # 这是数据问题，保持 missing，不能洗成因子 1。
+                            unusable.add(instrument)
                             continue
                         yield from self._for_instrument(instrument, chain((first,), dates))
+                        self.seen.add(instrument)
+                # 因子表里完全没有出现过的标的：它们在界定的区间内从未发生除权，
+                # 累计前复权口径下等价于因子恒为 1，而 factor_values 对空事件序列
+                # 本就产出 (start, 1.0) 锚点。过去这类标的既没有行、又被覆盖统计
+                # 记为 missing，于是「没有除权」被下游当成「缺少因子」，整份全市场
+                # 快照因此被判不可回测（5225 只中 144 只属于此类）。
+                # event_ratio 只记录事件本身，不凭空造行；整表为空同样不补。
+                if self.source.representation == "cumulative_forward" and source_rows:
+                    for instrument in sorted(set(self.bindings.values()) - self.seen - unusable):
+                        yield from self._for_instrument(instrument, iter(()))
                         self.seen.add(instrument)
 
     def check_ready(self, context):
