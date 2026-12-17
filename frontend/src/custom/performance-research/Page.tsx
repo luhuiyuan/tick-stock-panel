@@ -8,6 +8,7 @@ import { matchesName } from './filterRows'
 import { CandidateReview, type Candidate } from './CandidateReview'
 import { MiniChart } from '@/custom/research-workbench/shared/MiniChart'
 import { ZoomChart } from './ZoomChart'
+import { StrategyResearchDrawer, StrategyStateBadge } from './StrategyResearchDrawer'
 
 const ROOT = '/performance-research'
 const API = `/api${ROOT}`
@@ -20,6 +21,7 @@ type Row = {
   horizons?: HorizonMetrics | null; segments?: Segment[] | null
   definition?: string | null
   research_status: string; scan_job_id: string | null; can_scan: boolean; metrics: Record<string, number | null> | null
+  research_state?: { state: string; locked?: boolean; client?: string | null; expires_at?: string | null; lock_reason?: string | null } | null
 }
 type HorizonMetrics = Record<string, { mean?: number | null; up_share?: number | null; down_share?: number | null
   up_avg?: number | null; down_avg?: number | null; up_down_ratio?: number | null; valid_events?: number | null } | undefined>
@@ -400,6 +402,7 @@ export function PerformanceResearch() {
     try { localStorage.setItem(COLUMN_KEY, JSON.stringify(next)) } catch { /* Settings remain usable in this session. */ }
   }
   const [revision, setRevision] = useState(0)
+  const [researchDetail, setResearchDetail] = useState<{ id: string; name: string } | null>(null)
   const [selected, setSelected] = useState<string[]>([])
   const [scanMessage, setScanMessage] = useState('')
   const [assessMessage, setAssessMessage] = useState('')
@@ -610,6 +613,11 @@ export function PerformanceResearch() {
                   <Link to={path(row.kind, row.id, row.version)} target="_blank" rel="noreferrer"
                     className="block max-w-36 truncate text-left font-medium hover:text-accent hover:underline sm:max-w-64" title={`${row.name}（在新标签页打开）`}>{row.name}</Link>
                   <span className="mt-0.5 block text-xs tabular-nums text-muted" title={stamp(row.created_at)}>#{row.version} · {row.timeframe === 'daily' ? '日线' : '分钟'}</span>
+                  {row.research_state && row.research_state.state !== 'idle' && (
+                    <span className="mt-1 block" title={row.research_state.locked ? `锁定原因：${row.research_state.lock_reason || '未填写'}` : undefined}>
+                      <StrategyStateBadge state={row.research_state} />
+                    </span>
+                  )}
                 </th>
                 {cols.map(([key]) => {
                   const metric = row.metrics?.[key]
@@ -625,6 +633,11 @@ export function PerformanceResearch() {
                 <td className="px-2"><div className="flex items-center gap-1">
                   <Link className={action} to={path(row.kind, row.id, row.version)} target="_blank" rel="noreferrer"
                     aria-label={`在新标签页查看 ${row.name}`}>快看</Link>
+                  {row.kind === 'strategy' && (
+                    <button type="button" className={action} onClick={() => setResearchDetail({ id: row.id, name: row.name })}>
+                      研究档案
+                    </button>
+                  )}
                   <button type="button" className={action}
                     disabled={busy || ['queued', 'running', 'cancelling'].includes(row.assessment_status)}
                     onClick={() => void assess(row)}>{['queued', 'running', 'cancelling'].includes(row.assessment_status) ? '初检中' : '初检'}</button>
@@ -647,5 +660,13 @@ export function PerformanceResearch() {
         </>}
       </>}
     </div>
+    {researchDetail && (
+      <StrategyResearchDrawer
+        strategyId={researchDetail.id}
+        strategyName={researchDetail.name}
+        onClose={() => setResearchDetail(null)}
+        onChanged={() => setRevision(n => n + 1)}
+      />
+    )}
   </main>
 }

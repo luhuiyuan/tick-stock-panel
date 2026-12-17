@@ -104,8 +104,13 @@ class ResearchMCPGateway:
         identity = getattr(request.state, 'tsp_research_identity', None) if request is not None else None
         if identity is None:
             raise ToolError('INVALID_CREDENTIAL')
+        client = None
+        if request is not None:
+            raw_client = request.headers.get('x-research-client')
+            client = raw_client.strip() if isinstance(raw_client, str) and raw_client.strip() else None
         try:
-            result = await asyncio.to_thread(_dispatch, _HttpsTasks(self.tasks, identity), operation, args)
+            result = await asyncio.to_thread(
+                _dispatch, _HttpsTasks(self.tasks, identity), operation, args, client)
         except BacktestJobError as exc:
             logger.debug('Research MCP gateway failed %s: %s', operation, exc.code, exc_info=True)
             raise ToolError(_tool_error_text(exc)) from None

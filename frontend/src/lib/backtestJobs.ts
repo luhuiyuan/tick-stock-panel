@@ -6,6 +6,11 @@ export type BacktestJobStatus =
   | 'queued' | 'running' | 'cancelling'
   | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
 
+export interface BacktestJobParameterSummary {
+  params: Record<string, any> | null
+  overrides: Record<string, any> | null
+}
+
 export interface BacktestJobSummary {
   job_id: string
   kind: BacktestJobKind
@@ -27,6 +32,7 @@ export interface BacktestJobSummary {
   has_result: boolean
   research?: boolean
   formal_assessment?: boolean
+  parameter_summary?: BacktestJobParameterSummary | null
 }
 
 export interface BacktestJobDetail extends BacktestJobSummary {

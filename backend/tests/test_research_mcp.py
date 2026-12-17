@@ -152,9 +152,13 @@ def test_d2_loopback_protocol(isolated, tmp_path, monkeypatch):  # noqa: F811
             async with stdio_client(params) as streams, mcp.ClientSession(*streams) as session:
                 await session.initialize()
                 tools = (await session.list_tools()).tools
-                assert len(tools) == 12 and all(tool.name.startswith('research_') for tool in tools)
-                assert {'research_data_status', 'research_strategy_ranking'} <= {tool.name for tool in tools}
-                assert (await result(session, 'capabilities'))['transports']['research_stdio']
+                assert len(tools) == 14 and all(tool.name.startswith('research_') for tool in tools)
+                assert {'research_data_status', 'research_strategy_ranking', 'research_evolution_guide'} <= {tool.name for tool in tools}
+                caps = await result(session, 'capabilities')
+                assert caps['transports']['research_stdio']
+                guide = await result(session, 'evolution_guide')
+                assert guide['version'] == 'evolution-v1' and guide['limits'] == caps['limits']
+                assert {tool for step in guide['steps'] for tool in step.get('tools', [])} <= {tool.name for tool in tools}
                 found, = (await result(session, 'list_inputs', {'kind': 'snapshot'}))['items']
                 discovered = {**strategy, 'snapshot_ref': found['snapshot_ref'], 'end': found['max_research_end']}
                 assert discovered['snapshot_ref'] == factor['snapshot_ref']
@@ -201,9 +205,12 @@ def test_d2_loopback_protocol(isolated, tmp_path, monkeypatch):  # noqa: F811
                             streamable_http_client(url, http_client=client) as streams,
                             mcp.ClientSession(*streams) as session):
                     await session.initialize()
-                    assert len((await session.list_tools()).tools) == 12
+                    assert len((await session.list_tools()).tools) == 14
                     await result(session, 'result', {'job_id': strategy_job, 'limit': 101}, error='INVALID_PAGE')
-                    assert (await result(session, 'capabilities'))['transports']['https_mcp']
+                    https_caps = await result(session, 'capabilities')
+                    assert https_caps['transports']['https_mcp']
+                    https_guide = await result(session, 'evolution_guide')
+                    assert https_guide['version'] == 'evolution-v1' and https_guide['limits'] == https_caps['limits']
                     found, = (await result(session, 'list_inputs', {'kind': 'snapshot'}))['items']
                     assert found['snapshot_ref'] == factor['snapshot_ref']
                     await result(session, 'status', {'job_id': strategy_job}, error='NOT_FOUND')

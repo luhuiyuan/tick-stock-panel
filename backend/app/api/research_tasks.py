@@ -26,6 +26,10 @@ class Submission(BaseModel):
 
 _STATUS = {
     "INVALID_CREDENTIAL": 401,
+    "CLIENT_REQUIRED": 400,
+    "STRATEGY_BUSY": 409,
+    "STRATEGY_LOCKED": 409,
+    "ALREADY_LOCKED": 409,
     "RESEARCH_FORBIDDEN": 403,
     "RESEARCH_NETWORK_DENIED": 403,
     "NOT_FOUND": 404,
@@ -70,12 +74,14 @@ def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], st
     bearer = HTTPBearer(auto_error=False)
 
     def credentials(request: Request, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
-        return (auth.credentials if auth else ""), client_ip(request)
+        client = request.headers.get("x-research-client")
+        return ((auth.credentials if auth else ""), client_ip(request),
+                client.strip() if isinstance(client, str) and client.strip() else None)
 
-    caller_dep = Annotated[tuple[str, str | None], Depends(credentials)]
+    caller_dep = Annotated[tuple[str, str | None, str | None], Depends(credentials)]
 
     def authenticate(caller: caller_dep):
-        token, source = caller
+        token, source, _client = caller
         invoke(tasks.authenticate_transport, token, client_ip=source)
 
     router = APIRouter(prefix="/api/research/v1", dependencies=[Depends(authenticate)])
@@ -84,73 +90,87 @@ def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], st
 
     @router.get("/capabilities")
     def capabilities(caller: caller_dep):
-        token, source = caller
-        return invoke(tasks.capabilities, token, client_ip=source)
+        token, source, client = caller
+        return invoke(tasks.capabilities, token, client_ip=source, client=client)
+
+    @router.get("/evolution-guide")
+    def evolution_guide(caller: caller_dep):
+        token, source, client = caller
+        return invoke(tasks.evolution_guide, token, client_ip=source, client=client)
 
     @router.get("/data-status")
     def data_status(caller: caller_dep):
-        token, source = caller
-        return invoke(tasks.data_status, token, client_ip=source)
+        token, source, client = caller
+        return invoke(tasks.data_status, token, client_ip=source, client=client)
 
     @router.get("/inputs")
     def list_inputs(caller: caller_dep, kind: Literal["strategy", "snapshot"],
                     offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
-        token, source = caller
-        return invoke(tasks.list_inputs, token, kind=kind, offset=offset, limit=limit, client_ip=source)
+        token, source, client = caller
+        return invoke(tasks.list_inputs, token, kind=kind, offset=offset, limit=limit, client_ip=source, client=client)
 
     @router.get("/strategies/ranking")
     def strategy_ranking(
         caller: caller_dep, start: date | None = None, end: date | None = None,
         limit: int = Query(20, ge=1, le=100), ensure: bool = False,
-        objective: str = "sharpe",
+        objective: str = "sharpe", exclude_studied: bool = False,
     ):
-        token, source = caller
+        token, source, client = caller
         return invoke(tasks.strategy_ranking, token, start=start, end=end, limit=limit,
-                      ensure=ensure, objective=objective, client_ip=source)
+                      ensure=ensure, objective=objective, exclude_studied=exclude_studied,
+                      client_ip=source, client=client)
 
     @router.get("/strategies/{strategy_id}/parameters")
     def strategy_parameters(strategy_id: str, caller: caller_dep):
-        token, source = caller
-        return invoke(tasks.strategy_parameters, token, strategy_id, client_ip=source)
+        token, source, client = caller
+        return invoke(tasks.strategy_parameters, token, strategy_id, client_ip=source, client=client)
 
     @router.post("/factor-inputs")
     def factor_inputs(caller: caller_dep, body: dict[str, Any]):
-        token, source = caller
-        return invoke(tasks.factor_inputs, token, pool_probe=body, client_ip=source)
+        token, source, client = caller
+        return invoke(tasks.factor_inputs, token, pool_probe=body, client_ip=source, client=client)
 
     @router.post("/preflight")
     def preflight(body: dict[str, Any], caller: caller_dep):
-        token, source = caller
-        plan_id, plan = invoke(tasks.preflight, token, body, client_ip=source)
+        token, source, client = caller
+        plan_id, plan = invoke(tasks.preflight, token, body, client_ip=source, client=client)
         return {"plan_id": plan_id, **plan.snapshot(), "evaluation_calls": plan.budget.total_calls}
 
     @router.post("/tasks", status_code=202)
     def submit(body: Submission, caller: caller_dep):
-        token, source = caller
-        return invoke(tasks.submit, token, body.plan_id, body.idempotency_key, client_ip=source)
+        token, source, client = caller
+        return invoke(tasks.submit, token, body.plan_id, body.idempotency_key,
+                      client_ip=source, client=client)
+
+    @router.post("/strategies/{strategy_id}/release")
+    def release(strategy_id: str, caller: caller_dep):
+        token, source, client = caller
+        return invoke(tasks.release, token, strategy_id, client_ip=source, client=client)
 
     @router.get("/tasks")
-    def history(caller: caller_dep, offset: page_offset = 0, limit: page_limit = 50):
-        token, source = caller
-        items, total = invoke(tasks.history, token, client_ip=source, offset=offset, limit=limit)
+    def history(caller: caller_dep, offset: page_offset = 0, limit: page_limit = 50,
+                strategy_id: str | None = None):
+        token, source, client = caller
+        items, total = invoke(tasks.history, token, client_ip=source, offset=offset, limit=limit,
+                              strategy_id=strategy_id, client=client)
         return {"items": items, "total": total}
 
     @router.get("/tasks/{job_id}")
     def status(job_id: str, caller: caller_dep):
-        token, source = caller
-        return invoke(tasks.status, token, job_id, client_ip=source)
+        token, source, client = caller
+        return invoke(tasks.status, token, job_id, client_ip=source, client=client)
 
     @router.get("/tasks/{job_id}/result")
     def result(job_id: str, caller: caller_dep, section: str = "summary",
                offset: page_offset = 0, limit: int = Query(50, ge=1, le=1000)):
-        token, source = caller
+        token, source, client = caller
         return invoke(tasks.result, token, job_id, client_ip=source, section=section,
-                      offset=offset, limit=limit)
+                      offset=offset, limit=limit, client=client)
 
     @router.post("/tasks/{job_id}/cancel")
     def cancel(job_id: str, caller: caller_dep):
-        token, source = caller
-        return {"accepted": invoke(tasks.cancel, token, job_id, client_ip=source)}
+        token, source, client = caller
+        return {"accepted": invoke(tasks.cancel, token, job_id, client_ip=source, client=client)}
 
     return router
 

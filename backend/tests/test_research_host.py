@@ -74,7 +74,8 @@ def test_main_middleware_and_shared_owner(isolated, tmp_path, monkeypatch):  # n
         assert client.post(f'{PANEL}/preflight', json=strategy, headers={'Origin': 'https://wrong.example'}).status_code == 403
         caps = client.get(f'{EXTERNAL}/capabilities', headers=headers).json()
         assert not caps['submission_enabled'] and not caps['execution_advertised']
-        assert caps['limits']['strategy_candidates'] == 8
+        assert 'strategy_candidates' not in caps['limits']
+        assert 'candidates' not in caps['request_schemas']['strategy']['properties']
         assert 'params' in caps['request_schemas']['strategy']['properties']
         assert 'snapshot_ref' not in caps['request_schemas']['strategy']['properties']
         path = f'{EXTERNAL}/inputs?kind=snapshot&limit=1'

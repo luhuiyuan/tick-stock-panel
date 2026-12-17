@@ -32,6 +32,9 @@ ACTIVE = frozenset({"queued", "running", "cancelling"})
 
 DEFAULT_MAX_JOBS = 200
 DEFAULT_MAX_AGE_DAYS = 90
+# 策略研究租约: 空档期内无动作超过该时长自动释放, 允许其他研究方接手。
+RESEARCH_LEASE_MINUTES = 30
+STRATEGY_METRIC_KEYS = ("sharpe", "total_return", "annual_return", "max_drawdown", "win_rate", "n_trades")
 
 
 class BacktestJobError(RuntimeError):
@@ -65,6 +68,25 @@ def config_window(config: dict[str, Any]) -> tuple[str, str]:
     if isinstance(calendar, list) and calendar:
         return str(start or calendar[0]), str(end or calendar[-1])
     return (str(start) if start else ""), (str(end) if end else "")
+
+
+def job_request_params(config: dict[str, Any]) -> dict[str, Any] | None:
+    """任务请求里显式覆盖的参数；None 表示使用策略默认参数（基线）。"""
+    request = config.get("request")
+    source = request if isinstance(request, dict) else config
+    params = source.get("params")
+    if not isinstance(params, dict) or not params:
+        return None
+    return dict(params)
+
+
+def job_request_overrides(config: dict[str, Any]) -> dict[str, Any] | None:
+    request = config.get("request")
+    source = request if isinstance(request, dict) else config
+    overrides = source.get("overrides")
+    if not isinstance(overrides, dict) or not overrides:
+        return None
+    return dict(overrides)
 
 
 def search_clause(
@@ -157,6 +179,33 @@ class BacktestJobStore:
                 "revealed INTEGER NOT NULL DEFAULT 0)"
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_factor_series ON research_factor_windows(subject, series)")
+            # 策略级研究锁: 手工锁（持久）与研究租约（持有者+租约到期）分开存。
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS strategy_research_leases ("
+                "strategy_id TEXT PRIMARY KEY, "
+                "subject TEXT NOT NULL, "
+                "client TEXT NOT NULL, "
+                "state TEXT NOT NULL, "
+                "acquired_at TEXT NOT NULL, "
+                "last_active_at TEXT NOT NULL, "
+                "expires_at TEXT NOT NULL, "
+                "last_job_id TEXT, "
+                "released_at TEXT, "
+                "release_reason TEXT"
+                ")"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS strategy_locks ("
+                "strategy_id TEXT PRIMARY KEY, "
+                "reason TEXT NOT NULL DEFAULT '', "
+                "locked_by TEXT NOT NULL DEFAULT '', "
+                "created_at TEXT NOT NULL"
+                ")"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_jobs_strategy "
+                "ON jobs(json_extract(config,'$.strategy_id'), kind, state)"
+            )
             conn.execute("PRAGMA user_version=1")
             conn.commit()
 
@@ -251,11 +300,12 @@ class BacktestJobStore:
         kind: str,
         config: dict[str, Any],
         data_revisions: dict[str, str] | None = None,
+        lease: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Create a queued job. Returns existing row if request_key already present (idempotent)."""
         if kind not in (*KINDS, MCP_RESEARCH_KIND):
             raise BacktestJobError("BAD_KIND", f"未知任务类型: {kind}")
-        return self._create(request_key, kind, config, data_revisions)
+        return self._create(request_key, kind, config, data_revisions, lease=lease)
 
     def submit_research(
         self, *, subject: str, idempotency_key: str, plan_fingerprint: str,
@@ -298,6 +348,7 @@ class BacktestJobStore:
     def _create(
         self, request_key: str, kind: str, config: dict[str, Any],
         data_revisions: dict[str, str] | None, *, strict_replay: bool = False,
+        lease: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         job_id = uuid.uuid4().hex[:20]
         created = now()
@@ -326,6 +377,8 @@ class BacktestJobStore:
                         "VALUES (?,?,?,?,?,?,?)",
                         (job_id, config["subject"], *(window[k] for k in ("series", "start", "end", "holdout_start", "holdout_end"))),
                     )
+            if lease is not None:
+                self._check_strategy_lease(conn, lease["strategy_id"], lease["subject"], lease["client"], created)
             conn.execute(
                 "INSERT INTO jobs (id, request_key, kind, state, config, progress, "
                 "data_revisions, created_at) VALUES (?,?,?,?,?,?,?,?)",
@@ -337,9 +390,418 @@ class BacktestJobStore:
                     created,
                 ),
             )
+            if lease is not None:
+                self._write_strategy_lease(conn, lease["strategy_id"], lease["subject"], lease["client"], created, job_id)
             conn.commit()
             row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return self._row_to_dict(row)
+
+    # ---------- 策略研究锁（租约）与人工锁 ----------
+
+    @staticmethod
+    def _lease_active(lease: dict[str, Any], at: str) -> bool:
+        return lease.get("state") == "active" and str(lease.get("expires_at") or "") > at
+
+    def _check_strategy_lease(
+        self, conn: sqlite3.Connection, strategy_id: str, subject: str, client: str, at: str,
+    ) -> None:
+        conn.row_factory = sqlite3.Row
+        lock = conn.execute(
+            "SELECT reason FROM strategy_locks WHERE strategy_id=?", (strategy_id,),
+        ).fetchone()
+        if lock is not None:
+            reason = str(lock["reason"] or "").strip()
+            raise BacktestJobError(
+                "STRATEGY_LOCKED",
+                f"策略已被人工锁定（原因：{reason or '未填写'}），禁止发起新的 MCP 研究；请联系管理员在面板解锁",
+            )
+        row = conn.execute(
+            "SELECT * FROM strategy_research_leases WHERE strategy_id=?", (strategy_id,),
+        ).fetchone()
+        if row is None:
+            return
+        lease = dict(row)
+        if not self._lease_active(lease, at):
+            return
+        if lease["subject"] == subject and lease["client"] == client:
+            return
+        current = conn.execute(
+            "SELECT id, state FROM jobs WHERE kind=? AND state IN ('queued','running','cancelling') "
+            "AND json_extract(config,'$.strategy_id')=? ORDER BY created_at ASC, rowid ASC LIMIT 1",
+            (MCP_RESEARCH_KIND, strategy_id),
+        ).fetchone()
+        detail = f"，当前任务 {current['id']} 状态 {current['state']}" if current is not None else ""
+        raise BacktestJobError(
+            "STRATEGY_BUSY",
+            f"策略正在被 {lease['client']} 研究{detail}，租约到期时间 {lease['expires_at']}；"
+            "请等待其释放或租约过期后再提交，不要并发抢占同一策略",
+        )
+
+    @staticmethod
+    def _write_strategy_lease(
+        conn: sqlite3.Connection, strategy_id: str, subject: str, client: str,
+        at: str, job_id: str,
+    ) -> None:
+        conn.row_factory = sqlite3.Row
+        expires = (datetime.fromisoformat(at) + timedelta(minutes=RESEARCH_LEASE_MINUTES)).isoformat()
+        row = conn.execute(
+            "SELECT * FROM strategy_research_leases WHERE strategy_id=?", (strategy_id,),
+        ).fetchone()
+        if row is not None:
+            lease = dict(row)
+        else:
+            lease = None
+        if (lease is not None and lease["state"] == "active" and lease["expires_at"] > at
+                and lease["subject"] == subject and lease["client"] == client):
+            conn.execute(
+                "UPDATE strategy_research_leases SET last_active_at=?, expires_at=?, last_job_id=? "
+                "WHERE strategy_id=?",
+                (at, expires, job_id, strategy_id),
+            )
+            return
+        conn.execute(
+            "INSERT INTO strategy_research_leases (strategy_id, subject, client, state, acquired_at, "
+            "last_active_at, expires_at, last_job_id, released_at, release_reason) "
+            "VALUES (?,?,?,?,?,?,?,?,NULL,NULL) "
+            "ON CONFLICT(strategy_id) DO UPDATE SET subject=excluded.subject, client=excluded.client, "
+            "state='active', acquired_at=excluded.acquired_at, last_active_at=excluded.last_active_at, "
+            "expires_at=excluded.expires_at, last_job_id=excluded.last_job_id, released_at=NULL, "
+            "release_reason=NULL",
+            (strategy_id, subject, client, "active", at, at, expires, job_id),
+        )
+
+    def touch_strategy_lease(self, strategy_id: str, subject: str, client: str) -> bool:
+        """持有者自己的有效活动续期；租约已过期或不属于自己时不续。"""
+        at = now()
+        expires = (datetime.now(UTC) + timedelta(minutes=RESEARCH_LEASE_MINUTES)).isoformat()
+        with self.connection() as conn:
+            conn.row_factory = sqlite3.Row
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM strategy_research_leases WHERE strategy_id=?", (strategy_id,),
+            ).fetchone()
+            if row is not None:
+                lease = dict(row)
+                if (self._lease_active(lease, at) and lease["subject"] == subject
+                        and lease["client"] == client):
+                    conn.execute(
+                        "UPDATE strategy_research_leases SET last_active_at=?, expires_at=? "
+                        "WHERE strategy_id=?",
+                        (at, expires, strategy_id),
+                    )
+                    conn.commit()
+                    return True
+            conn.rollback()
+            return False
+
+    def release_strategy_lease(self, strategy_id: str, subject: str, client: str) -> dict[str, Any]:
+        """显式释放：仅持有者本人可释放；非持有者返回当前持有信息而不是报错。"""
+        at = now()
+        with self.connection() as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM strategy_research_leases WHERE strategy_id=?", (strategy_id,),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                return {"released": False, "holder_client": None, "holder_state": None, "expires_at": None}
+            lease = dict(row)
+            if self._lease_active(lease, at) and lease["subject"] == subject and lease["client"] == client:
+                conn.execute(
+                    "UPDATE strategy_research_leases SET state='released', released_at=?, "
+                    "release_reason='released' WHERE strategy_id=?",
+                    (at, strategy_id),
+                )
+                conn.commit()
+                return {"released": True, "holder_client": client, "holder_state": "released", "expires_at": None}
+            conn.rollback()
+            holder_state = "active" if self._lease_active(lease, at) else (
+                "expired" if lease["state"] == "active" else "released")
+            return {
+                "released": False,
+                "holder_client": lease["client"] if holder_state == "active" else None,
+                "holder_state": holder_state,
+                "expires_at": lease["expires_at"] if holder_state == "active" else None,
+            }
+
+    def get_strategy_lock(self, strategy_id: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM strategy_locks WHERE strategy_id=?", (strategy_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {"strategy_id": row["strategy_id"], "reason": row["reason"],
+                "locked_by": row["locked_by"], "locked_at": row["created_at"]}
+
+    def lock_strategy(self, strategy_id: str, *, reason: str, locked_by: str) -> dict[str, Any]:
+        at = now()
+        with self.connection() as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT * FROM strategy_locks WHERE strategy_id=?", (strategy_id,),
+            ).fetchone()
+            if existing is not None:
+                conn.rollback()
+                raise BacktestJobError(
+                    "ALREADY_LOCKED",
+                    f"策略已处于人工锁定状态（原因：{existing['reason'] or '未填写'}）",
+                )
+            conn.execute(
+                "INSERT INTO strategy_locks (strategy_id, reason, locked_by, created_at) VALUES (?,?,?,?)",
+                (strategy_id, reason, locked_by, at),
+            )
+            # 人工锁优先级最高：立即让当前研究租约失效，不取消已提交任务。
+            conn.execute(
+                "UPDATE strategy_research_leases SET state='released', released_at=?, "
+                "release_reason='manual_lock' WHERE strategy_id=? AND state='active'",
+                (at, strategy_id),
+            )
+            conn.commit()
+        return {"strategy_id": strategy_id, "reason": reason, "locked_by": locked_by, "locked_at": at}
+
+    def unlock_strategy(self, strategy_id: str) -> bool:
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute("DELETE FROM strategy_locks WHERE strategy_id=?", (strategy_id,))
+            conn.commit()
+        return cursor.rowcount > 0
+
+    @staticmethod
+    def _job_brief(row: sqlite3.Row, *, with_metrics: bool = False) -> dict[str, Any]:
+        config_raw = row["config"]
+        config = json.loads(config_raw) if isinstance(config_raw, (str, bytes)) else (config_raw or {})
+        start, end = config_window(config if isinstance(config, dict) else {})
+        brief: dict[str, Any] = {
+            "job_id": row["id"],
+            "state": row["state"],
+            "start": start or None,
+            "end": end or None,
+            "params": job_request_params(config) if isinstance(config, dict) else None,
+            "overrides": job_request_overrides(config) if isinstance(config, dict) else None,
+            "created_at": row["created_at"],
+        }
+        if with_metrics:
+            raw = row["metrics"]
+            metrics = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+            brief["metrics"] = {
+                key: metrics[key] for key in STRATEGY_METRIC_KEYS
+                if isinstance(metrics, dict) and isinstance(metrics.get(key), (int, float))
+                and not isinstance(metrics.get(key), bool)
+            } if isinstance(metrics, dict) else {}
+            brief["finished_at"] = row["finished_at"]
+        return brief
+
+    def strategy_research_state(self, strategy_id: str) -> dict[str, Any]:
+        at = now()
+        with self.connection() as conn:
+            conn.row_factory = sqlite3.Row
+            lock_row = conn.execute(
+                "SELECT * FROM strategy_locks WHERE strategy_id=?", (strategy_id,),
+            ).fetchone()
+            lease_row = conn.execute(
+                "SELECT * FROM strategy_research_leases WHERE strategy_id=?", (strategy_id,),
+            ).fetchone()
+            active_row = conn.execute(
+                "SELECT id, state, config, metrics, created_at, finished_at FROM jobs "
+                "WHERE kind=? AND state IN ('queued','running','cancelling') "
+                "AND json_extract(config,'$.strategy_id')=? ORDER BY created_at ASC, rowid ASC LIMIT 1",
+                (MCP_RESEARCH_KIND, strategy_id),
+            ).fetchone()
+            latest_row = conn.execute(
+                "SELECT id, state, config, metrics, created_at, finished_at FROM jobs "
+                "WHERE kind IN ('strategy',?) AND json_extract(config,'$.strategy_id')=? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (MCP_RESEARCH_KIND, strategy_id),
+            ).fetchone()
+        lock = {"locked": lock_row is not None}
+        if lock_row is not None:
+            lock.update({"reason": lock_row["reason"], "locked_by": lock_row["locked_by"],
+                         "locked_at": lock_row["created_at"]})
+        lease: dict[str, Any] | None = None
+        lease_state = "none"
+        if lease_row is not None:
+            row = dict(lease_row)
+            if row["state"] == "active":
+                lease_state = "active" if row["expires_at"] > at else "expired"
+            else:
+                lease_state = "released"
+            remaining = 0
+            if lease_state == "active":
+                remaining = max(0, int((datetime.fromisoformat(row["expires_at"])
+                                        - datetime.fromisoformat(at)).total_seconds()))
+            lease = {
+                "state": lease_state,
+                "subject": row["subject"],
+                "client": row["client"],
+                "acquired_at": row["acquired_at"],
+                "last_active_at": row["last_active_at"],
+                "expires_at": row["expires_at"],
+                "remaining_seconds": remaining,
+                "last_job_id": row["last_job_id"],
+                "released_at": row["released_at"],
+                "release_reason": row["release_reason"],
+            }
+        active_job = self._job_brief(active_row) if active_row is not None else None
+        latest_job = self._job_brief(latest_row, with_metrics=True) if latest_row is not None else None
+        if lock_row is not None:
+            state = "locked"
+        elif lease_state == "active":
+            if active_job is not None:
+                state = "running" if active_job["state"] in ("running", "cancelling") else "queued"
+            else:
+                state = "studying"
+        else:
+            state = "idle"
+        return {
+            "strategy_id": strategy_id,
+            "state": state,
+            "lock": lock,
+            "lease": lease,
+            "active_job": active_job,
+            "latest_job": latest_job,
+        }
+
+    def strategy_research_summaries(self, strategy_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """批量轻量状态（列表用）：不读任务详情，只查锁、租约与活跃任务。"""
+        at = now()
+        ids = list(dict.fromkeys(str(sid) for sid in strategy_ids))
+        result: dict[str, dict[str, Any]] = {
+            sid: {"state": "idle", "locked": False, "lock_reason": None, "client": None,
+                  "expires_at": None, "last_active_at": None}
+            for sid in ids
+        }
+        if not ids:
+            return result
+        marks = ",".join("?" * len(ids))
+        with self.connection() as conn:
+            conn.row_factory = sqlite3.Row
+            for row in conn.execute(
+                f"SELECT strategy_id, reason FROM strategy_locks WHERE strategy_id IN ({marks})", ids,
+            ):
+                entry = result.get(row["strategy_id"])
+                if entry is not None:
+                    entry.update({"state": "locked", "locked": True, "lock_reason": row["reason"]})
+            for row in conn.execute(
+                f"SELECT * FROM strategy_research_leases WHERE strategy_id IN ({marks})", ids,
+            ):
+                if not self._lease_active(dict(row), at):
+                    continue
+                entry = result[row["strategy_id"]]
+                if entry["locked"]:
+                    continue
+                entry.update({
+                    "client": row["client"],
+                    "expires_at": row["expires_at"],
+                    "last_active_at": row["last_active_at"],
+                    "state": "studying",
+                })
+            for row in conn.execute(
+                f"SELECT json_extract(config,'$.strategy_id') sid, state FROM jobs "
+                f"WHERE kind=? AND state IN ('queued','running','cancelling') "
+                f"AND json_extract(config,'$.strategy_id') IN ({marks}) "
+                "ORDER BY created_at ASC, rowid ASC",
+                (MCP_RESEARCH_KIND, *ids),
+            ):
+                entry = result.get(row["sid"])
+                if entry is None or entry["locked"]:
+                    continue
+                entry["state"] = "running" if row["state"] in ("running", "cancelling") else "queued"
+        return result
+
+    def studied_strategies(self, subject: str) -> set[str]:
+        """该研究主体曾经发起过 MCP 研究的策略（用于跳过已研究策略）。"""
+        with self.connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT DISTINCT json_extract(config,'$.strategy_id') sid FROM jobs "
+                "WHERE kind=? AND json_extract(config,'$.subject')=?",
+                (MCP_RESEARCH_KIND, subject),
+            ).fetchall()
+        return {str(row["sid"]) for row in rows if row["sid"]}
+
+    def list_strategy_backtests(
+        self, strategy_id: str, *, status: str | None = None, source: str | None = None,
+        only_better: bool = False, offset: int = 0, limit: int = 20,
+    ) -> tuple[list[dict[str, Any]], int, int | None]:
+        """按策略汇总页面回测与 MCP 研究的每一条任务（参数、区间、指标、相对同区间基线差值）。"""
+        offset = max(0, int(offset))
+        limit = max(1, min(int(limit), 200))
+        with self.connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT id, kind, state, config, error, metrics, created_at, started_at, finished_at, duration_ms "
+                "FROM jobs WHERE kind IN ('strategy',?) AND json_extract(config,'$.strategy_id')=? "
+                "ORDER BY created_at DESC, rowid DESC",
+                (MCP_RESEARCH_KIND, strategy_id),
+            ).fetchall()
+        items: list[dict[str, Any]] = []
+        baselines: dict[tuple[str, str], dict[str, float]] = {}
+        for row in rows:
+            config_raw = row["config"]
+            config = json.loads(config_raw) if isinstance(config_raw, (str, bytes)) else (config_raw or {})
+            config = config if isinstance(config, dict) else {}
+            params = job_request_params(config)
+            overrides = job_request_overrides(config)
+            start, end = config_window(config)
+            kind = row["kind"]
+            if kind == MCP_RESEARCH_KIND:
+                source_name = "mcp_baseline" if params is None else "mcp_candidate"
+            else:
+                source_name = "panel"
+            metrics_raw = row["metrics"]
+            metrics = json.loads(metrics_raw) if isinstance(metrics_raw, (str, bytes)) else (metrics_raw or {})
+            clean = {
+                key: metrics[key] for key in STRATEGY_METRIC_KEYS
+                if isinstance(metrics, dict) and isinstance(metrics.get(key), (int, float))
+                and not isinstance(metrics.get(key), bool)
+            } if isinstance(metrics, dict) else {}
+            is_baseline = params is None
+            if row["state"] == "succeeded" and is_baseline and clean and start and end:
+                baselines.setdefault((start, end), clean)
+            items.append({
+                "job_id": row["id"],
+                "source": source_name,
+                "kind": kind,
+                "status": row["state"],
+                "error": (str(row["error"])[:300] if row["error"] else None),
+                "params": params,
+                "overrides": overrides,
+                "start": start or None,
+                "end": end or None,
+                "is_baseline": is_baseline,
+                "metrics": clean,
+                "created_at": row["created_at"],
+                "started_at": row["started_at"],
+                "finished_at": row["finished_at"],
+                "duration_ms": row["duration_ms"],
+            })
+        for item in items:
+            item["vs_baseline"] = None
+            if item["is_baseline"] or not item["metrics"] or not item["start"] or not item["end"]:
+                continue
+            base = baselines.get((item["start"], item["end"]))
+            if base is None:
+                continue
+            delta: dict[str, float] = {}
+            for key in STRATEGY_METRIC_KEYS:
+                current, base_value = item["metrics"].get(key), base.get(key)
+                if isinstance(current, (int, float)) and isinstance(base_value, (int, float)):
+                    delta[key] = round(float(current) - float(base_value), 6)
+            item["vs_baseline"] = delta or None
+        if status:
+            items = [item for item in items if item["status"] == status]
+        if source:
+            items = [item for item in items if item["source"] == source]
+        if only_better:
+            items = [item for item in items if (item["vs_baseline"] or {}).get("sharpe", 0) > 0]
+        total = len(items)
+        page = items[offset:offset + limit]
+        return page, total, (offset + limit if offset + limit < total else None)
 
     def find_request(self, request_key: str) -> dict[str, Any] | None:
         with self.connection() as conn:
@@ -492,27 +954,31 @@ class BacktestJobStore:
         return items[offset:offset + limit], len(items)
 
     def list_research_page(
-        self, *, subject: str, offset: int = 0, limit: int = 50,
+        self, *, subject: str, offset: int = 0, limit: int = 50, strategy_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
-        """按 subject 分页列出外部研究任务（旧快照研究与新回测研究）。"""
+        """按 subject 分页列出外部研究任务（旧快照研究与单参数策略研究）。"""
         limit = max(1, min(int(limit), 500))
         offset = max(0, int(offset))
         where = "WHERE kind IN (?,?) AND json_extract(config, '$.subject')=?"
-        params: tuple[Any, ...] = (AGENT_RESEARCH_KIND, MCP_RESEARCH_KIND, subject)
+        params: list[Any] = [AGENT_RESEARCH_KIND, MCP_RESEARCH_KIND, subject]
+        if strategy_id:
+            where += " AND json_extract(config, '$.strategy_id')=?"
+            params.append(strategy_id)
         with self.connection() as conn:
             total = int(conn.execute(f"SELECT COUNT(*) FROM jobs {where}", params).fetchone()[0])
-            rows = conn.execute(
-                f"SELECT * FROM jobs {where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
-                (*params, limit, offset),
+            jobs = conn.execute(
+                f"SELECT * FROM jobs {where} ORDER BY created_at DESC, rowid DESC", params,
             ).fetchall()
-        return [self._row_to_dict(r) for r in rows], total
+        items = [self._row_to_dict(r) for r in jobs]
+        return items[offset:offset + limit], total
 
     def next_queued(self, *, research_enabled: bool = False) -> dict[str, Any] | None:
         """Atomically claim the oldest queued job (mark running) for the single owner."""
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT * FROM jobs WHERE state='queued' AND (? OR kind<>?) "
+                "SELECT * FROM jobs WHERE state='queued' "
+                "AND (? OR kind<>?) "
                 "ORDER BY CASE WHEN request_key LIKE ? OR request_key LIKE ? OR kind='signal_assessment' THEN 0 "
                 "WHEN request_key LIKE ? THEN 2 ELSE 1 END, "
                 "created_at ASC, rowid ASC LIMIT 1",

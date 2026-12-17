@@ -278,3 +278,64 @@ def test_strategy_tab_includes_mcp_research_with_page_actions(client, monkeypatc
     deleted = http.delete(f"/api/backtest-jobs/{job['id']}")
     assert deleted.status_code == 200 and deleted.json()["ok"] is True
     assert store.get(job["id"]) is None
+
+
+def test_list_exposes_mcp_research_parameter_summary(client):
+    http, data_dir = client
+    store = BacktestJobStore(data_dir)
+    research_job = store.create(
+        request_key="research-single",
+        kind="mcp_research",
+        config={
+            "strategy_id": "weekly_breakout_zhaoyi",
+            "request": {
+                "strategy_id": "weekly_breakout_zhaoyi",
+                "start": "2025-12-18", "end": "2026-12-17",
+                "params": {"entry_weeks": 3, "exit_weeks": 2, "month_ma": 12},
+                "overrides": {"cooldown_loss_streak": None},
+            },
+        },
+    )
+    baseline_job = store.create(
+        request_key="research-baseline",
+        kind="mcp_research",
+        config={
+            "strategy_id": "weekly_breakout_zhaoyi",
+            "request": {
+                "strategy_id": "weekly_breakout_zhaoyi",
+                "start": "2025-12-18", "end": "2026-12-17",
+                "params": None,
+            },
+        },
+    )
+
+    jobs = {row["job_id"]: row for row in http.get("/api/backtest-jobs/list", params={"kind": "mcp_research"}).json()["jobs"]}
+
+    summary = jobs[research_job["id"]]["parameter_summary"]
+    assert summary["params"] == {"entry_weeks": 3, "exit_weeks": 2, "month_ma": 12}
+    assert summary["overrides"] == {"cooldown_loss_streak": None}
+    assert set(summary) == {"params", "overrides"}
+    baseline = jobs[baseline_job["id"]]["parameter_summary"]
+    assert baseline == {"params": None, "overrides": None}
+
+
+def test_list_exposes_strategy_params_only_when_overridden(client):
+    http, data_dir = client
+    store = BacktestJobStore(data_dir)
+    custom = store.create(
+        request_key="strategy-params",
+        kind="strategy",
+        config={"strategy_id": "weekly_breakout_zhaoyi", "start": "2025-01-01", "end": "2025-06-01",
+                "params": {"entry_weeks": 3}, "overrides": {"cooldown_loss_streak": None}},
+    )
+    store.create(
+        request_key="strategy-default",
+        kind="strategy",
+        config={"strategy_id": "weekly_breakout_zhaoyi", "start": "2025-01-01", "end": "2025-06-01"},
+    )
+
+    rows = {row["job_id"]: row for row in http.get("/api/backtest-jobs/list", params={"kind": "strategy"}).json()["jobs"]}
+    assert rows[custom["id"]]["parameter_summary"]["params"] == {"entry_weeks": 3}
+    assert rows[custom["id"]]["parameter_summary"]["overrides"] == {"cooldown_loss_streak": None}
+    default_rows = [row for jid, row in rows.items() if jid != custom["id"]]
+    assert default_rows and "parameter_summary" not in default_rows[0]

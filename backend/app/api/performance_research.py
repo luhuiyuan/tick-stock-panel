@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.auth import COOKIE_NAME, require_management
 from app.api.backtest_jobs import get_store
+from app.services.backtest_job_store import BacktestJobError
 from app.api.strategy import _invalidate_strategy_runtime
 from app.services.local_performance_baseline import (
     DEFAULT_WINDOW_DAYS,
@@ -78,16 +79,67 @@ def list_objects(request: Request):
     objects = catalog.list_current()
     baseline = getattr(request.app.state, "verified_signal_baseline", None)
     active = baseline.snapshot()[0] if baseline is not None else None
+    states = get_store().strategy_research_summaries(
+        [str(row["id"]) for row in objects if row.get("kind") == "strategy"])
     for row in objects:
         # A completed assessment pins its own baseline and fact-file hash. If no
         # baseline is currently available, that immutable evidence can still
         # support a user-confirmed scan; a known newer baseline still invalidates it.
         row["can_scan"] = row["can_scan"] and (active is None or row["baseline_version"] == active)
+        if row.get("kind") == "strategy":
+            row["research_state"] = states.get(str(row["id"]), {"state": "idle", "locked": False})
     notice = LOCAL_NOTICE if active and baseline.local else ("标准信号基准已发布。" if active else BASELINE_GAP)
     if getattr(request.app.state, "formal_baseline_rejected", False):
         notice = "正式历史基准校验失败；未运行标准初检。" + (f"{notice}" if active else "")
     return {"objects": objects, "candidates": PerformanceQueue(get_store()).candidates(),
             "baseline_gap": notice, "baseline": baseline_summary(request)}
+
+
+class StrategyLockIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+
+
+@router.get("/strategies/{strategy_id}/research-state")
+def strategy_research_state(strategy_id: str, request: Request):
+    """策略研究锁、租约持有人与当前/最近任务状态。"""
+    admit_request(request, COOKIE_NAME)
+    return get_store().strategy_research_state(strategy_id)
+
+
+@router.get("/strategies/{strategy_id}/research-history")
+def strategy_research_history(
+    strategy_id: str, request: Request,
+    offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=200),
+    status: str | None = None, source: str | None = None, only_better: bool = False,
+):
+    """按策略列出页面回测与 MCP 研究的每条记录（参数、区间、指标、相对同区间基线差值）。"""
+    admit_request(request, COOKIE_NAME)
+    items, total, next_offset = get_store().list_strategy_backtests(
+        strategy_id, status=status or None, source=source or None,
+        only_better=only_better, offset=offset, limit=limit,
+    )
+    return {"items": items, "total": total, "next_offset": next_offset}
+
+
+@router.post("/strategies/{strategy_id}/lock", dependencies=[Depends(require_management)])
+def lock_strategy_endpoint(strategy_id: str, body: StrategyLockIn, request: Request):
+    """人工锁定策略：禁止新的 MCP 研究提交，并使当前研究租约立即失效。"""
+    admit_request(request, COOKIE_NAME)
+    try:
+        lock = get_store().lock_strategy(strategy_id, reason=body.reason.strip(), locked_by="面板")
+    except BacktestJobError as exc:
+        if exc.code == "ALREADY_LOCKED":
+            raise HTTPException(409, str(exc)) from exc
+        raise
+    return {"lock": lock, "state": get_store().strategy_research_state(strategy_id)}
+
+
+@router.delete("/strategies/{strategy_id}/lock", dependencies=[Depends(require_management)])
+def unlock_strategy_endpoint(strategy_id: str, request: Request):
+    admit_request(request, COOKIE_NAME)
+    removed = get_store().unlock_strategy(strategy_id)
+    return {"unlocked": removed, "state": get_store().strategy_research_state(strategy_id)}
 
 
 @router.get("/settings")

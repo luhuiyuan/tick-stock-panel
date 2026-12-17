@@ -319,229 +319,6 @@ def _persist_profile(data: dict[str, Any]) -> None:
         logger.exception("write strategy profile failed for job %s", data.get("id"))
 
 
-_BATCH_DELTA_KEYS = (
-    "total_return", "annual_return", "sharpe", "max_drawdown", "win_rate",
-    "n_trades", "calmar", "sortino", "profit_factor",
-)
-
-
-def _batch_metrics(result: dict[str, Any]) -> dict[str, Any]:
-    from app.services.research_strategy_baselines import metrics_from_stats
-
-    stats = result.get("stats") if isinstance(result.get("stats"), dict) else {}
-    metrics = metrics_from_stats(stats)
-    elapsed = result.get("elapsed_ms")
-    if isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool):
-        metrics["elapsed_ms"] = elapsed
-    return _json_safe(metrics)
-
-
-def _metric_delta(metrics: dict[str, Any], baseline: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not isinstance(baseline, dict):
-        return None
-    delta: dict[str, Any] = {}
-    for key in _BATCH_DELTA_KEYS:
-        left, right = metrics.get(key), baseline.get(key)
-        if (isinstance(left, (int, float)) and not isinstance(left, bool)
-                and isinstance(right, (int, float)) and not isinstance(right, bool)):
-            delta[key] = left - right
-    return _json_safe(delta)
-
-
-def _run_strategy_batch_job(config: dict[str, Any], progress_cb, cancel_event) -> dict[str, Any]:
-    """Evaluate a frozen candidate batch in one job (and optional holdout validation)."""
-    import math
-
-    from app.backtest.worker import make_worker_task, run_worker_task
-    from app.config import settings
-
-    started = time.monotonic()
-    batch = config.get("batch") or {}
-    entries = batch.get("entries") or []
-    objective = batch.get("objective") or "sharpe"
-    total = len(entries)
-    rows: list[dict[str, Any]] = []
-    results_by_index: dict[int, dict[str, Any]] = {}
-
-    def run_one(encoded_config: dict[str, Any]) -> dict[str, Any]:
-        task = make_worker_task(
-            "backtest", Path(settings.data_dir), _rebuild_config("strategy", encoded_config),
-        )
-        return run_worker_task(task, None, cancel_event)
-
-    for index, entry in enumerate(entries):
-        if cancel_event.is_set():
-            return {"error": "cancelled"}
-        progress_cb({
-            "stage": "candidates", "index": index + 1, "total": total,
-            "params": entry.get("params"), "is_baseline": bool(entry.get("is_baseline")),
-        })
-        error = None
-        result: dict[str, Any] | None = None
-        try:
-            result = run_one(entry["config"])
-            if isinstance(result, dict):
-                error = result.get("error")
-        except Exception as exc:  # noqa: BLE001 — a candidate failure is recorded per row
-            if cancel_event.is_set():
-                return {"error": "cancelled"}
-            error = str(exc)
-        if cancel_event.is_set():
-            return {"error": "cancelled"}
-        if error or not isinstance(result, dict):
-            rows.append({
-                "index": index, "params": entry.get("params"),
-                "is_baseline": bool(entry.get("is_baseline")),
-                "status": "failed", "metrics": {}, "delta_vs_baseline": None,
-                "rank": None, "error": str(error or "回测未返回结果"),
-            })
-            continue
-        rows.append({
-            "index": index, "params": entry.get("params"),
-            "is_baseline": bool(entry.get("is_baseline")),
-            "status": "succeeded", "metrics": _batch_metrics(result),
-            "delta_vs_baseline": None, "rank": None, "error": None,
-        })
-        results_by_index[index] = result
-
-    succeeded = [row for row in rows if row["status"] == "succeeded"]
-    if not succeeded:
-        detail = "; ".join(f"#{row['index']}: {row.get('error')}" for row in rows[:3])
-        return {"error": f"所有候选回测均失败: {detail}"}
-    baseline_row = next((row for row in rows if row["is_baseline"]), None)
-    baseline_metrics = (
-        baseline_row["metrics"]
-        if baseline_row is not None and baseline_row["status"] == "succeeded" else None
-    )
-    if baseline_metrics is not None:
-        for row in rows:
-            if row["status"] == "succeeded":
-                row["delta_vs_baseline"] = _metric_delta(row["metrics"], baseline_metrics)
-
-    def score(row: dict[str, Any]):
-        value = row["metrics"].get(objective)
-        return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else None
-
-    ranked = sorted(succeeded, key=lambda row: (
-        score(row) is None, -(score(row) or 0.0), row["index"],
-    ))
-    for rank, row in enumerate(ranked, 1):
-        row["rank"] = rank
-    selected = ranked[0]
-
-    validation_rows: list[dict[str, Any]] = []
-    validation_summary: dict[str, Any] | None = None
-    validation = batch.get("validation")
-    if isinstance(validation, dict) and validation.get("start") and validation.get("end"):
-        top_k = int(validation.get("top_k") or 1)
-        candidates_ranked = [row for row in ranked if not row["is_baseline"]]
-        targets = list((candidates_ranked or ranked)[:top_k])
-        # 复核基线与主区间结果无关：主区间基线失败时仍须在留出区间单独评估基线，
-        # 否则 beats_baseline 缺失且预算与实际上报不一致。
-        if (baseline_row is not None
-                and all(row["index"] != baseline_row["index"] for row in targets)):
-            targets.append(baseline_row)
-        for position, row in enumerate(targets):
-            if cancel_event.is_set():
-                return {"error": "cancelled"}
-            progress_cb({
-                "stage": "validation", "index": position + 1, "total": len(targets),
-                "params": row["params"], "is_baseline": row["is_baseline"],
-            })
-            validation_config = dict(entries[row["index"]]["config"])
-            validation_config["start"] = str(validation["start"])
-            validation_config["end"] = str(validation["end"])
-            error = None
-            vres: dict[str, Any] | None = None
-            try:
-                vres = run_one(validation_config)
-                if isinstance(vres, dict):
-                    error = vres.get("error")
-            except Exception as exc:  # noqa: BLE001 — record holdout failure per row
-                if cancel_event.is_set():
-                    return {"error": "cancelled"}
-                error = str(exc)
-            if cancel_event.is_set():
-                return {"error": "cancelled"}
-            if error or not isinstance(vres, dict):
-                validation_rows.append({
-                    "index": row["index"], "params": row["params"],
-                    "is_baseline": row["is_baseline"], "status": "failed",
-                    "metrics": {}, "vs_baseline": None, "vs_main": None,
-                    "error": str(error or "回测未返回结果"),
-                })
-                continue
-            vmetrics = _batch_metrics(vres)
-            validation_rows.append({
-                "index": row["index"], "params": row["params"],
-                "is_baseline": row["is_baseline"], "status": "succeeded",
-                "metrics": vmetrics, "vs_baseline": None,
-                "vs_main": (_metric_delta(vmetrics, row["metrics"])
-                            if row["status"] == "succeeded" else None),
-                "error": None,
-            })
-        validation_baseline = next((
-            row for row in validation_rows
-            if row["is_baseline"] and row["status"] == "succeeded"
-        ), None)
-        if validation_baseline is not None:
-            for row in validation_rows:
-                if row["status"] == "succeeded":
-                    row["vs_baseline"] = _metric_delta(row["metrics"], validation_baseline["metrics"])
-        selected_validation = next(
-            (row for row in validation_rows if row["index"] == selected["index"]), None,
-        )
-        selected_score = (
-            selected_validation["metrics"].get(objective)
-            if selected_validation is not None and selected_validation["status"] == "succeeded" else None
-        )
-        baseline_score = (
-            validation_baseline["metrics"].get(objective)
-            if validation_baseline is not None else None
-        )
-        numeric = (lambda value: isinstance(value, (int, float)) and not isinstance(value, bool))
-        beats = None
-        if numeric(selected_score) and numeric(baseline_score):
-            beats = bool(selected_score > baseline_score)
-        validation_summary = {
-            "window": {"start": str(validation["start"]), "end": str(validation["end"])},
-            "top_k": top_k,
-            "selected_index": selected["index"],
-            "selected_params": selected["params"],
-            "objective": objective,
-            "selected_score": selected_score if numeric(selected_score) else None,
-            "baseline_score": baseline_score if numeric(baseline_score) else None,
-            "beats_baseline": beats,
-            "selected_status": (
-                selected_validation["status"] if selected_validation is not None else "not_run"
-            ),
-        }
-
-    selected_result = results_by_index[selected["index"]]
-    archive = dict(selected_result)
-    archive["config"] = selected_result.get("config") or entries[selected["index"]]["config"]
-    archive["stats"] = selected_result.get("stats") or {}
-    archive["elapsed_ms"] = round((time.monotonic() - started) * 1000, 1)
-    archive["batch"] = True
-    archive["objective"] = objective
-    archive["candidates"] = rows
-    archive["baseline"] = ({
-        "index": baseline_row["index"], "params": baseline_row["params"],
-        "status": baseline_row["status"], "metrics": baseline_row["metrics"],
-        "rank": baseline_row["rank"],
-    } if baseline_row is not None else None)
-    archive["recommendation"] = {
-        "index": selected["index"], "params": selected["params"],
-        "is_baseline": selected["is_baseline"], "objective": objective,
-        "score": score(selected), "rank": selected["rank"],
-        "metrics": selected["metrics"], "delta_vs_baseline": selected["delta_vs_baseline"],
-        "validation": validation_summary,
-    }
-    archive["validation"] = validation_rows
-    archive["validation_summary"] = validation_summary
-    return archive
-
-
 def _record_mcp_research_baselines(
     store: BacktestJobStore, job: dict[str, Any], config: dict[str, Any], result: dict[str, Any],
 ) -> None:
@@ -557,18 +334,6 @@ def _record_mcp_research_baselines(
     data_dir = store.root.parent
     revisions = job.get("data_revisions") or {}
     digest = config.get("strategy_digest")
-    if config.get("batch"):
-        entries = (config.get("batch") or {}).get("entries") or []
-        rows = result.get("candidates") or []
-        for entry, row in zip(entries, rows):
-            if not entry.get("is_baseline") or row.get("status") != "succeeded":
-                continue
-            record_baseline(
-                data_dir, strategy_id=config.get("strategy_id"), start=str(start), end=str(end),
-                metrics=row.get("metrics") or {}, params=entry.get("params") or {},
-                job_id=job["id"], data_revisions=revisions, strategy_digest=digest,
-            )
-        return
     if request.get("params"):
         return
     stats = result.get("stats") if isinstance(result.get("stats"), dict) else {}
@@ -629,26 +394,23 @@ def _run_job(job: dict[str, Any], store: BacktestJobStore) -> None:
                     store.append_progress(job_id, pending)
                     pending.clear()
 
-            if kind == MCP_RESEARCH_KIND and (config or {}).get("batch"):
-                result = _run_strategy_batch_job(config, _progress, cancel_event)
-            else:
-                worker_kind = "backtest" if kind in ("strategy", MCP_RESEARCH_KIND) else kind
-                source_kind = "strategy" if kind == MCP_RESEARCH_KIND else kind
-                worker_config = config["backtest"] if kind == MCP_RESEARCH_KIND else config
-                task = make_worker_task(
-                    worker_kind,
-                    Path(settings.data_dir),
-                    worker_config if kind in SIGNAL_JOB_KINDS else _rebuild_config(source_kind, worker_config),
-                )
-                if kind == "signal_assessment":
-                    task["signal_detail_path"] = str(store.signal_detail_path(job_id))
-                if assessment_sequence is not None:
-                    task["performance_strategy_version"] = assessment_sequence
-                elif formal:
-                    task["performance_strategy_version"] = locked["sequence"]
-                if locked is not None and "local_inputs" in locked:
-                    task["local_research"] = locked
-                result = run_worker_task(task, _progress, cancel_event)
+            worker_kind = "backtest" if kind in ("strategy", MCP_RESEARCH_KIND) else kind
+            source_kind = "strategy" if kind == MCP_RESEARCH_KIND else kind
+            worker_config = config["backtest"] if kind == MCP_RESEARCH_KIND else config
+            task = make_worker_task(
+                worker_kind,
+                Path(settings.data_dir),
+                worker_config if kind in SIGNAL_JOB_KINDS else _rebuild_config(source_kind, worker_config),
+            )
+            if kind == "signal_assessment":
+                task["signal_detail_path"] = str(store.signal_detail_path(job_id))
+            if assessment_sequence is not None:
+                task["performance_strategy_version"] = assessment_sequence
+            elif formal:
+                task["performance_strategy_version"] = locked["sequence"]
+            if locked is not None and "local_inputs" in locked:
+                task["local_research"] = locked
+            result = run_worker_task(task, _progress, cancel_event)
             if pending:
                 store.append_progress(job_id, pending)
             if locked is not None and not cancel_event.is_set():
@@ -994,9 +756,34 @@ def _job_window(cfg: dict[str, Any]) -> tuple[Any, Any]:
     return start, end
 
 
+def _clean_parameter_dict(value: Any) -> dict[str, Any] | None:
+    return dict(value) if isinstance(value, dict) and value else None
+
+
+def _parameter_summary(job_kind: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """列表展示用参数摘要：让同策略的多次提交能一眼区分做了哪些参数。"""
+    if job_kind == MCP_RESEARCH_KIND:
+        request_cfg = cfg.get("request")
+        source = request_cfg if isinstance(request_cfg, dict) else (
+            cfg.get("backtest") if isinstance(cfg.get("backtest"), dict) else {}
+        )
+        return {
+            "params": _clean_parameter_dict(source.get("params")),
+            "overrides": _clean_parameter_dict(source.get("overrides")),
+        }
+    if job_kind == "strategy":
+        params = _clean_parameter_dict(cfg.get("params"))
+        overrides = _clean_parameter_dict(cfg.get("overrides"))
+        if params is None and overrides is None:
+            return None
+        return {"params": params, "overrides": overrides}
+    return None
+
+
 def _public_job(job: dict[str, Any], names: dict[str, str] | None = None) -> dict[str, Any]:
     cfg = job.get("config") or {}
     start, end = _job_window(cfg)
+    parameter_summary = _parameter_summary(job.get("kind"), cfg)
     return {
         "job_id": job["id"],
         "kind": job["kind"],
@@ -1015,6 +802,7 @@ def _public_job(job: dict[str, Any], names: dict[str, str] | None = None) -> dic
         "metrics": job.get("metrics"),
         "progress_count": len(job.get("progress") or []),
         "has_result": bool(job.get("result_path")),
+        **({"parameter_summary": parameter_summary} if parameter_summary is not None else {}),
         **({"formal_assessment": True} if (job["request_key"].startswith(FORMAL_KEY_PREFIX) or (
             job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX) and FORMAL_INPUT in cfg
         )) else {}),

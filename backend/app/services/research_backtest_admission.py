@@ -24,7 +24,7 @@ from app.services.backtest_job_store import (
     BacktestJobStore,
 )
 from app.services.research_discovery import (
-    MAX_CANDIDATES, MAX_SYMBOLS, OBJECTIVE_METRICS, StrategyBacktestRequest,
+    MAX_SYMBOLS, OBJECTIVE_METRICS, StrategyBacktestRequest,
 )
 from app.services.research_plan import EvaluationBudget
 from app.services.research_strategy_baselines import (
@@ -199,17 +199,6 @@ class StrategyBacktestAdmission:
                 validate_backtest_params(domain, params)
             except ValueError as exc:
                 raise ValueError(f"params 不合法: {exc}") from exc
-        if body.candidates is not None:
-            seen: set[str] = set()
-            for index, candidate in enumerate(body.candidates):
-                try:
-                    validate_backtest_params(domain, candidate)
-                except ValueError as exc:
-                    raise ValueError(f"candidates[{index}] 不合法: {exc}") from exc
-                key = json.dumps(candidate, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-                if key in seen:
-                    raise ValueError(f"candidates[{index}] 与前面的候选重复")
-                seen.add(key)
 
         status = self._data_status()
         latest_raw = status.get("latest_trading_day")
@@ -228,22 +217,6 @@ class StrategyBacktestAdmission:
         days = (body.end - body.start).days + 1
         if max_days and days > int(max_days):
             raise ValueError(f"回测区间最多支持 {int(max_days)} 天")
-        if body.validation is not None:
-            val = body.validation
-            if val.start > val.end:
-                raise ValueError("复核区间开始日期不能晚于结束日期")
-            if earliest is not None and val.start < earliest:
-                raise ValueError(f"复核区间开始日期 {val.start.isoformat()} 早于最早可用交易日 {earliest.isoformat()}")
-            if val.end > latest:
-                raise ValueError(f"复核区间结束日期 {val.end.isoformat()} 晚于最新可用交易日 {latest.isoformat()}")
-            val_days = (val.end - val.start).days + 1
-            if max_days and val_days > int(max_days):
-                raise ValueError(f"复核区间最多支持 {int(max_days)} 天")
-            if not (val.end < body.start or val.start > body.end):
-                raise ValueError("复核区间不能与主区间重叠")
-            candidate_count = len(body.candidates or ())
-            if val.top_k > candidate_count:
-                raise ValueError(f"validation.top_k 不能超过候选数量 {candidate_count}")
 
         symbols: list[str] | None = None
         if body.symbols is not None:
@@ -290,41 +263,9 @@ class StrategyBacktestAdmission:
         expires = created + timedelta(seconds=PLAN_TTL_SECONDS)
         symbols_count = len(symbols) if symbols is not None else int(status.get("stock_symbols") or 0)
 
-        if body.candidates is None:
-            encoded = encode(params)
-            canonical = json.dumps(encoded, sort_keys=True, separators=(",", ":"),
-                                   ensure_ascii=False, default=str).encode("utf-8")
-            config_sha256 = sha256(canonical).hexdigest()
-            public = {
-                "mode": STRATEGY_PLAN_MODE,
-                "request": public_request,
-                "strategy_id": body.strategy_id,
-                "strategy_version": info.get("strategy_version"),
-                "strategy_digest": info.get("strategy_version"),
-                "start": body.start.isoformat(),
-                "end": body.end.isoformat(),
-                "symbols": symbols,
-                "symbols_count": symbols_count,
-                "params": encoded.get("params"),
-                "config_sha256": config_sha256,
-                "data_revisions": revisions,
-                "expires_at": expires.isoformat(),
-            }
-            internal = {**public, "subject": subject, "config": encoded, "evaluation_calls": 1}
-            plan_id = self.store.save_research_plan(subject, internal)
-            budget = EvaluationBudget(1, 1, 0, 0, 0, 1)
-            return plan_id, StrategyBacktestPlan(public, budget)
-
-        entries: list[dict[str, Any]] = []
-        if body.include_baseline:
-            entries.append({"params": None, "is_baseline": True, "config": encode(None)})
-        for candidate in body.candidates:
-            entries.append({"params": dict(candidate), "is_baseline": False, "config": encode(candidate)})
-        validation = body.validation.model_dump(mode="json") if body.validation is not None else None
-        canonical = json.dumps({
-            "mode": "strategy_batch", "objective": body.objective, "validation": validation,
-            "entries": entries,
-        }, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8")
+        encoded = encode(params)
+        canonical = json.dumps(encoded, sort_keys=True, separators=(",", ":"),
+                               ensure_ascii=False, default=str).encode("utf-8")
         config_sha256 = sha256(canonical).hexdigest()
         public = {
             "mode": STRATEGY_PLAN_MODE,
@@ -336,29 +277,18 @@ class StrategyBacktestAdmission:
             "end": body.end.isoformat(),
             "symbols": symbols,
             "symbols_count": symbols_count,
-            "params": None,
-            "candidates": [
-                {"params": entry["params"], "is_baseline": entry["is_baseline"]} for entry in entries
-            ],
-            "include_baseline": body.include_baseline,
-            "objective": body.objective,
-            "validation": validation,
+            "params": encoded.get("params"),
             "config_sha256": config_sha256,
             "data_revisions": revisions,
             "expires_at": expires.isoformat(),
         }
-        final_calls = (body.validation.top_k + (1 if body.include_baseline else 0)) if body.validation else 0
-        total_calls = len(entries) + final_calls
-        budget = EvaluationBudget(len(entries), 1, 0, final_calls, 0, total_calls)
-        internal = {
-            **public, "subject": subject, "config": entries[0]["config"],
-            "batch": {"entries": entries, "objective": body.objective, "validation": validation},
-            "evaluation_calls": budget.total_calls,
-        }
+        internal = {**public, "subject": subject, "config": encoded, "evaluation_calls": 1}
         plan_id = self.store.save_research_plan(subject, internal)
+        budget = EvaluationBudget(1, 1, 0, 0, 0, 1)
         return plan_id, StrategyBacktestPlan(public, budget)
 
-    def submit(self, *, subject: str, plan_id: str, idempotency_key: str) -> dict[str, Any]:
+    def submit(self, *, subject: str, plan_id: str, idempotency_key: str,
+               client: str | None = None, acquire_lease: bool = True) -> dict[str, Any]:
         if not subject.strip() or not idempotency_key.strip():
             raise ValueError("Research subject and idempotency key are required")
         key = self.store.research_request_key(subject, idempotency_key)
@@ -368,6 +298,16 @@ class StrategyBacktestAdmission:
                     or existing["config"].get("plan_id") != plan_id):
                 raise BacktestJobError("IDEMPOTENCY_CONFLICT", "幂等键已用于不同的研究计划")
             return existing
+        normalized_client = " ".join(str(client or "").split())
+        if acquire_lease:
+            if not normalized_client:
+                raise BacktestJobError(
+                    "CLIENT_REQUIRED",
+                    "提交策略研究必须携带本机标识：请在 MCP 连接配置中设置 X-Research-Client 请求头"
+                    "（或 TSP_RESEARCH_CLIENT 环境变量）为这台电脑的名称",
+                )
+            if len(normalized_client) > 64:
+                raise ValueError("本机标识最长 64 个字符")
         snapshot = self.store.get_research_plan(subject, plan_id)
         if snapshot is None or snapshot.get("mode") != STRATEGY_PLAN_MODE:
             raise BacktestJobError("PLAN_NOT_FOUND", "研究计划不存在")
@@ -399,11 +339,17 @@ class StrategyBacktestAdmission:
             "backtest": snapshot.get("config"),
             "evaluation_calls": int(snapshot.get("evaluation_calls") or 1),
         }
-        if snapshot.get("batch") is not None:
-            wrapper["batch"] = snapshot["batch"]
+        lease = None
+        if acquire_lease:
+            lease = {
+                "strategy_id": str(snapshot.get("strategy_id") or ""),
+                "subject": subject,
+                "client": normalized_client,
+            }
         return self.store.create(
             request_key=key, kind=MCP_RESEARCH_KIND, config=wrapper,
             data_revisions=snapshot.get("data_revisions"),
+            lease=lease,
         )
 
     def _resolve_ranking_window(self, status: dict[str, Any], start: Any, end: Any) -> tuple[date, date]:
@@ -454,27 +400,12 @@ class StrategyBacktestAdmission:
         result = self.store.read_result(job["id"])
         if not isinstance(result, dict):
             return False
-        if cfg.get("batch"):
-            entry_has_baseline = any(
-                entry.get("is_baseline") for entry in (cfg.get("batch") or {}).get("entries") or []
-            )
-            if not entry_has_baseline:
-                return False
-            row = next((
-                item for item in result.get("candidates") or []
-                if item.get("is_baseline") and item.get("status") == "succeeded"
-            ), None)
-            if not row:
-                return False
-            metrics = row.get("metrics") or {}
-            params = row.get("params") or {}
-        else:
-            if request.get("params"):
-                return False
-            metrics = metrics_from_stats(result.get("stats"))
-            if not metrics:
-                return False
-            params = {}
+        if request.get("params"):
+            return False
+        metrics = metrics_from_stats(result.get("stats"))
+        if not metrics:
+            return False
+        params = {}
         record_baseline(
             self.data_dir, strategy_id=cfg.get("strategy_id"), start=str(start), end=str(end),
             metrics=metrics, params=params, job_id=job["id"],
@@ -485,7 +416,10 @@ class StrategyBacktestAdmission:
 
     def _ensure_baseline_job(
         self, *, subject: str, strategy_id: str, start: date, end: date,
+        client: str | None = None,
     ) -> dict[str, Any]:
+        if self.store.get_strategy_lock(strategy_id) is not None:
+            raise BacktestJobError("STRATEGY_LOCKED", f"策略 {strategy_id} 已被人工锁定，不再排队补齐基线")
         seed = f"{subject}|{strategy_id}|{start.isoformat()}|{end.isoformat()}|all"
         stable = "baseline-" + sha256(seed.encode("utf-8")).hexdigest()[:40]
 
@@ -521,12 +455,15 @@ class StrategyBacktestAdmission:
             subject=subject,
             request={"strategy_id": strategy_id, "start": start.isoformat(), "end": end.isoformat()},
         )
-        job = self.submit(subject=subject, plan_id=plan_id, idempotency_key=idempotency_key)
+        # 基线是共享资产：补齐基线不占用策略研究锁，也不要求本机标识。
+        job = self.submit(subject=subject, plan_id=plan_id, idempotency_key=idempotency_key,
+                          client=client, acquire_lease=False)
         return {"strategy_id": strategy_id, "job_id": job["id"], "state": job["state"]}
 
     def ranking(
         self, *, subject: str, start: Any = None, end: Any = None,
         limit: int = 20, ensure: bool = False, objective: str = DEFAULT_OBJECTIVE,
+        exclude_studied: bool = False, client: str | None = None,
     ) -> dict[str, Any]:
         if not subject.strip():
             raise ValueError("A research subject is required")
@@ -552,6 +489,10 @@ class StrategyBacktestAdmission:
         strategies.sort(key=lambda row: row["id"])
         start_s, end_s = start_date.isoformat(), end_date.isoformat()
         baselines = load_baselines(self.data_dir)
+        states = self.store.strategy_research_summaries([row["id"] for row in strategies])
+        studied_ids = self.store.studied_strategies(subject)
+        if exclude_studied:
+            strategies = [row for row in strategies if row["id"] not in studied_ids]
 
         def is_valid(record: Any, digest: str | None) -> bool:
             if not isinstance(record, dict):
@@ -586,6 +527,7 @@ class StrategyBacktestAdmission:
                 try:
                     outcome = self._ensure_baseline_job(
                         subject=subject, strategy_id=sid, start=start_date, end=end_date,
+                        client=client,
                     )
                 except (ValueError, BacktestJobError) as exc:
                     pending.append({"strategy_id": sid, "error": str(exc)})
@@ -607,6 +549,10 @@ class StrategyBacktestAdmission:
             record = baselines.get(baseline_key(sid, start_s, end_s))
             base_item: dict[str, Any] = {
                 "strategy_id": sid, "name": meta["label"], "parameter_count": meta["params"],
+                "research_state": states.get(sid) or {"state": "idle", "locked": False,
+                                                       "lock_reason": None, "client": None,
+                                                       "expires_at": None, "last_active_at": None},
+                "studied": sid in studied_ids,
             }
             if is_valid(record, meta["digest"]):
                 metrics = dict(record.get("metrics") or {})

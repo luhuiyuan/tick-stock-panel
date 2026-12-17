@@ -99,6 +99,36 @@ function fmtMetric(job: BacktestJobSummary): string {
   return '—'
 }
 
+function fmtParamValue(value: any): string {
+  if (value == null) return 'null'
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
+function fmtParamObject(params: Record<string, any>): string {
+  return Object.entries(params).map(([key, value]) => `${key}=${fmtParamValue(value)}`).join(', ')
+}
+
+function parameterSummary(job: BacktestJobSummary): { text: string; title: string } | null {
+  const summary = job.parameter_summary
+  if (!summary) return null
+  const parts: string[] = []
+  const titleParts: string[] = []
+  if (summary.params) {
+    parts.push(`参数 ${fmtParamObject(summary.params)}`)
+    titleParts.push(`参数：${fmtParamObject(summary.params)}`)
+  } else if (job.kind === 'mcp_research') {
+    parts.push('默认参数')
+    titleParts.push('默认参数（未覆盖策略默认值）')
+  }
+  if (summary.overrides) {
+    parts.push(`覆盖 ${fmtParamObject(summary.overrides)}`)
+    titleParts.push(`覆盖参数：${fmtParamObject(summary.overrides)}`)
+  }
+  if (!parts.length) return null
+  return { text: parts.join(' · '), title: titleParts.join('\n') }
+}
+
 function fmtDuration(ms: number | null): string {
   if (ms == null) return '—'
   if (ms < 1000) return `${ms}ms`
@@ -291,6 +321,14 @@ function LegacyBacktestTasks() {
                       {job.name ?? job.strategy_id ?? '—'}
                     </div>
                     <div className="text-[10px] text-muted">{job.start ?? '…'} ~ {job.end ?? '…'}</div>
+                    {(() => {
+                      const info = parameterSummary(job)
+                      return info ? (
+                        <div className="mt-0.5 truncate text-[10px] text-accent/80" title={info.title}>
+                          {info.text}
+                        </div>
+                      ) : null
+                    })()}
                   </td>
                   <td className="px-3 py-2.5">
                     <StatusBadge status={job.status} />

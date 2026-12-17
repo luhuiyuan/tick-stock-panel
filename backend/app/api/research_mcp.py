@@ -31,8 +31,12 @@ class _HttpsTasks(ResearchTasks):
         return self.identity
 
 
-def _dispatch(tasks: ResearchTasks, operation: str, args: dict[str, Any]) -> dict:
-    caller = {'client_ip': None}
+def _dispatch(tasks: ResearchTasks, operation: str, args: dict[str, Any], client: str | None = None) -> dict:
+    args = dict(args)
+    # 本机标识优先取请求头（stdio 桥/客户端配置注入），也接受工具参数兜底。
+    arg_client = args.pop('client', None)
+    client = client or (arg_client if isinstance(arg_client, str) and arg_client.strip() else None)
+    caller = {'client_ip': None, 'client': client}
     if operation == 'capabilities':
         result = tasks.capabilities('', **caller)
         result['transports'] = {'local_http': False, 'research_stdio': False, 'https_mcp': True, 'public_mcp': False}
@@ -47,7 +51,9 @@ def _dispatch(tasks: ResearchTasks, operation: str, args: dict[str, Any]) -> dic
         return {'items': items, 'total': total}
     if operation == 'cancel':
         return {'accepted': tasks.cancel('', **args, **caller)}
-    if operation in {'list_inputs', 'strategy_parameters', 'strategy_ranking', 'factor_inputs', 'status', 'result', 'data_status'}:
+    if operation == 'release':
+        return tasks.release('', **args, **caller)
+    if operation in {'list_inputs', 'strategy_parameters', 'strategy_ranking', 'factor_inputs', 'status', 'result', 'data_status', 'evolution_guide'}:
         return getattr(tasks, operation)('', **args, **caller)
     raise RuntimeError('Unregistered research operation')
 
@@ -76,10 +82,14 @@ def make_research_mcp_https(
         identity = getattr(request.state, 'tsp_research_identity', None) if request is not None else None
         if identity is None:
             raise ToolError('INVALID_CREDENTIAL')
+        client = None
+        if request is not None:
+            raw_client = request.headers.get('x-research-client')
+            client = raw_client.strip() if isinstance(raw_client, str) and raw_client.strip() else None
         try:
-            return await to_thread.run_sync(_dispatch, _HttpsTasks(tasks, identity), operation, args)
+            return await to_thread.run_sync(_dispatch, _HttpsTasks(tasks, identity), operation, args, client)
         except BacktestJobError as exc:
-            raise ToolError(exc.code) from None
+            raise ToolError(f'{exc.code}: {exc}') from None
         except ValueError:
             raise ToolError('INVALID_RESEARCH_REQUEST') from None
         except Exception:  # noqa: BLE001 - never log or return adapter exception data

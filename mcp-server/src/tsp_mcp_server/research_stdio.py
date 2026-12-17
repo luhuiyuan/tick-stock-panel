@@ -1,6 +1,7 @@
 """Explicit local research bridge; the ordinary stdio bridge is unchanged."""
 import asyncio
 import os
+import socket
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
@@ -23,9 +24,18 @@ def _local_base(base: str) -> str:
     return base.rstrip('/')
 
 
-async def run(base: str, token: str) -> None:
+def _client_name() -> str:
+    raw = os.environ.get('TSP_RESEARCH_CLIENT') or socket.gethostname() or 'local'
+    name = ' '.join(str(raw).split())[:64]
+    if not name:
+        raise SystemExit('TSP_RESEARCH_CLIENT 不能为空')
+    return name
+
+
+async def run(base: str, token: str, client_name: str) -> None:
+    headers = {'Authorization': f'Bearer {token}', 'X-Research-Client': client_name}
     async with httpx.AsyncClient(base_url=_local_base(base), trust_env=False, timeout=30,
-                                 headers={'Authorization': f'Bearer {token}'}) as client:
+                                 headers=headers) as client:
         async def call(_ctx, operation, **args):
             method, path, query, body = 'GET', '/tasks', None, None
             if operation == 'capabilities':
@@ -34,10 +44,14 @@ async def run(base: str, token: str) -> None:
                 path = '/data-status'
             elif operation == 'list_inputs':
                 path, query = '/inputs', args
+            elif operation == 'evolution_guide':
+                path = '/evolution-guide'
             elif operation == 'strategy_parameters':
                 path = f"/strategies/{args['strategy_id']}/parameters"
             elif operation == 'strategy_ranking':
                 path, query = '/strategies/ranking', args
+            elif operation == 'release':
+                method, path = 'POST', f"/strategies/{args['strategy_id']}/release"
             elif operation == 'factor_inputs':
                 method, path, body = 'POST', '/factor-inputs', args['pool_probe'] or {}
             elif operation == 'preflight':
@@ -76,7 +90,7 @@ def main() -> None:
     token = os.environ.get('TSP_RESEARCH_TOKEN', '')
     if not token.startswith('tsp_'):
         raise SystemExit('TSP_RESEARCH_TOKEN must be a local research credential')
-    asyncio.run(run(os.environ.get('TSP_RESEARCH_BASE', 'http://127.0.0.1:3018'), token))
+    asyncio.run(run(os.environ.get('TSP_RESEARCH_BASE', 'http://127.0.0.1:3018'), token, _client_name()))
 
 
 if __name__ == '__main__':

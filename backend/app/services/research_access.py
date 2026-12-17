@@ -7,7 +7,7 @@ from app.services import api_gateway, api_tokens
 from app.services.backtest_job_store import (
     AGENT_RESEARCH_KIND, MCP_RESEARCH_KIND, BacktestJobError, BacktestJobStore,
 )
-from app.services.research_discovery import contract
+from app.services.research_discovery import contract, evolution_guide as build_evolution_guide
 from app.services.research_plan import FrozenResearchPlan, ResearchPlanAdmission
 from app.services.research_backtest_admission import STRATEGY_PLAN_MODE, strategy_data_status
 from app.services.research_results import (
@@ -63,7 +63,7 @@ class ResearchTasks:
     def _can_submit(self) -> bool:
         return self.admission is not None and (self.runner_ready is None or self.runner_ready())
 
-    def capabilities(self, token: str, *, client_ip: str | None) -> dict[str, Any]:
+    def capabilities(self, token: str, *, client_ip: str | None, client: str | None = None) -> dict[str, Any]:
         _, scopes = self._identity(token, client_ip, "read:research")
         may_submit = self._can_submit() and "submit:research" in scopes
         return {
@@ -78,16 +78,18 @@ class ResearchTasks:
                 "preflight": may_submit, "submit": may_submit,
                 "status": True, "history": True, "result": True,
                 "data_status": True,
+                "evolution_guide": True,
                 "strategy_ranking": self.backtest_admission is not None and callable(
                     getattr(self.backtest_admission, "ranking", None)),
                 "cancel": "cancel:research" in scopes,
+                "release": may_submit,
             },
             "execution_advertised": self.runner_ready is not None and may_submit,
             "transports": {"local_http": True, "research_stdio": False, "public_mcp": False},
         }
 
     def list_inputs(self, token: str, *, kind: str, offset: int = 0, limit: int = 50,
-                    client_ip: str | None) -> dict[str, Any]:
+                    client_ip: str | None, client: str | None = None) -> dict[str, Any]:
         from itertools import islice
 
         subject = self._subject(token, client_ip, "read:research")
@@ -98,13 +100,17 @@ class ResearchTasks:
         page = list(islice(self.discover_inputs(subject, kind), offset, offset + limit + 1))
         return {"items": page[:limit], "next_offset": offset + limit if len(page) > limit else None}
 
-    def strategy_parameters(self, token: str, strategy_id: str, *, client_ip: str | None) -> dict[str, Any]:
+    def evolution_guide(self, token: str, *, client_ip: str | None, client: str | None = None) -> dict[str, Any]:
+        self._subject(token, client_ip, "read:research")
+        return build_evolution_guide()
+
+    def strategy_parameters(self, token: str, strategy_id: str, *, client_ip: str | None, client: str | None = None) -> dict[str, Any]:
         self._subject(token, client_ip, "read:research")
         if self.describe_strategy is None:
             raise BacktestJobError("RESEARCH_UNAVAILABLE", "策略参数发现尚未启用")
         return self.describe_strategy(strategy_id)
 
-    def factor_inputs(self, token: str, *, pool_probe: dict[str, Any] | None = None, client_ip: str | None) -> dict[str, Any]:
+    def factor_inputs(self, token: str, *, pool_probe: dict[str, Any] | None = None, client_ip: str | None, client: str | None = None) -> dict[str, Any]:
         self._subject(token, client_ip, "read:research")
         if self.describe_factors is None:
             raise BacktestJobError("RESEARCH_UNAVAILABLE", "因子输入发现尚未启用")
@@ -123,13 +129,14 @@ class ResearchTasks:
         method = getattr(self.backtest_admission, "data_status", None)
         return method() if callable(method) else strategy_data_status(self.data_dir)
 
-    def data_status(self, token: str, *, client_ip: str | None) -> dict[str, Any]:
+    def data_status(self, token: str, *, client_ip: str | None, client: str | None = None) -> dict[str, Any]:
         self._subject(token, client_ip, "read:research")
         return self._data_status()
 
     def strategy_ranking(self, token: str, *, start: Any = None, end: Any = None,
                          limit: int = 20, ensure: bool = False,
-                         objective: str = "sharpe", client_ip: str | None) -> dict[str, Any]:
+                         objective: str = "sharpe", exclude_studied: bool = False,
+                         client_ip: str | None, client: str | None = None) -> dict[str, Any]:
         subject, scopes = self._identity(token, client_ip, "read:research")
         if ensure:
             if "submit:research" not in scopes:
@@ -140,9 +147,10 @@ class ResearchTasks:
         if self.backtest_admission is None or not callable(ranking):
             raise BacktestJobError("RESEARCH_UNAVAILABLE", "策略排名尚未启用")
         return ranking(subject=subject, start=start, end=end, limit=limit,
-                       ensure=ensure, objective=objective)
+                       ensure=ensure, objective=objective, exclude_studied=exclude_studied,
+                       client=client)
 
-    def preflight(self, token: str, request: dict[str, Any], *, client_ip: str | None):
+    def preflight(self, token: str, request: dict[str, Any], *, client_ip: str | None, client: str | None = None):
         subject = self._subject(token, client_ip, "submit:research")
         if not self._can_submit():
             raise BacktestJobError("RESEARCH_UNAVAILABLE", "研究预检尚未启用")
@@ -151,7 +159,8 @@ class ResearchTasks:
             return self.backtest_admission.preflight(subject=subject, request=request)
         return self.admission.preflight(subject=subject, request=request)
 
-    def submit(self, token: str, plan_id: str, idempotency_key: str, *, client_ip: str | None) -> dict[str, Any]:
+    def submit(self, token: str, plan_id: str, idempotency_key: str, *, client_ip: str | None,
+               client: str | None = None) -> dict[str, Any]:
         subject = self._subject(token, client_ip, "submit:research")
         if not self._can_submit():
             raise BacktestJobError("RESEARCH_UNAVAILABLE", "研究任务提交尚未启用")
@@ -160,12 +169,14 @@ class ResearchTasks:
             if self.backtest_admission is None:
                 raise BacktestJobError("PLAN_NOT_FOUND", "研究计划不存在")
             return self._status(self.backtest_admission.submit(
-                subject=subject, plan_id=plan_id, idempotency_key=idempotency_key))
+                subject=subject, plan_id=plan_id, idempotency_key=idempotency_key, client=client))
         return self._status(self.admission.submit(subject=subject, plan_id=plan_id, idempotency_key=idempotency_key))
 
-    def history(self, token: str, *, client_ip: str | None, offset: int = 0, limit: int = 50):
+    def history(self, token: str, *, client_ip: str | None, offset: int = 0, limit: int = 50,
+                strategy_id: str | None = None, client: str | None = None):
         subject = self._subject(token, client_ip, "read:research")
-        rows, total = self.store.list_research_page(subject=subject, offset=offset, limit=limit)
+        rows, total = self.store.list_research_page(
+            subject=subject, offset=offset, limit=limit, strategy_id=strategy_id)
         return [self._status(row) for row in rows], total
 
     @staticmethod
@@ -187,6 +198,18 @@ class ResearchTasks:
             }
             if failure_detail:
                 payload["error"] = failure_detail
+            config = row.get("config") if isinstance(row.get("config"), dict) else {}
+            request_cfg = config.get("request") if isinstance(config.get("request"), dict) else {}
+            strategy_id = config.get("strategy_id") or request_cfg.get("strategy_id")
+            if strategy_id:
+                params = request_cfg.get("params")
+                payload.update({
+                    "strategy_id": strategy_id,
+                    "start": request_cfg.get("start"),
+                    "end": request_cfg.get("end"),
+                    "params": params if isinstance(params, dict) and params else None,
+                    "is_baseline": not (isinstance(params, dict) and params),
+                })
             return payload
         status = {k: row[k] for k in ("id", "state", "created_at", "started_at", "finished_at")}
         error_code = {"cancelled": "RESEARCH_CANCELLED", "interrupted": "RESEARCH_INTERRUPTED"}.get(row["state"])
@@ -209,14 +232,27 @@ class ResearchTasks:
             raise BacktestJobError("NOT_FOUND", "研究任务不存在")
         return row
 
-    def status(self, token: str, job_id: str, *, client_ip: str | None):
-        return self._status(self._owned(job_id, self._subject(token, client_ip, "read:research")))
+    def _renew_lease(self, row: dict[str, Any], subject: str, client: str | None) -> None:
+        if not client or row.get("kind") != MCP_RESEARCH_KIND:
+            return
+        config = row.get("config") if isinstance(row.get("config"), dict) else {}
+        strategy_id = config.get("strategy_id")
+        if isinstance(strategy_id, str) and strategy_id:
+            self.store.touch_strategy_lease(strategy_id, subject, " ".join(str(client).split()))
+
+    def status(self, token: str, job_id: str, *, client_ip: str | None, client: str | None = None):
+        subject = self._subject(token, client_ip, "read:research")
+        row = self._owned(job_id, subject)
+        self._renew_lease(row, subject, client)
+        return self._status(row)
 
     def result(self, token: str, job_id: str, *, client_ip: str | None,
-               section: str = "summary", offset: int = 0, limit: int = 50):
+               section: str = "summary", offset: int = 0, limit: int = 50,
+               client: str | None = None):
         subject = self._subject(token, client_ip, "read:research")
         row = self.store.get(job_id)
         if row is not None and row.get("kind") == MCP_RESEARCH_KIND:
+            self._renew_lease(row, subject, client)
             return read_strategy_research_result(
                 self.store, subject=subject, job_id=job_id, section=section,
                 offset=offset, limit=limit,
@@ -225,7 +261,7 @@ class ResearchTasks:
             raise ValueError("因子研究结果不支持分区读取")
         return read_research_result_page(self.store, subject=subject, job_id=job_id, offset=offset, limit=limit)
 
-    def cancel(self, token: str, job_id: str, *, client_ip: str | None) -> bool:
+    def cancel(self, token: str, job_id: str, *, client_ip: str | None, client: str | None = None) -> bool:
         subject = self._subject(token, client_ip, "cancel:research")
         row = self.store.get(job_id)
         if row is not None and row.get("kind") == MCP_RESEARCH_KIND:
@@ -233,3 +269,29 @@ class ResearchTasks:
 
             return backtest_jobs_api.cancel_mcp_research_job(job_id, subject, store=self.store)
         return self.store.cancel_research_as_owner(job_id, subject)
+
+    def release(self, token: str, strategy_id: str, *, client_ip: str | None,
+                client: str | None = None) -> dict[str, Any]:
+        subject = self._subject(token, client_ip, "submit:research")
+        normalized = " ".join(str(client or "").split())
+        if not normalized:
+            raise BacktestJobError(
+                "CLIENT_REQUIRED",
+                "释放策略研究锁必须携带本机标识（X-Research-Client 请求头或 client 参数）",
+            )
+        if not isinstance(strategy_id, str) or not strategy_id.strip():
+            raise ValueError("strategy_id 不能为空")
+        result = self.store.release_strategy_lease(strategy_id, subject, normalized)
+        return {"strategy_id": strategy_id, **result}
+
+    def research_state(self, token: str, strategy_id: str, *, client_ip: str | None,
+                       client: str | None = None) -> dict[str, Any]:
+        self._subject(token, client_ip, "read:research")
+        state = self.store.strategy_research_state(strategy_id)
+        lease = state.get("lease")
+        if isinstance(lease, dict):
+            normalized = " ".join(str(client or "").split())
+            lease["owned_by_you"] = bool(
+                normalized and lease.get("state") == "active" and lease.get("client") == normalized
+            )
+        return state

@@ -50,10 +50,9 @@ def read_research_result_page(
     }
 
 
-STRATEGY_RESULT_SECTIONS = ("summary", "equity", "trades", "per_symbol", "candidates", "validation")
+STRATEGY_RESULT_SECTIONS = ("summary", "equity", "trades", "per_symbol")
 _SECTION_LIMITS = {
     "summary": 1000, "equity": 1000, "trades": 500, "per_symbol": 500,
-    "candidates": 1000, "validation": 1000,
 }
 _SUMMARY_STAT_KEYS = (
     "total_return", "annual_return", "sharpe", "max_drawdown", "win_rate",
@@ -74,7 +73,7 @@ def read_strategy_research_result(
 
     if section not in STRATEGY_RESULT_SECTIONS:
         raise ValueError(
-            "无效的结果分区，请使用 summary / equity / trades / per_symbol / candidates / validation"
+            "无效的结果分区，请使用 summary / equity / trades / per_symbol"
         )
     if type(offset) is not int or type(limit) is not int or offset < 0 or not 1 <= limit <= _SECTION_LIMITS[section]:
         raise BacktestJobError("INVALID_PAGE", "分页偏移必须非负，limit 超出该分区上限")
@@ -110,26 +109,7 @@ def read_strategy_research_result(
             "data_revisions": job.get("data_revisions") or {},
             "evidence": public_evidence,
         }
-        if archive.get("batch"):
-            payload.update({
-                "batch": True,
-                "objective": archive.get("objective"),
-                "candidates_count": len(archive.get("candidates") or []),
-                "baseline": archive.get("baseline"),
-                "recommendation": archive.get("recommendation"),
-                "validation_summary": archive.get("validation_summary"),
-            })
         return payload
-    if section in ("candidates", "validation"):
-        items = archive.get(section) if isinstance(archive.get(section), list) else []
-        total = len(items)
-        return {
-            "job_id": job_id,
-            "section": section,
-            "items": items[offset:offset + limit],
-            "total": total,
-            "next_offset": offset + limit if offset + limit < total else None,
-        }
     if section == "equity":
         drawdown = {
             item.get("date"): item.get("value")
