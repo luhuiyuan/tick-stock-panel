@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from app.backtest.snapshot import SnapshotDailySource
 from app.market_time import CN_TZ
@@ -65,13 +65,32 @@ class SnapshotRequest(BaseModel):
     symbols: list[str] = Field(default_factory=list, json_schema_extra={'uniqueItems': True})
 
 
+OBJECTIVE_METRICS = ('sharpe', 'total_return', 'annual_return', 'max_drawdown', 'calmar', 'sortino')
+
+
+class ValidationWindow(BaseModel):
+    """Optional holdout window used to re-check the best candidates of a batch."""
+    model_config = ConfigDict(extra='forbid')
+    start: date
+    end: date
+    top_k: int = Field(default=1, ge=1, le=MAX_CANDIDATES, strict=True)
+
+
 class StrategyBacktestRequest(BaseModel):
     """V1 策略研究请求：走工作区行情与普通策略回测链路，不依赖研究快照。"""
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra='forbid', json_schema_extra={
+        'not': {'required': ['params', 'candidates']},
+        'dependentRequired': {'validation': ['candidates']},
+    })
     strategy_id: str = Field(min_length=1, max_length=128, pattern=r'^[A-Za-z0-9_.-]{1,128}$')
     start: date
     end: date
     params: dict[str, bool | int | float | str] | None = None
+    candidates: list[Annotated[dict[str, bool | int | float | str], Field(min_length=1)]] | None = Field(
+        default=None, max_length=MAX_CANDIDATES)
+    include_baseline: bool = True
+    objective: Literal['sharpe', 'total_return', 'annual_return', 'max_drawdown', 'calmar', 'sortino'] = 'sharpe'
+    validation: ValidationWindow | None = None
     symbols: list[str] | None = Field(default=None, json_schema_extra={'uniqueItems': True})
     overrides: dict[str, Any] | None = None
     matching: Literal['close_t', 'open_t', 'open_t+1'] = 'open_t+1'
@@ -96,6 +115,16 @@ class StrategyBacktestRequest(BaseModel):
     filter_data_version: str | None = None
     price_basis: Literal['qfq', 'hfq', 'dynamic'] = 'qfq'
     audit_future_leak: bool = True
+
+    @model_validator(mode='after')
+    def _batch_consistency(self):
+        if self.params is not None and self.candidates is not None:
+            raise ValueError('params 与 candidates 不能同时传入')
+        if self.candidates is not None and len(self.candidates) == 0:
+            raise ValueError('candidates 不能为空列表')
+        if self.validation is not None and self.candidates is None:
+            raise ValueError('validation 仅在 candidates 批量评估时可用')
+        return self
 
 
 class StrategyRequest(SnapshotRequest):
@@ -154,6 +183,8 @@ def contract():
 
     return {
         'limits': {'strategy_symbols': MAX_SYMBOLS, 'strategy_candidates': MAX_CANDIDATES,
+                   'strategy_validation_top_k': MAX_CANDIDATES,
+                   'strategy_ranking_default_days': 365,
                    'factor_candidates': MAX_CANDIDATES,
                    'search_parameters': MAX_PARAMETERS, 'axis_points': MAX_AXIS_SIZE,
                    'strategy_max_days': 186 if settings.backtest_range_guard else None,
@@ -167,16 +198,36 @@ def contract():
         'request_notes': [
             'Strategy requests run on the workspace daily data through the normal strategy backtest queue: '
             'omit snapshot_ref; omit symbols for the whole market (explicit symbols are capped). '
-            'Only one params override is supported per request.',
+            'Pass either one params dict or candidates (up to 8 parameter overrides), never both.',
+            'Set include_baseline=true (default) with candidates to add the default-parameter baseline run; '
+            'objective selects the ranking metric only, candidates are still proposed by the caller.',
+            'validation {start,end,top_k} is optional for candidate batches: the top_k candidates plus the '
+            'baseline are always re-run on that non-overlapping holdout window and reported separately, '
+            'even when the main-window baseline failed.',
+            'A batch job succeeds when at least one run succeeds; failed rows keep status=failed and their '
+            'own error, and ranking only covers succeeded runs.',
+            'Use research_strategy_ranking to pick a target strategy from uniform whole-market baselines; '
+            'ensure_baseline=true queues missing baseline jobs and returns their pending job ids.',
             'Factor requests keep the existing snapshot-based contract unchanged and still require snapshot_ref.',
-            'Use either a single params dict or none; candidates/search_method are not supported for strategies.',
-            'A null strategy_max_days means the server range guard is disabled.',
+            'search_method is not supported for strategies. A null strategy_max_days means the server range guard is disabled.',
             'Use research_data_status to read the latest/earliest trading day and current data revisions.',
+            'Strategy results add section candidates (comparison table with delta_vs_baseline and rank) and '
+            'section validation (holdout metrics); summary carries recommendation.',
+            'Research backtests default to explicitly disabling strategy-level loss cooldown through overrides '
+            '{cooldown_loss_streak: null, cooldown_days: null}; explicitly enabling cooldown is rejected.',
+            'When a task fails, research_status returns a stable stop_reason plus an error summary; '
+            'research_result on a failed task returns state=failed with the same stop_reason/error. '
+            'A message like \"在指定区间内未产生买入信号\" means the strategy generated no entry signal: '
+            'choose other symbols, window or parameters and retry.',
             'Use supported factor IDs or draft_ aliases. When supplying factor_exploration, give each submitted factor and draft a direction.',
             'Independent confirmation requires factor_exploration and a trusted research_series.'],
         'examples': {
-            'strategy': {'strategy_id': 'custom_consecutive_limit_ups_v2', 'start': '2025-12-16',
-                         'end': '2026-12-16', 'params': {'min_boards': 2, 'max_boards': 4}},
+            'strategy': {'strategy_id': 'weekly_breakout_zhaoyi', 'start': '2025-12-16',
+                         'end': '2026-12-16', 'params': {'entry_weeks': 4}},
+            'strategy_batch': {'strategy_id': 'weekly_breakout_zhaoyi', 'start': '2026-01-01',
+                               'end': '2026-06-30', 'candidates': [{'entry_weeks': 3}, {'entry_weeks': 5}],
+                               'include_baseline': True, 'objective': 'sharpe',
+                               'validation': {'start': '2025-07-01', 'end': '2025-12-31', 'top_k': 1}},
             'factor': {'snapshot_ref': {'job_id': 'a' * 64, 'node_id': 'prices', 'snapshot_id': 'b' * 64},
                        'start': '2025-01-01', 'end': '2025-03-01', 'symbols': ['600000.SH'],
                        'factor_ids': ['existing_factor'], 'factor_mode': 'exploration', 'factor_exploration': {

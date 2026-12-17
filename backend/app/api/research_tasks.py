@@ -1,5 +1,6 @@
 """Versioned, opt-in local research transport and panel routes."""
 from collections.abc import Callable
+from datetime import date
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -96,6 +97,16 @@ def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], st
                     offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
         token, source = caller
         return invoke(tasks.list_inputs, token, kind=kind, offset=offset, limit=limit, client_ip=source)
+
+    @router.get("/strategies/ranking")
+    def strategy_ranking(
+        caller: caller_dep, start: date | None = None, end: date | None = None,
+        limit: int = Query(20, ge=1, le=100), ensure: bool = False,
+        objective: str = "sharpe",
+    ):
+        token, source = caller
+        return invoke(tasks.strategy_ranking, token, start=start, end=end, limit=limit,
+                      ensure=ensure, objective=objective, client_ip=source)
 
     @router.get("/strategies/{strategy_id}/parameters")
     def strategy_parameters(strategy_id: str, caller: caller_dep):

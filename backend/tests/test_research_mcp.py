@@ -152,8 +152,8 @@ def test_d2_loopback_protocol(isolated, tmp_path, monkeypatch):  # noqa: F811
             async with stdio_client(params) as streams, mcp.ClientSession(*streams) as session:
                 await session.initialize()
                 tools = (await session.list_tools()).tools
-                assert len(tools) == 11 and all(tool.name.startswith('research_') for tool in tools)
-                assert 'research_data_status' in {tool.name for tool in tools}
+                assert len(tools) == 12 and all(tool.name.startswith('research_') for tool in tools)
+                assert {'research_data_status', 'research_strategy_ranking'} <= {tool.name for tool in tools}
                 assert (await result(session, 'capabilities'))['transports']['research_stdio']
                 found, = (await result(session, 'list_inputs', {'kind': 'snapshot'}))['items']
                 discovered = {**strategy, 'snapshot_ref': found['snapshot_ref'], 'end': found['max_research_end']}
@@ -201,7 +201,7 @@ def test_d2_loopback_protocol(isolated, tmp_path, monkeypatch):  # noqa: F811
                             streamable_http_client(url, http_client=client) as streams,
                             mcp.ClientSession(*streams) as session):
                     await session.initialize()
-                    assert len((await session.list_tools()).tools) == 11
+                    assert len((await session.list_tools()).tools) == 12
                     await result(session, 'result', {'job_id': strategy_job, 'limit': 101}, error='INVALID_PAGE')
                     assert (await result(session, 'capabilities'))['transports']['https_mcp']
                     found, = (await result(session, 'list_inputs', {'kind': 'snapshot'}))['items']

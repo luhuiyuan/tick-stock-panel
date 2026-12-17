@@ -50,6 +50,7 @@ class ResearchHost:
 
         backtest_admission = StrategyBacktestAdmission(
             self.store, self.store.root.parent, describe_strategy=describe,
+            list_strategies=lambda: list(self._adapter().discover_strategies()),
         )
         tasks = ResearchTasks(self.store, self.store.root.parent, admission=admission,
                               describe_strategy=describe, describe_factors=lambda probe: self._adapter().describe_factors(probe),

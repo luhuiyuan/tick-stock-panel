@@ -1,7 +1,27 @@
 """Internal, subject-scoped access to published research archives."""
+import re
 from typing import Any
 
 from app.services.backtest_job_store import AGENT_RESEARCH_KIND, BacktestJobError, BacktestJobStore
+
+_FAILURE_PATH_RE = re.compile(r"(?:[A-Za-z]:\\|/)(?:[^\s:;,'\"\uff0c\u3002\uff1b]+[/\\])+[^\s:;,'\"\uff0c\u3002\uff1b]*")
+_FAILURE_LIMIT = 300
+
+
+def public_failure_detail(error: Any) -> str | None:
+    """Bounded, path-free failure summary safe to expose to research callers."""
+    if not error:
+        return None
+    text = " ".join(str(error).split())
+    text = _FAILURE_PATH_RE.sub("[内部路径]", text)
+    if len(text) > _FAILURE_LIMIT:
+        text = text[: _FAILURE_LIMIT - 1] + "\u2026"
+    return text or None
+
+
+def strategy_failure_stop_reason(error: Any) -> str:
+    raw = str(error or "")
+    return "PLAN_INPUT_DRIFT" if ("\u65e5K" in raw or "\u6570\u636e\u5df2\u4fee\u6b63" in raw) else "RESEARCH_EXECUTION_FAILED"
 
 
 def read_research_result_page(
@@ -30,8 +50,11 @@ def read_research_result_page(
     }
 
 
-STRATEGY_RESULT_SECTIONS = ("summary", "equity", "trades", "per_symbol")
-_SECTION_LIMITS = {"summary": 1000, "equity": 1000, "trades": 500, "per_symbol": 500}
+STRATEGY_RESULT_SECTIONS = ("summary", "equity", "trades", "per_symbol", "candidates", "validation")
+_SECTION_LIMITS = {
+    "summary": 1000, "equity": 1000, "trades": 500, "per_symbol": 500,
+    "candidates": 1000, "validation": 1000,
+}
 _SUMMARY_STAT_KEYS = (
     "total_return", "annual_return", "sharpe", "max_drawdown", "win_rate",
     "n_trades", "n_days", "sortino", "calmar", "profit_factor",
@@ -50,12 +73,22 @@ def read_strategy_research_result(
     from app.services.backtest_job_store import MCP_RESEARCH_KIND
 
     if section not in STRATEGY_RESULT_SECTIONS:
-        raise ValueError("无效的结果分区，请使用 summary / equity / trades / per_symbol")
+        raise ValueError(
+            "无效的结果分区，请使用 summary / equity / trades / per_symbol / candidates / validation"
+        )
     if type(offset) is not int or type(limit) is not int or offset < 0 or not 1 <= limit <= _SECTION_LIMITS[section]:
         raise BacktestJobError("INVALID_PAGE", "分页偏移必须非负，limit 超出该分区上限")
     job = store.get(job_id)
     if not job or job["kind"] != MCP_RESEARCH_KIND or (job["config"] or {}).get("subject") != subject:
         raise BacktestJobError("NOT_FOUND", "研究任务不存在")
+    if job["state"] == "failed":
+        return {
+            "job_id": job_id,
+            "section": section,
+            "state": "failed",
+            "stop_reason": strategy_failure_stop_reason(job.get("error")),
+            "error": public_failure_detail(job.get("error")),
+        }
     if job["state"] != "succeeded" or not job.get("result_path"):
         raise BacktestJobError("RESULT_NOT_READY", "研究结果尚未发布")
     archive = store.read_result(job_id)
@@ -68,7 +101,7 @@ def read_strategy_research_result(
             metrics["elapsed_ms"] = archive["elapsed_ms"]
         evidence = archive.get("evidence") if isinstance(archive.get("evidence"), dict) else {}
         public_evidence = {key: evidence[key] for key in _EVIDENCE_KEYS if key in evidence}
-        return {
+        payload = {
             "job_id": job_id,
             "section": "summary",
             "metrics": metrics,
@@ -76,6 +109,26 @@ def read_strategy_research_result(
             "strategy_info": archive.get("strategy_info"),
             "data_revisions": job.get("data_revisions") or {},
             "evidence": public_evidence,
+        }
+        if archive.get("batch"):
+            payload.update({
+                "batch": True,
+                "objective": archive.get("objective"),
+                "candidates_count": len(archive.get("candidates") or []),
+                "baseline": archive.get("baseline"),
+                "recommendation": archive.get("recommendation"),
+                "validation_summary": archive.get("validation_summary"),
+            })
+        return payload
+    if section in ("candidates", "validation"):
+        items = archive.get(section) if isinstance(archive.get(section), list) else []
+        total = len(items)
+        return {
+            "job_id": job_id,
+            "section": section,
+            "items": items[offset:offset + limit],
+            "total": total,
+            "next_offset": offset + limit if offset + limit < total else None,
         }
     if section == "equity":
         drawdown = {

@@ -14,6 +14,9 @@ from app.strategy import config
 from app.strategy.engine import StrategyEngine
 
 RULES_VERSION = "qd-0b88f90c-tsp-v1"
+# 研究回测默认显式关闭连亏冷却：当前研究引擎不支持模拟该风控，与其拒绝策略，
+# 不如在请求/证据中显式写入关闭覆盖，保证回测语义透明可复现。
+RESEARCH_COOLDOWN_DISABLED = {"cooldown_loss_streak": None, "cooldown_days": None}
 _NUMERIC = {"int", "float", "percent"}
 _ALIASES = {"integer": "int", "number": "float", "boolean": "bool", "enum": "select"}
 
@@ -166,8 +169,29 @@ def inferred_parameter_sources(domain: dict, request: dict) -> dict[str, dict[st
     return result
 
 
+def research_default_overrides(strategy) -> dict[str, Any]:
+    """Default research overrides: explicitly disable strategy-level loss cooldown."""
+    from app.backtest.engine import loss_cooldown_enabled
+
+    if loss_cooldown_enabled(
+        getattr(strategy, "cooldown_loss_streak", None),
+        getattr(strategy, "cooldown_days", None),
+    ):
+        return dict(RESEARCH_COOLDOWN_DISABLED)
+    return {}
+
+
 def describe_strategy_parameters(data_dir, engine, strategy_id: str) -> dict[str, Any]:
     """Shared projection for discovery and preflight; no strategy evaluation."""
+    from app.backtest.strategy import unsupported_backtest_reason
+
+    strategy = engine.get(strategy_id)
+    defaults = research_default_overrides(strategy)
     version = strategy_definition_version(data_dir, engine, strategy_id)
     return {"strategy_id": strategy_id, "strategy_version": version,
-            "parameter_domain": strategy_parameter_domain(data_dir, engine.get(strategy_id))}
+            "backtest_block_reason": (unsupported_backtest_reason(strategy, defaults)
+                                      or strategy.meta.get("backtest_block_reason")),
+            "research_default_overrides": defaults,
+            "cooldown_loss_streak": getattr(strategy, "cooldown_loss_streak", None),
+            "cooldown_days": getattr(strategy, "cooldown_days", None),
+            "parameter_domain": strategy_parameter_domain(data_dir, strategy)}

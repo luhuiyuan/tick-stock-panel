@@ -36,6 +36,8 @@ async def run(base: str, token: str) -> None:
                 path, query = '/inputs', args
             elif operation == 'strategy_parameters':
                 path = f"/strategies/{args['strategy_id']}/parameters"
+            elif operation == 'strategy_ranking':
+                path, query = '/strategies/ranking', args
             elif operation == 'factor_inputs':
                 method, path, body = 'POST', '/factor-inputs', args['pool_probe'] or {}
             elif operation == 'preflight':

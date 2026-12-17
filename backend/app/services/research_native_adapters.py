@@ -146,10 +146,15 @@ def _reopen_strategy(saved):
 
 
 def _matrix_candidate(strategy):
+    from app.backtest.strategy import unsupported_backtest_reason
+    from app.services.research_strategy_parameters import research_default_overrides
+
     return not (strategy.execution_backend != "matrix_native" or strategy.meta.get("research_only")
             or strategy.meta.get("performance_research") or strategy.meta.get("backtest_exploratory_param")
             or strategy.meta.get("scaled_execution")
-            or strategy.meta.get("backtest_block_reason") or strategy.regime_phases
+            or strategy.meta.get("backtest_block_reason")
+            or unsupported_backtest_reason(strategy, research_default_overrides(strategy))
+            or strategy.regime_phases
             or strategy.meta["id"] in {"overnight_tail_hold", "chan_center_range"})
 
 

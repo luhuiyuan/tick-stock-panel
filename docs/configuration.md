@@ -169,7 +169,7 @@ RESEARCH_TIMEOUT_SECONDS=120    # 拿到槽位后的研究执行时限
 
 ## 研究 MCP 网关（可选，公网可用）
 
-`RESEARCH_MCP_GATEWAY=true`（需同时 `RESEARCH_ENABLED=true`）会在面板**自身端口**上额外挂载一个 Streamable HTTP MCP 端点 `/mcp/research/v1`，工具面与 `tsp-research-mcp-server` 的 stdio 版完全一致（10 个工具）。它与 `api/research_mcp.py` 那个直接 TLS 的应用是两套入口：后者要求 `https` + 精确 `Host` + socket peer 白名单，部署在分享网关/反向代理后面时永远无法满足。
+`RESEARCH_MCP_GATEWAY=true`（需同时 `RESEARCH_ENABLED=true`）会在面板**自身端口**上额外挂载一个 Streamable HTTP MCP 端点 `/mcp/research/v1`，工具面与 `tsp-research-mcp-server` 的 stdio 版完全一致（12 个工具）。它与 `api/research_mcp.py` 那个直接 TLS 的应用是两套入口：后者要求 `https` + 精确 `Host` + socket peer 白名单，部署在分享网关/反向代理后面时永远无法满足。
 
 鉴权用研究凭据，两种载体都接受：
 

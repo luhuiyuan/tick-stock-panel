@@ -47,7 +47,7 @@ def _dispatch(tasks: ResearchTasks, operation: str, args: dict[str, Any]) -> dic
         return {'items': items, 'total': total}
     if operation == 'cancel':
         return {'accepted': tasks.cancel('', **args, **caller)}
-    if operation in {'list_inputs', 'strategy_parameters', 'factor_inputs', 'status', 'result', 'data_status'}:
+    if operation in {'list_inputs', 'strategy_parameters', 'strategy_ranking', 'factor_inputs', 'status', 'result', 'data_status'}:
         return getattr(tasks, operation)('', **args, **caller)
     raise RuntimeError('Unregistered research operation')
 

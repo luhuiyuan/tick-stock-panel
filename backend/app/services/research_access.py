@@ -10,7 +10,10 @@ from app.services.backtest_job_store import (
 from app.services.research_discovery import contract
 from app.services.research_plan import FrozenResearchPlan, ResearchPlanAdmission
 from app.services.research_backtest_admission import STRATEGY_PLAN_MODE, strategy_data_status
-from app.services.research_results import read_research_result_page, read_strategy_research_result
+from app.services.research_results import (
+    public_failure_detail, read_research_result_page, read_strategy_research_result,
+    strategy_failure_stop_reason,
+)
 
 
 def _research_identity(data_dir: Path, plaintext: str, *, client_ip: str | None, scope: str | None, charge: bool = True) -> tuple[str, list[str]]:
@@ -75,6 +78,8 @@ class ResearchTasks:
                 "preflight": may_submit, "submit": may_submit,
                 "status": True, "history": True, "result": True,
                 "data_status": True,
+                "strategy_ranking": self.backtest_admission is not None and callable(
+                    getattr(self.backtest_admission, "ranking", None)),
                 "cancel": "cancel:research" in scopes,
             },
             "execution_advertised": self.runner_ready is not None and may_submit,
@@ -122,6 +127,21 @@ class ResearchTasks:
         self._subject(token, client_ip, "read:research")
         return self._data_status()
 
+    def strategy_ranking(self, token: str, *, start: Any = None, end: Any = None,
+                         limit: int = 20, ensure: bool = False,
+                         objective: str = "sharpe", client_ip: str | None) -> dict[str, Any]:
+        subject, scopes = self._identity(token, client_ip, "read:research")
+        if ensure:
+            if "submit:research" not in scopes:
+                raise BacktestJobError("RESEARCH_FORBIDDEN", "凭据缺少研究提交权限")
+            if not self._can_submit():
+                raise BacktestJobError("RESEARCH_UNAVAILABLE", "研究提交尚未启用")
+        ranking = getattr(self.backtest_admission, "ranking", None)
+        if self.backtest_admission is None or not callable(ranking):
+            raise BacktestJobError("RESEARCH_UNAVAILABLE", "策略排名尚未启用")
+        return ranking(subject=subject, start=start, end=end, limit=limit,
+                       ensure=ensure, objective=objective)
+
     def preflight(self, token: str, request: dict[str, Any], *, client_ip: str | None):
         subject = self._subject(token, client_ip, "submit:research")
         if not self._can_submit():
@@ -153,16 +173,21 @@ class ResearchTasks:
         if row.get("kind") == MCP_RESEARCH_KIND:
             state = row["state"]
             stop_reason = {"cancelled": "RESEARCH_CANCELLED", "interrupted": "RESEARCH_INTERRUPTED"}.get(state)
+            failure_detail = None
             if state == "failed":
-                error = str(row.get("error") or "")
-                stop_reason = "PLAN_INPUT_DRIFT" if ("日K" in error or "数据已修正" in error) else "RESEARCH_EXECUTION_FAILED"
+                stop_reason = strategy_failure_stop_reason(row.get("error"))
+                failure_detail = public_failure_detail(row.get("error"))
             keys = ("id", "state", "created_at", "started_at", "finished_at", "duration_ms")
-            return {
+            calls = (row.get("config") or {}).get("evaluation_calls") if isinstance(row.get("config"), dict) else None
+            payload = {
                 **{k: row.get(k) for k in keys},
                 "progress": row.get("progress") or [],
                 "stop_reason": stop_reason,
-                "evaluation_calls": 1,
+                "evaluation_calls": calls if isinstance(calls, int) and calls > 0 else 1,
             }
+            if failure_detail:
+                payload["error"] = failure_detail
+            return payload
         status = {k: row[k] for k in ("id", "state", "created_at", "started_at", "finished_at")}
         error_code = {"cancelled": "RESEARCH_CANCELLED", "interrupted": "RESEARCH_INTERRUPTED"}.get(row["state"])
         if row["state"] == "failed":
