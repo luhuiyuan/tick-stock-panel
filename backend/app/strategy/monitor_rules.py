@@ -25,7 +25,7 @@ from app.strategy.intraday_signals import uses_intraday_signals
 
 # ── 常量 ────────────────────────────────────────────────
 ID_RE = re.compile(r"^[a-z0-9_]{1,40}$")
-RULE_TYPES = {"strategy", "signal", "price", "market", "ladder", "sector", "abnormal", "volume_delta", "date"}
+RULE_TYPES = {"strategy", "signal", "price", "market", "ladder", "sector", "abnormal", "volume_delta", "date", "rulebook"}
 SCOPES = {"symbols", "all", "sector", "watchlist_group"}
 LOGICS = {"and", "or"}
 DIRECTIONS = {"entry", "exit", "both"}
@@ -223,6 +223,14 @@ def validate(rule: dict) -> None:
                         raise ValueError(f"basic_filter.{key} 必须是正数字或 null")
                 else:
                     raise ValueError(f"basic_filter 不支持字段: {key}")
+    elif rule.get("type") == "rulebook":
+        # 规则池盘中信号: 无需自定义条件与标的, 固定作用于最新每日清单的入池股票
+        if rule.get("asset_type", "stock") != "stock":
+            raise ValueError("规则池信号监控仅支持个股")
+        if rule.get("scope", "all") != "all":
+            raise ValueError("规则池信号监控固定监控最新规则池, 不支持自定义作用范围")
+        if rule.get("conditions"):
+            raise ValueError("规则池信号监控由规则库买入信号驱动, 不支持自定义 conditions")
     elif rule.get("type") == "date":
         # 日期提醒: 纯日历, 锚定标的 (scope=symbols) 避免无对象的空提醒
         remind = rule.get("remind_date")
@@ -301,7 +309,7 @@ def normalize(rule: dict) -> dict:
     r.setdefault("enabled", True)
     r.setdefault("asset_type", "stock")
     # sector/abnormal 默认全市场 (sector 随后强制 all; abnormal 支持指定标的)
-    r.setdefault("scope", "all" if r.get("type") in {"sector", "abnormal", "volume_delta"} else "symbols")
+    r.setdefault("scope", "all" if r.get("type") in {"sector", "abnormal", "volume_delta", "rulebook"} else "symbols")
     r.setdefault("symbols", [])
     r.setdefault("group_id", None)
     # watchlist_group 作用域: 成员动态来自分组, symbols 不参与; 其他作用域清掉残留 group_id
@@ -350,6 +358,14 @@ def normalize(rule: dict) -> dict:
         r["scope"] = "all"
         r["symbols"] = []
         r["group_id"] = None
+    if r.get("type") == "rulebook":
+        r["scope"] = "all"
+        r["asset_type"] = "stock"
+        r["symbols"] = []
+        r["group_id"] = None
+        r["conditions"] = []
+        if r.get("cooldown_seconds") is None:
+            r["cooldown_seconds"] = 1800
     # date 专属默认字段 (日期提醒): 纯日历窗口, 无行情条件, 每天至多一次
     if r.get("type") == "date":
         r["conditions"] = []

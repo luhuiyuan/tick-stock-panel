@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, BarChart3, Building2, ChartNoAxesCombined, Check, ChevronDown, ChevronUp, Eraser, Layers3, ListPlus, Plus, RadioTower, Save, Search, Siren, Tags, TrendingUp, Waypoints, X } from 'lucide-react'
+import { Activity, BarChart3, Building2, ChartNoAxesCombined, Check, ChevronDown, ChevronUp, Eraser, Layers3, ListChecks, ListPlus, Plus, RadioTower, Save, Search, Siren, Tags, TrendingUp, Waypoints, X } from 'lucide-react'
 import { api, genRuleId, type MonitorRule, type MonitorCondition, type SectorKind, type SectorMonitorTarget, type StrategyNotifyEvent } from '@/lib/api'
 import { DEFAULT_STRATEGY_NOTIFY_EVENTS, LEGACY_STRATEGY_NOTIFY_EVENTS, STRATEGY_NOTIFY_EVENT_OPTIONS } from '@/lib/strategyMonitorEvents'
 import { QK } from '@/lib/queryKeys'
@@ -25,7 +25,7 @@ interface Props {
 }
 
 const TYPE_DEFAULT_NAME: Record<string, string> = {
-  signal: '信号监控', price: '价格监控', market: '市场异动监控', strategy: '策略监控', sector: '板块监控', abnormal: '异动监控', volume_delta: '轮询放量监控',
+  signal: '信号监控', price: '价格监控', market: '市场异动监控', strategy: '策略监控', sector: '板块监控', abnormal: '异动监控', volume_delta: '轮询放量监控', rulebook: '规则池信号监控',
 }
 
 const TYPE_ICONS = {
@@ -36,6 +36,7 @@ const TYPE_ICONS = {
   sector: Layers3,
   abnormal: Siren,
   volume_delta: BarChart3,
+  rulebook: ListChecks,
 }
 
 const SECTOR_KIND_OPTIONS: Array<{ key: SectorKind; label: string; icon: typeof ChartNoAxesCombined }> = [
@@ -215,6 +216,14 @@ export function RuleEditor({ rule, preset, simple, onClose, onSaved }: Props) {
         if ((d.threshold_pct ?? 0) < 1 || (d.threshold_pct ?? 0) > 150) {
           throw new Error('接近度阈值必须在 1 到 150 之间 (70=边缘, 100=已触发)')
         }
+      } else if (d.type === 'rulebook') {
+        delete d.score_min
+        delete d.score_max
+        delete d.notify_events
+        d.asset_type = 'stock'
+        d.scope = 'all'
+        d.symbols = []
+        d.conditions = []
       } else if (d.type === 'volume_delta') {
         delete d.score_min
         delete d.score_max
@@ -411,7 +420,9 @@ export function RuleEditor({ rule, preset, simple, onClose, onSaved }: Props) {
   // 指数: 监控类型仅 signal/price (无涨跌停/策略/封单语义)
   // date: 由「持仓提醒」页 (批次派生) 生成, 监控中心不手工创建
   const visibleTypes = (options.data?.types ?? []).filter(
-    t => t.key !== 'date' && (assetType !== 'index' || t.key === 'signal' || t.key === 'price'),
+    t => t.key !== 'date'
+      && !(t.key === 'rulebook' && assetType !== 'stock')
+      && (assetType !== 'index' || t.key === 'signal' || t.key === 'price'),
   )
   // 指数: 作用范围仅 symbols (无全市场/板块语义); ETF: 不支持自选分组 (分组为个股)
   const visibleScopes = (options.data?.scopes ?? []).filter(
@@ -559,7 +570,7 @@ export function RuleEditor({ rule, preset, simple, onClose, onSaved }: Props) {
       </div>
 
       {/* 资产类型: 股票 / ETF / 指数 (个股极简模式不显示; 板块/异动仅个股) */}
-      {!simple && draft.type !== 'sector' && draft.type !== 'abnormal' && (
+      {!simple && draft.type !== 'sector' && draft.type !== 'abnormal' && draft.type !== 'rulebook' && (
         <div className="space-y-1.5">
           <span className="text-[11px] text-muted">资产类型</span>
           <div className="inline-flex h-9 rounded-btn border border-border overflow-hidden">
@@ -612,11 +623,11 @@ export function RuleEditor({ rule, preset, simple, onClose, onSaved }: Props) {
                     ...d,
                     type,
                     // 轮询放量依赖全市场股票快照, 仅支持个股
-                    asset_type: type === 'volume_delta' ? 'stock' : d.asset_type,
+                    asset_type: type === 'volume_delta' || type === 'rulebook' ? 'stock' : d.asset_type,
                     notify_events: type === 'strategy'
                       ? [...(d.notify_events ?? DEFAULT_STRATEGY_NOTIFY_EVENTS)]
                       : undefined,
-                    scope: type === 'sector' || type === 'abnormal' || type === 'volume_delta'
+                    scope: type === 'sector' || type === 'abnormal' || type === 'volume_delta' || type === 'rulebook'
                       ? 'all'
                       : type === 'strategy' && d.scope === 'symbols' && d.symbols.length === 0 ? 'all' : d.scope,
                     // 轮询放量: 冷却期默认 300s (持续放量会连续多轮达标); 切走时还原 3600
@@ -1040,8 +1051,17 @@ export function RuleEditor({ rule, preset, simple, onClose, onSaved }: Props) {
         </div>
       )}
 
+      {draft.type === 'rulebook' && (
+        <div className="space-y-2 rounded-btn border border-border/60 bg-base px-3 py-2.5">
+          <div className="text-[11px] text-secondary">监控范围固定为「最新每日清单」的入池股票，不盯全市场。</div>
+          <div className="text-[10px] leading-relaxed text-muted">
+            盘中实时行情与本地日线拼出当日 K 线，按当前生效的买入信号加权求和，达到规则库「买入加权阈值」时触发告警；触发条件与阈值在「规则库」页面维护，此处只需启用本规则。
+          </div>
+        </div>
+      )}
+
       {/* 作用范围 */}
-      {draft.type !== 'sector' && <div className="space-y-2">
+      {draft.type !== 'sector' && draft.type !== 'rulebook' && <div className="space-y-2">
         <span className="text-[11px] text-muted">作用范围</span>
         <div className="flex items-start gap-1.5">
           <select value={draft.scope} onChange={e => setDraft(d => ({ ...d, scope: e.target.value as MonitorRule['scope'] }))} className="h-7 w-32 shrink-0 rounded border border-border bg-base px-2 text-[11px] text-foreground">
@@ -1251,7 +1271,7 @@ export function RuleEditor({ rule, preset, simple, onClose, onSaved }: Props) {
       </div>}
 
       {/* 触发条件 (非 strategy) */}
-      {draft.type !== 'strategy' && draft.type !== 'sector' && draft.type !== 'abnormal' && draft.type !== 'volume_delta' && (
+      {draft.type !== 'strategy' && draft.type !== 'sector' && draft.type !== 'abnormal' && draft.type !== 'volume_delta' && draft.type !== 'rulebook' && (
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-[11px] text-muted">触发条件</span>

@@ -196,6 +196,14 @@ export const QK = {
   extDataSchemaAll:     ['ext-data-schema-all'] as const,
   tableSchema:          (table: string) => ['table-schema', table] as const,
 
+  // Global Rulebook (全局规则库)
+  rulebookOverview:     ['rulebook', 'overview'] as const,
+  rulebookFields:       ['rulebook', 'fields'] as const,
+  rulebookRules:        (status: string, type: string) => ['rulebook', 'rules', status, type] as const,
+  rulebookCandidates:   (status: string, source: string) => ['rulebook', 'candidates', status, source] as const,
+  rulebookDaily:        (date: string, sortBy: string, reason: string) => ['rulebook', 'daily', date, sortBy, reason] as const,
+  rulebookVersions:     ['rulebook', 'versions'] as const,
+  rulebookPortfolio:    ['rulebook', 'portfolio'] as const,
   // Custom Signals
   customSignals:        ['custom-signals'] as const,
   customSignalsOptions: ['custom-signals-options'] as const,

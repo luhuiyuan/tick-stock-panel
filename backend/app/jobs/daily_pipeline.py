@@ -1485,6 +1485,38 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
             repo.refresh_cache()
         return result
 
+    # 全局规则库：交易日盘后生成每日清单；每月最后一个交易日收盘后执行权重评估与调优。
+    def _rulebook_daily_job():
+        app_state = _get_app_state()
+        if app_state is None:
+            return
+        try:
+            from app.rulebook.daily import run_daily
+            run_daily(app_state.repo.store.data_dir)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("rulebook 每日清单生成失败: %s", e)
+
+    def _rulebook_monthly_job():
+        app_state = _get_app_state()
+        if app_state is None:
+            return
+        try:
+            from app.rulebook.service import RulebookService
+            RulebookService(app_state.repo.store.data_dir).run_evolution(trigger="monthly")
+        except Exception as e:  # noqa: BLE001
+            logger.warning("rulebook 月末权重评估失败: %s", e)
+
+    scheduler.add_job(
+        _rulebook_daily_job,
+        trigger=CronTrigger(day_of_week="mon-fri", hour=15, minute=45, timezone="Asia/Shanghai"),
+        id="rulebook_daily_list", misfire_grace_time=3600, replace_existing=True,
+    )
+    scheduler.add_job(
+        _rulebook_monthly_job,
+        trigger=CronTrigger(day="last", hour=15, minute=50, timezone="Asia/Shanghai"),
+        id="rulebook_monthly_evolution", misfire_grace_time=7200, replace_existing=True,
+    )
+
     scheduler.add_job(
         lambda: _scheduled_pipeline_task(_pipeline_then_refresh),
         trigger=CronTrigger(day_of_week="mon-fri",

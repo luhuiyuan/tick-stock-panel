@@ -53,7 +53,13 @@ def _dispatch(tasks: ResearchTasks, operation: str, args: dict[str, Any], client
         return {'accepted': tasks.cancel('', **args, **caller)}
     if operation == 'release':
         return tasks.release('', **args, **caller)
-    if operation in {'list_inputs', 'strategy_parameters', 'strategy_ranking', 'factor_inputs', 'status', 'result', 'data_status', 'evolution_guide'}:
+    if operation == 'rulebook_submit_candidate':
+        return tasks.rulebook_submit_candidate('', rule=args.get('rule'), **caller)
+    if operation in {
+        'list_inputs', 'strategy_parameters', 'strategy_ranking', 'factor_inputs', 'status', 'result',
+        'data_status', 'evolution_guide', 'rulebook_overview', 'rulebook_fields', 'rulebook_rules',
+        'rulebook_candidates', 'rulebook_candidate', 'rulebook_daily', 'rulebook_portfolio',
+    }:
         return getattr(tasks, operation)('', **args, **caller)
     raise RuntimeError('Unregistered research operation')
 

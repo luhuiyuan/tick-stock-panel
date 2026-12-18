@@ -46,7 +46,10 @@ def sync_reference_if_selected(data_dir: Path, trade_day: date | None = None) ->
     if block_on:
         _write(root / "block.parquet", provider.get_blocks())
     if industry_on:
-        _write(root / "industry.parquet", provider.get_industries())
+        industries = provider.get_industries()
+        _write(root / "industry.parquet", industries)
+        # 每日归档当前行业快照，供规则库模拟组合/实盘按日使用
+        _write(root / "industry_history" / f"date={day.isoformat()}" / "industry.parquet", industries)
     if margin_on:
         _write(root / "margin" / f"{day.isoformat()}.parquet", provider.get_margin(day))
     if bond_on:
@@ -81,5 +84,6 @@ def _write(path: Path, frame: pl.DataFrame) -> None:
     if frame.is_empty():
         logger.info("qatdx 旁路空数据，不写 %s", path)
         return
+    path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_parquet(frame, path)
     logger.info("qatdx 旁路写入 %s (%d 行)", path, frame.height)

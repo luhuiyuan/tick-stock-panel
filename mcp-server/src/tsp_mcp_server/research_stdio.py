@@ -60,6 +60,22 @@ async def run(base: str, token: str, client_name: str) -> None:
                 method, body = 'POST', args
             elif operation == 'history':
                 query = args
+            elif operation == 'rulebook_overview':
+                path = '/rulebook/overview'
+            elif operation == 'rulebook_fields':
+                path = '/rulebook/fields'
+            elif operation == 'rulebook_portfolio':
+                path = '/rulebook/portfolio'
+            elif operation == 'rulebook_rules':
+                path, query = '/rulebook/rules', args
+            elif operation == 'rulebook_candidates':
+                path, query = '/rulebook/candidates', args
+            elif operation == 'rulebook_candidate':
+                path = f"/rulebook/candidates/{args['candidate_id']}"
+            elif operation == 'rulebook_daily':
+                path, query = '/rulebook/daily', args
+            elif operation == 'rulebook_submit_candidate':
+                method, path, body = 'POST', '/rulebook/candidates', args
             else:
                 path += '/' + args.pop('job_id')
                 if operation == 'result':

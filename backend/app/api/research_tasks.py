@@ -172,6 +172,51 @@ def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], st
         token, source, client = caller
         return {"accepted": invoke(tasks.cancel, token, job_id, client_ip=source, client=client)}
 
+    # ── 规则库扩展（只读 + 候选提交） ──
+    @router.get("/rulebook/overview")
+    def rulebook_overview(caller: caller_dep):
+        token, source, client = caller
+        return invoke(tasks.rulebook_overview, token, client_ip=source, client=client)
+
+    @router.get("/rulebook/fields")
+    def rulebook_fields(caller: caller_dep):
+        token, source, client = caller
+        return invoke(tasks.rulebook_fields, token, client_ip=source, client=client)
+
+    @router.get("/rulebook/rules")
+    def rulebook_rules(caller: caller_dep, status: str | None = None, type: str | None = None):
+        token, source, client = caller
+        return invoke(tasks.rulebook_rules, token, status=status, type=type, client_ip=source, client=client)
+
+    @router.get("/rulebook/candidates")
+    def rulebook_candidates(caller: caller_dep, status: str | None = None, source_filter: str | None = Query(None, alias="source")):
+        token, source, client = caller
+        return invoke(tasks.rulebook_candidates, token, status=status, source=source_filter,
+                      client_ip=source, client=client)
+
+    @router.post("/rulebook/candidates")
+    def rulebook_submit_candidate(body: dict[str, Any], caller: caller_dep):
+        token, source, client = caller
+        rule = body.get("rule") if isinstance(body.get("rule"), dict) else body
+        return invoke(tasks.rulebook_submit_candidate, token, rule, client_ip=source, client=client)
+
+    @router.get("/rulebook/candidates/{candidate_id}")
+    def rulebook_candidate(candidate_id: str, caller: caller_dep):
+        token, source, client = caller
+        return invoke(tasks.rulebook_candidate, token, candidate_id, client_ip=source, client=client)
+
+    @router.get("/rulebook/daily")
+    def rulebook_daily(caller: caller_dep, date: str | None = None, sort_by: str | None = None,
+                       reason: str | None = None):
+        token, source, client = caller
+        return invoke(tasks.rulebook_daily, token, date=date, sort_by=sort_by, reason=reason,
+                      client_ip=source, client=client)
+
+    @router.get("/rulebook/portfolio")
+    def rulebook_portfolio(caller: caller_dep):
+        token, source, client = caller
+        return invoke(tasks.rulebook_portfolio, token, client_ip=source, client=client)
+
     return router
 
 
