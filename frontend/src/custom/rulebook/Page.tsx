@@ -738,7 +738,7 @@ function CandidatesTab({ onChanged }: { onChanged: () => void }) {
         准入流程：候选提交 → 未来函数/数据范围静态检查 → 单规则独立统计（开发窗）→ 组合体系复核 → 最近 6 个月留出样本外验证 → 人工确认生效。累计尝试次数越多，显著性门槛越严；未确认候选不参与每日选股与模拟交易。
       </div>
       {list.isLoading && <Skeleton h="h-32" />}
-      {!list.isLoading && candidates.length === 0 && <EmptyBox title="没有候选规则或信号" desc="可在「规则与信号库」点击“新建候选规则 / 信号”提交；对话转写与 MCP 入口在第二期接入。" />}
+      {!list.isLoading && candidates.length === 0 && <EmptyBox title="没有候选规则或信号" desc="可点击上方「新建候选规则 / 信号」手动提交，或点击「文字转写策略」粘贴描述生成候选；Claude Code / Codex 可通过 MCP 的 rulebook_submit_candidate 提交候选。" />}
       <div className="space-y-2.5">
         {candidates.map(c => (
           <div key={c.candidate_id} className="rounded-card border border-border bg-surface/70 p-3">
