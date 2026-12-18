@@ -1,8 +1,11 @@
 """全局规则库编排：生命周期、候选评估、月度调权、版本与回滚。"""
 from __future__ import annotations
 
+import json
 import logging
 import math
+import os
+import threading
 import uuid
 from copy import deepcopy
 from datetime import date, timedelta
@@ -41,6 +44,7 @@ from app.rulebook.streaming import (
 )
 
 logger = logging.getLogger(__name__)
+_STATUS_CACHE_LOCK = threading.Lock()
 
 
 def _parse_day(v: str | date | None) -> date | None:
@@ -174,7 +178,8 @@ def slim_eval_panel(panel: pl.DataFrame, rules: list[dict], horizons: list[int])
     """裁剪评估/组合复核所需的最少列，控制全市场 5 年面板的峰值内存。"""
     if panel.is_empty():
         return panel
-    cols = {"symbol", "date", "open", "high", "low", "close", "raw_close",
+    cols = {"symbol", "date", "open", "high", "low", "close",
+            "raw_open", "raw_high", "raw_low", "raw_close",
             "one_word_limit_up", "avg_amount_5d"}
     cols |= _condition_fields(rules)
     cols |= {f"fwd_{h}" for h in horizons}
@@ -290,7 +295,7 @@ class RulebookService:
             items = [c for c in items if (c.get("rule") or {}).get("source") == source]
         return list(reversed(items))
 
-    def submit_candidate(self, payload: dict, source: str | None = None) -> dict:
+    def submit_candidate(self, payload: dict, source: str | None = None, *, background: bool = False) -> dict:
         rule_raw = deepcopy(payload.get("rule") if isinstance(payload.get("rule"), dict) else payload)
         if source:
             rule_raw["source"] = source
@@ -334,6 +339,21 @@ class RulebookService:
             items = self.store.load_candidates()
             items.append(candidate)
             self.store.save_candidates(items)
+        if background:
+            # MCP 等短超时调用方：立即返回 pending_eval，后台完成单规则统计与组合复核
+            self.store.append_audit({
+                "ts": now_iso(), "action": "submit_candidate", "rule_id": normalized["id"],
+                "candidate_id": candidate["candidate_id"], "source": normalized["source"],
+                "status": candidate["status"], "passed": None, "reasons": [],
+            })
+            t = threading.Thread(
+                target=self._evaluate_candidate_safely,
+                args=(candidate["candidate_id"],),
+                name=f"rulebook-eval-{candidate['candidate_id']}",
+                daemon=True,
+            )
+            t.start()
+            return candidate
         result = self.evaluate_candidate(candidate["candidate_id"])
         self.store.append_audit({
             "ts": now_iso(), "action": "submit_candidate", "rule_id": normalized["id"],
@@ -343,101 +363,125 @@ class RulebookService:
         })
         return result
 
-    def evaluate_candidate(self, candidate_id: str) -> dict:
+    def _evaluate_candidate_safely(self, candidate_id: str) -> None:
+        try:
+            self.evaluate_candidate(candidate_id)
+        except Exception as e:
+            logger.exception("rulebook background candidate evaluation failed: %s", candidate_id)
+            self._finish_candidate_eval(candidate_id, {
+                "status": "rejected", "passed": False, "evaluated_at": now_iso(),
+                "reasons": [f"后台评估异常: {e}"], "evaluation_error": f"后台评估异常: {e}",
+            })
+
+    def _finish_candidate_eval(self, candidate_id: str, updates: dict) -> dict:
         with self.store.lock:
             items = self.store.load_candidates()
             cand = next((c for c in items if c["candidate_id"] == candidate_id), None)
             if cand is None:
                 raise KeyError(candidate_id)
-            rule = cand["rule"]
+            cand.update(updates)
+            self.store.save_candidates(items)
+            result = deepcopy(cand)
+            self.store.append_audit({
+                "ts": now_iso(), "action": "evaluate_candidate",
+                "rule_id": (result.get("rule") or {}).get("id"),
+                "candidate_id": candidate_id, "source": result.get("source"),
+                "status": result.get("status"), "passed": result.get("passed"),
+                "reasons": result.get("reasons") or [],
+            })
+            return result
+
+    def evaluate_candidate(self, candidate_id: str) -> dict:
+        # 只在读取/写入候选与规则快照时短暂持锁；分块统计与组合复核在锁外执行，
+        # 避免数分钟的全市场评估阻塞所有 /api/rulebook 读写接口。
+        with self.store.lock:
+            items = self.store.load_candidates()
+            cand = next((c for c in items if c["candidate_id"] == candidate_id), None)
+            if cand is None:
+                raise KeyError(candidate_id)
+            rule = deepcopy(cand["rule"])
             cfg = self.store.load_settings()
             attempts = self.store.record_attempt(cand.get("variant_hash") or variant_hash(rule))
             total_attempts = int(attempts.get("total", 1))
-            horizons = list(cfg.get("horizons", [1, 5, 10, 20]))
-            all_dates = list_trading_dates(self.data_dir)
             active_rules = self.store.list_rules(include_all=False)
-            if not all_dates:
-                cand.update({
-                    "status": "rejected", "passed": False,
-                    "evaluated_at": now_iso(),
-                    "reasons": ["本地日线数据不足或为空，请先回补 QAtdx 历史行情"],
-                    "metrics": None, "holdout_metrics": None,
-                    "thresholds": {"required_t": required_t_threshold(cfg, total_attempts), "total_attempts": total_attempts},
-                })
-                self.store.save_candidates(items)
-                return cand
-            max_date = all_dates[-1]
-            eval_start = max(all_dates[0], max_date - timedelta(days=int(int(cfg.get("eval_years", 5)) * 365.25)))
-            offset = int(cfg.get("mature_offset", 5))
-            eval_end = _shift_mature_end(all_dates, offset) or max_date
-            if eval_end <= eval_start:
-                eval_end = max_date
-            dev_end, hold_start = _holdout_split(all_dates, eval_end, int(cfg.get("holdout_months", 6)))
-            hold_start = max(hold_start, eval_start)
-            dev_end = max(dev_end, eval_start)
-            horizon = int(cfg.get("default_hold_days", 5))
-            dv = data_version_for_range(self.data_dir, eval_start, eval_end)
-            window_dates = [d for d in all_dates if eval_start <= d <= eval_end]
-            acc_dev = RuleStatsAccumulator(rule, cfg, start=eval_start, end=dev_end, horizon=horizon)
-            acc_hold = RuleStatsAccumulator(rule, cfg, start=hold_start, end=eval_end, horizon=horizon)
-            corr_acc = HitCorrelationAccumulator(rule, active_rules, eval_start, eval_end, cfg)
-            eval_rules = [rule, *active_rules]
-            try:
-                for _cs, _ce, chunk in iter_feature_chunks(self.data_dir, eval_rules, window_dates, horizons=horizons):
-                    acc_dev.add(chunk)
-                    acc_hold.add(chunk)
-                    corr_acc.add(chunk)
-                    del chunk
-            except Exception as e:
-                logger.exception("rulebook chunked evaluate failed")
-                cand.update({
-                    "status": "rejected", "passed": False,
-                    "evaluated_at": now_iso(),
-                    "reasons": [f"分块评估失败: {e}"],
-                    "metrics": None, "holdout_metrics": None,
-                    "thresholds": {"required_t": required_t_threshold(cfg, total_attempts), "total_attempts": total_attempts},
-                    "evaluation_error": f"分块评估失败: {e}",
-                })
-                self.store.save_candidates(items)
-                return cand
-            metrics = acc_dev.finalize()
-            holdout = acc_hold.finalize()
-            try:
-                portfolio_review = run_portfolio_review_streaming(
-                    self.data_dir, rule, active_rules, cfg,
-                    start=eval_start, end=dev_end,
-                )
-            except Exception as e:
-                logger.exception("rulebook portfolio review failed")
-                portfolio_review = {"status": "skipped", "reason": f"组合回测复核异常: {e}", "metrics": {}}
-            passed, reasons, thresholds = judge_candidate(
-                rule, metrics, holdout, cfg, total_attempts, portfolio=portfolio_review,
-            )
-            corr_val, corr_with = corr_acc.result()
-            if corr_val is not None and corr_val >= float(cfg.get("correlation_threshold", 0.85)):
-                passed = False
-                reasons = [*list(reasons), f"与已生效规则 {corr_with} 命中序列高度相关({corr_val:.2f})，需合并或只保留更优者"]
-            active_hashes = {variant_hash(r): r["id"] for r in self.store.list_rules(include_all=False)}
-            if cand.get("variant_hash") in active_hashes:
-                passed = False
-                reasons = [*reasons, f"与已生效规则 {active_hashes[cand['variant_hash']]} 定义相同（变体重复）"]
-            cand.update({
-                "metrics": metrics,
-                "holdout_metrics": holdout,
-                "portfolio_review": portfolio_review,
-                "data_version": dv,
-                "thresholds": thresholds,
-                "passed": passed,
-                "reasons": reasons if not passed else [],
-                "correlation": {"max_corr": corr_val, "with_rule": corr_with},
-                "status": "pending_confirm" if passed else "rejected",
-                "evaluated_at": now_iso(),
-                "eval_window": {"start": str(eval_start), "dev_end": str(dev_end), "holdout_start": str(hold_start),
-                                "end": str(eval_end), "data_end": str(max_date), "mature_offset": offset,
-                                "data_version": dv},
-            })
+            cand["status"] = "evaluating"
             self.store.save_candidates(items)
-            return cand
+        horizons = list(cfg.get("horizons", [1, 5, 10, 20]))
+        all_dates = list_trading_dates(self.data_dir)
+        thresholds_base = {"required_t": required_t_threshold(cfg, total_attempts), "total_attempts": total_attempts}
+        if not all_dates:
+            return self._finish_candidate_eval(candidate_id, {
+                "status": "rejected", "passed": False, "evaluated_at": now_iso(),
+                "reasons": ["本地日线数据不足或为空，请先回补 QAtdx 历史行情"],
+                "metrics": None, "holdout_metrics": None, "thresholds": thresholds_base,
+            })
+        max_date = all_dates[-1]
+        eval_start = max(all_dates[0], max_date - timedelta(days=int(int(cfg.get("eval_years", 5)) * 365.25)))
+        offset = int(cfg.get("mature_offset", 5))
+        eval_end = _shift_mature_end(all_dates, offset) or max_date
+        if eval_end <= eval_start:
+            eval_end = max_date
+        dev_end, hold_start = _holdout_split(all_dates, eval_end, int(cfg.get("holdout_months", 6)))
+        hold_start = max(hold_start, eval_start)
+        dev_end = max(dev_end, eval_start)
+        horizon = int(cfg.get("default_hold_days", 5))
+        dv = data_version_for_range(self.data_dir, eval_start, eval_end)
+        window_dates = [d for d in all_dates if eval_start <= d <= eval_end]
+        acc_dev = RuleStatsAccumulator(rule, cfg, start=eval_start, end=dev_end, horizon=horizon)
+        acc_hold = RuleStatsAccumulator(rule, cfg, start=hold_start, end=eval_end, horizon=horizon)
+        corr_acc = HitCorrelationAccumulator(rule, active_rules, eval_start, eval_end, cfg)
+        eval_rules = [rule, *active_rules]
+        try:
+            for _cs, _ce, chunk in iter_feature_chunks(self.data_dir, eval_rules, window_dates, horizons=horizons):
+                acc_dev.add(chunk)
+                acc_hold.add(chunk)
+                corr_acc.add(chunk)
+                del chunk
+        except Exception as e:
+            logger.exception("rulebook chunked evaluate failed")
+            return self._finish_candidate_eval(candidate_id, {
+                "status": "rejected", "passed": False, "evaluated_at": now_iso(),
+                "reasons": [f"分块评估失败: {e}"],
+                "metrics": None, "holdout_metrics": None, "thresholds": thresholds_base,
+                "evaluation_error": f"分块评估失败: {e}",
+            })
+        metrics = acc_dev.finalize()
+        holdout = acc_hold.finalize()
+        try:
+            portfolio_review = run_portfolio_review_streaming(
+                self.data_dir, rule, active_rules, cfg,
+                start=eval_start, end=dev_end,
+            )
+        except Exception as e:
+            logger.exception("rulebook portfolio review failed")
+            portfolio_review = {"status": "skipped", "reason": f"组合回测复核异常: {e}", "metrics": {}}
+        passed, reasons, thresholds = judge_candidate(
+            rule, metrics, holdout, cfg, total_attempts, portfolio=portfolio_review,
+        )
+        corr_val, corr_with = corr_acc.result()
+        if corr_val is not None and corr_val >= float(cfg.get("correlation_threshold", 0.85)):
+            passed = False
+            reasons = [*list(reasons), f"与已生效规则 {corr_with} 命中序列高度相关({corr_val:.2f})，需合并或只保留更优者"]
+        active_hashes = {variant_hash(r): r["id"] for r in active_rules}
+        current_vhash = cand.get("variant_hash") or variant_hash(rule)
+        if current_vhash in active_hashes:
+            passed = False
+            reasons = [*reasons, f"与已生效规则 {active_hashes[current_vhash]} 定义相同（变体重复）"]
+        return self._finish_candidate_eval(candidate_id, {
+            "metrics": metrics,
+            "holdout_metrics": holdout,
+            "portfolio_review": portfolio_review,
+            "data_version": dv,
+            "thresholds": thresholds,
+            "passed": passed,
+            "reasons": reasons if not passed else [],
+            "correlation": {"max_corr": corr_val, "with_rule": corr_with},
+            "status": "pending_confirm" if passed else "rejected",
+            "evaluated_at": now_iso(),
+            "eval_window": {"start": str(eval_start), "dev_end": str(dev_end), "holdout_start": str(hold_start),
+                            "end": str(eval_end), "data_end": str(max_date), "mature_offset": offset,
+                            "data_version": dv},
+        })
 
     def confirm_candidate(self, candidate_id: str) -> dict:
         with self.store.lock:
@@ -520,182 +564,183 @@ class RulebookService:
         as_of_day = _parse_day(as_of)
         with self.store.lock:
             state = self.store.load_rules_state()
-            rules = state["rules"]
-            active = [r for r in rules if r.get("status") == "active"]
-            if not active:
-                raise ValueError("没有生效规则可评估")
-            horizons = list(cfg.get("horizons", [1, 5, 10, 20]))
-            all_dates = list_trading_dates(self.data_dir)
-            if as_of_day is not None:
-                all_dates = [d for d in all_dates if d <= as_of_day]
-            if not all_dates:
-                raise ValueError("本地日线数据不足，无法执行月度评估")
-            max_date = all_dates[-1]
-            eval_end = _shift_mature_end(all_dates, int(cfg.get("mature_offset", 5))) or max_date
-            usable_dates = [d for d in all_dates if d <= eval_end]
-            main_w = int(cfg.get("main_window", 60))
-            aux_w = int(cfg.get("aux_window", 20))
-            if not usable_dates:
-                raise ValueError("没有满足持有期成熟条件的交易日")
-            main_start = usable_dates[-main_w] if len(usable_dates) >= main_w else usable_dates[0]
-            aux_start = usable_dates[-aux_w] if len(usable_dates) >= aux_w else usable_dates[0]
-            horizon = int(cfg.get("default_hold_days", 5))
-            min_monthly = int(cfg.get("min_monthly_samples", 10))
-            rows: list[dict] = []
-            evals: dict[str, tuple[dict, dict]] = {}
-            # 分块加载并增量累计（仅需最近约 60 个交易日的评估窗口与预热）
-            active_rules = [r for r in active if r.get("type") != "risk_sell"]
-            main_acc = {r["id"]: RuleStatsAccumulator(r, cfg, start=main_start, end=eval_end, horizon=horizon) for r in active_rules}
-            aux_acc = {r["id"]: RuleStatsAccumulator(r, cfg, start=aux_start, end=eval_end, horizon=horizon) for r in active_rules}
-            window_dates = [d for d in all_dates if main_start <= d <= eval_end]
-            for _cs, _ce, chunk in iter_feature_chunks(self.data_dir, active_rules, window_dates, horizons=horizons):
-                for r in active_rules:
-                    main_acc[r["id"]].add(chunk)
-                    aux_acc[r["id"]].add(chunk)
-                del chunk
-            # 1) 单条独立评估
-            for r in active:
-                if r.get("type") == "risk_sell":
-                    continue
-                m_main = main_acc[r["id"]].finalize()
-                m_aux = aux_acc[r["id"]].finalize()
-                evals[r["id"]] = (m_main, m_aux)
-                if r.get("type") == "hard_rule" or r.get("type") == "soft_rule":
-                    primary = m_main.get("discrimination")
-                else:
-                    primary = m_main.get("primary_return")
-                r["_primary"] = primary
-                r["_samples"] = int(m_main.get("sample_count") or 0)
-                r["_aux_primary"] = (m_aux.get("discrimination") if r.get("type") in ("hard_rule", "soft_rule") else m_aux.get("primary_return"))
-                r["_metrics"] = m_main
-            # 2) 分组排名
-            for group_types in (("soft_rule",), ("buy_signal", "sell_signal")):
-                members = [r for r in active if r.get("type") in group_types]
-                eligible = [r for r in members if r["_samples"] >= min_monthly and r["_primary"] is not None]
-                eligible.sort(key=lambda r: (r["_primary"] if r["_primary"] is not None else -1e9), reverse=True)
-                n = len(eligible)
-                n_top = max(1, math.ceil(n * float(cfg.get("top_pct", 0.3)))) if n else 0
-                n_bot = max(1, math.ceil(n * float(cfg.get("bottom_pct", 0.3)))) if n else 0
-                for idx, r in enumerate(eligible):
-                    rank = idx + 1
-                    primary = r["_primary"]
-                    in_top = idx < n_top
-                    in_bot = idx >= max(0, n - n_bot)
-                    direction = "hold"
-                    if in_top and primary is not None and primary > 0:
-                        direction = "up"
-                    elif in_bot and primary is not None and primary < 0:
-                        direction = "down"
-                    evo = dict(r.get("evolution") or {})
-                    before = float(r.get("weight", WEIGHT_INIT))
-                    action = "hold"
-                    reason = ""
-                    # 连续同向确认
-                    if direction in ("up", "down"):
-                        if evo.get("streak_dir") == direction:
-                            evo["streak_count"] = int(evo.get("streak_count", 0)) + 1
-                        else:
-                            evo["streak_dir"] = direction
-                            evo["streak_count"] = 1
-                        if evo["streak_count"] >= int(cfg.get("confirm_months", 2)):
-                            delta = WEIGHT_STEP if direction == "up" else -WEIGHT_STEP
-                            after = round(min(WEIGHT_MAX, max(WEIGHT_MIN, before + delta)), 2)
-                            action = direction if after != before else "hold"
-                            if action == "hold":
-                                reason = "权重已到边界"
-                            r["weight"] = after
-                            evo["streak_count"] = 0
-                    else:
-                        evo["streak_dir"] = None
-                        evo["streak_count"] = 0
-                    # 尾部连续 & 极端亏损停用
-                    tail_cnt = int(evo.get("tail_streak", 0)) + 1 if in_bot else 0
-                    evo["tail_streak"] = tail_cnt
-                    extreme = (
-                        r.get("type") in ("buy_signal", "sell_signal")
-                        and primary is not None and primary <= -float(cfg.get("extreme_drop_pct", 0.05))
-                        and r["_samples"] >= int(cfg.get("min_signal_samples", 10))
-                    )
-                    if tail_cnt >= int(cfg.get("disable_tail_months", 2)) or extreme:
-                        r["status"] = "disabled"
-                        r["disabled_reason"] = "连续排名后 30% 自动停用" if tail_cnt >= int(cfg.get("disable_tail_months", 2)) else "单月触发后平均跌幅达到极端阈值"
-                        r["disabled_at"] = now_iso()
-                        action = "disabled"
-                        after = before
-                        r["weight"] = before
-                        reason = r["disabled_reason"]
-                    r["evolution"] = evo
-                    r["updated_at"] = now_iso()
-                    rows.append({
-                        "rule_id": r["id"], "name": r.get("name"), "type": r.get("type"),
-                        "weight_before": before, "weight_after": float(r.get("weight", before)),
-                        "primary": primary, "aux_primary": r["_aux_primary"],
-                        "rank": rank, "rank_total": n, "samples": r["_samples"],
-                        "in_top": in_top, "in_bottom": in_bot, "direction": direction,
-                        "action": action, "reason": reason,
-                        "streak_dir": evo.get("streak_dir"), "streak_count": evo.get("streak_count"),
-                        "tail_streak": tail_cnt,
-                    })
-                # 样本不足成员
-                for r in members:
-                    if r in eligible:
-                        continue
-                    rows.append({
-                        "rule_id": r["id"], "name": r.get("name"), "type": r.get("type"),
-                        "weight_before": float(r.get("weight", WEIGHT_INIT)),
-                        "weight_after": float(r.get("weight", WEIGHT_INIT)),
-                        "primary": r.get("_primary"), "aux_primary": r.get("_aux_primary"),
-                        "rank": None, "rank_total": n, "samples": r.get("_samples", 0),
-                        "in_top": False, "in_bottom": False, "direction": "hold",
-                        "action": "low_sample", "reason": f"样本量不足({r.get('_samples', 0)}<{min_monthly})",
-                    })
-            # 3) 硬规则只做区分度为负的连续停用（锁定保护）
-            for r in active:
-                if r.get("type") != "hard_rule":
-                    continue
-                primary = r.get("_primary")
+        rules = state["rules"]
+        active = [r for r in rules if r.get("status") == "active"]
+        if not active:
+            raise ValueError("没有生效规则可评估")
+        horizons = list(cfg.get("horizons", [1, 5, 10, 20]))
+        all_dates = list_trading_dates(self.data_dir)
+        if as_of_day is not None:
+            all_dates = [d for d in all_dates if d <= as_of_day]
+        if not all_dates:
+            raise ValueError("本地日线数据不足，无法执行月度评估")
+        max_date = all_dates[-1]
+        eval_end = _shift_mature_end(all_dates, int(cfg.get("mature_offset", 5))) or max_date
+        usable_dates = [d for d in all_dates if d <= eval_end]
+        main_w = int(cfg.get("main_window", 60))
+        aux_w = int(cfg.get("aux_window", 20))
+        if not usable_dates:
+            raise ValueError("没有满足持有期成熟条件的交易日")
+        main_start = usable_dates[-main_w] if len(usable_dates) >= main_w else usable_dates[0]
+        aux_start = usable_dates[-aux_w] if len(usable_dates) >= aux_w else usable_dates[0]
+        horizon = int(cfg.get("default_hold_days", 5))
+        min_monthly = int(cfg.get("min_monthly_samples", 10))
+        rows: list[dict] = []
+        evals: dict[str, tuple[dict, dict]] = {}
+        # 分块加载并增量累计（仅需最近约 60 个交易日的评估窗口与预热）
+        active_rules = [r for r in active if r.get("type") != "risk_sell"]
+        main_acc = {r["id"]: RuleStatsAccumulator(r, cfg, start=main_start, end=eval_end, horizon=horizon) for r in active_rules}
+        aux_acc = {r["id"]: RuleStatsAccumulator(r, cfg, start=aux_start, end=eval_end, horizon=horizon) for r in active_rules}
+        window_dates = [d for d in all_dates if main_start <= d <= eval_end]
+        for _cs, _ce, chunk in iter_feature_chunks(self.data_dir, active_rules, window_dates, horizons=horizons):
+            for r in active_rules:
+                main_acc[r["id"]].add(chunk)
+                aux_acc[r["id"]].add(chunk)
+            del chunk
+        # 1) 单条独立评估
+        for r in active:
+            if r.get("type") == "risk_sell":
+                continue
+            m_main = main_acc[r["id"]].finalize()
+            m_aux = aux_acc[r["id"]].finalize()
+            evals[r["id"]] = (m_main, m_aux)
+            if r.get("type") == "hard_rule" or r.get("type") == "soft_rule":
+                primary = m_main.get("discrimination")
+            else:
+                primary = m_main.get("primary_return")
+            r["_primary"] = primary
+            r["_samples"] = int(m_main.get("sample_count") or 0)
+            r["_aux_primary"] = (m_aux.get("discrimination") if r.get("type") in ("hard_rule", "soft_rule") else m_aux.get("primary_return"))
+            r["_metrics"] = m_main
+        # 2) 分组排名
+        for group_types in (("soft_rule",), ("buy_signal", "sell_signal")):
+            members = [r for r in active if r.get("type") in group_types]
+            eligible = [r for r in members if r["_samples"] >= min_monthly and r["_primary"] is not None]
+            eligible.sort(key=lambda r: (r["_primary"] if r["_primary"] is not None else -1e9), reverse=True)
+            n = len(eligible)
+            n_top = max(1, math.ceil(n * float(cfg.get("top_pct", 0.3)))) if n else 0
+            n_bot = max(1, math.ceil(n * float(cfg.get("bottom_pct", 0.3)))) if n else 0
+            for idx, r in enumerate(eligible):
+                rank = idx + 1
+                primary = r["_primary"]
+                in_top = idx < n_top
+                in_bot = idx >= max(0, n - n_bot)
+                direction = "hold"
+                if in_top and primary is not None and primary > 0:
+                    direction = "up"
+                elif in_bot and primary is not None and primary < 0:
+                    direction = "down"
                 evo = dict(r.get("evolution") or {})
-                neg = int(evo.get("hard_neg_streak", 0)) + 1 if (primary is not None and primary < 0) else 0
-                evo["hard_neg_streak"] = neg
+                before = float(r.get("weight", WEIGHT_INIT))
                 action = "hold"
                 reason = ""
-                after = float(r.get("weight", WEIGHT_INIT))
-                if neg >= int(cfg.get("disable_tail_months", 2)):
-                    if r.get("locked"):
-                        action = "hold"
-                        reason = "硬规则已锁定，记录负区分度但不停用"
+                # 连续同向确认
+                if direction in ("up", "down"):
+                    if evo.get("streak_dir") == direction:
+                        evo["streak_count"] = int(evo.get("streak_count", 0)) + 1
                     else:
-                        r["status"] = "disabled"
-                        r["disabled_reason"] = "连续区分度为负自动停用"
-                        r["disabled_at"] = now_iso()
-                        action = "disabled"
-                        reason = r["disabled_reason"]
+                        evo["streak_dir"] = direction
+                        evo["streak_count"] = 1
+                    if evo["streak_count"] >= int(cfg.get("confirm_months", 2)):
+                        delta = WEIGHT_STEP if direction == "up" else -WEIGHT_STEP
+                        after = round(min(WEIGHT_MAX, max(WEIGHT_MIN, before + delta)), 2)
+                        action = direction if after != before else "hold"
+                        if action == "hold":
+                            reason = "权重已到边界"
+                        r["weight"] = after
+                        evo["streak_count"] = 0
+                else:
+                    evo["streak_dir"] = None
+                    evo["streak_count"] = 0
+                # 尾部连续 & 极端亏损停用
+                tail_cnt = int(evo.get("tail_streak", 0)) + 1 if in_bot else 0
+                evo["tail_streak"] = tail_cnt
+                extreme = (
+                    r.get("type") in ("buy_signal", "sell_signal")
+                    and primary is not None and primary <= -float(cfg.get("extreme_drop_pct", 0.05))
+                    and r["_samples"] >= int(cfg.get("min_signal_samples", 10))
+                )
+                if tail_cnt >= int(cfg.get("disable_tail_months", 2)) or extreme:
+                    r["status"] = "disabled"
+                    r["disabled_reason"] = "连续排名后 30% 自动停用" if tail_cnt >= int(cfg.get("disable_tail_months", 2)) else "单月触发后平均跌幅达到极端阈值"
+                    r["disabled_at"] = now_iso()
+                    action = "disabled"
+                    after = before
+                    r["weight"] = before
+                    reason = r["disabled_reason"]
                 r["evolution"] = evo
                 r["updated_at"] = now_iso()
                 rows.append({
                     "rule_id": r["id"], "name": r.get("name"), "type": r.get("type"),
-                    "weight_before": after, "weight_after": after,
-                    "primary": primary, "aux_primary": r.get("_aux_primary"),
-                    "rank": None, "rank_total": None, "samples": r.get("_samples", 0),
-                    "in_top": False, "in_bottom": False, "direction": "hold",
-                    "action": action, "reason": reason or ("锁定" if r.get("locked") else ""),
-                    "neg_streak": neg,
+                    "weight_before": before, "weight_after": float(r.get("weight", before)),
+                    "primary": primary, "aux_primary": r["_aux_primary"],
+                    "rank": rank, "rank_total": n, "samples": r["_samples"],
+                    "in_top": in_top, "in_bottom": in_bot, "direction": direction,
+                    "action": action, "reason": reason,
+                    "streak_dir": evo.get("streak_dir"), "streak_count": evo.get("streak_count"),
+                    "tail_streak": tail_cnt,
                 })
-            # 清理临时字段
-            for r in rules:
-                for k in ("_primary", "_samples", "_aux_primary", "_metrics"):
-                    r.pop(k, None)
+            # 样本不足成员
+            for r in members:
+                if r in eligible:
+                    continue
+                rows.append({
+                    "rule_id": r["id"], "name": r.get("name"), "type": r.get("type"),
+                    "weight_before": float(r.get("weight", WEIGHT_INIT)),
+                    "weight_after": float(r.get("weight", WEIGHT_INIT)),
+                    "primary": r.get("_primary"), "aux_primary": r.get("_aux_primary"),
+                    "rank": None, "rank_total": n, "samples": r.get("_samples", 0),
+                    "in_top": False, "in_bottom": False, "direction": "hold",
+                    "action": "low_sample", "reason": f"样本量不足({r.get('_samples', 0)}<{min_monthly})",
+                })
+        # 3) 硬规则只做区分度为负的连续停用（锁定保护）
+        for r in active:
+            if r.get("type") != "hard_rule":
+                continue
+            primary = r.get("_primary")
+            evo = dict(r.get("evolution") or {})
+            neg = int(evo.get("hard_neg_streak", 0)) + 1 if (primary is not None and primary < 0) else 0
+            evo["hard_neg_streak"] = neg
+            action = "hold"
+            reason = ""
+            after = float(r.get("weight", WEIGHT_INIT))
+            if neg >= int(cfg.get("disable_tail_months", 2)):
+                if r.get("locked"):
+                    action = "hold"
+                    reason = "硬规则已锁定，记录负区分度但不停用"
+                else:
+                    r["status"] = "disabled"
+                    r["disabled_reason"] = "连续区分度为负自动停用"
+                    r["disabled_at"] = now_iso()
+                    action = "disabled"
+                    reason = r["disabled_reason"]
+            r["evolution"] = evo
+            r["updated_at"] = now_iso()
+            rows.append({
+                "rule_id": r["id"], "name": r.get("name"), "type": r.get("type"),
+                "weight_before": after, "weight_after": after,
+                "primary": primary, "aux_primary": r.get("_aux_primary"),
+                "rank": None, "rank_total": None, "samples": r.get("_samples", 0),
+                "in_top": False, "in_bottom": False, "direction": "hold",
+                "action": action, "reason": reason or ("锁定" if r.get("locked") else ""),
+                "neg_streak": neg,
+            })
+        # 清理临时字段
+        for r in rules:
+            for k in ("_primary", "_samples", "_aux_primary", "_metrics"):
+                r.pop(k, None)
+        window = {
+            "main_start": str(main_start), "aux_start": str(aux_start), "end": str(eval_end),
+            "data_end": str(max_date), "main_window": main_w, "aux_window": aux_w,
+            "mature_offset": int(cfg.get("mature_offset", 5)),
+        }
+        with self.store.lock:
             self.store.save_rules_state(state)
-            window = {
-                "main_start": str(main_start), "aux_start": str(aux_start), "end": str(eval_end),
-                "data_end": str(max_date), "main_window": main_w, "aux_window": aux_w,
-                "mature_offset": int(cfg.get("mature_offset", 5)),
-            }
             version = self._append_snapshot(f"evolution:{trigger}", rows, window)
-            from app.rulebook.notify import notify_evolution
+        from app.rulebook.notify import notify_evolution
 
-            notify_evolution(cfg, version, rows)
-            return {"version": version, "rows": rows, "window": window}
+        notify_evolution(cfg, version, rows)
+        return {"version": version, "rows": rows, "window": window}
 
     # ══ 总览 ══
     def overview(self, day: str | None = None) -> dict:
@@ -744,14 +789,65 @@ class RulebookService:
         return portfolio_report(self.store)
 
     def data_status(self) -> dict:
-        raw = load_raw_daily(self.data_dir)
-        days = sorted({str(d)[:10] for d in raw["date"].unique().to_list()}) if not raw.is_empty() else []
-        symbols = raw["symbol"].n_unique() if not raw.is_empty() else 0
-        return {
-            "daily_rows": raw.height, "symbols": symbols,
-            "first_date": days[0] if days else None, "last_date": days[-1] if days else None,
-            "trading_days": len(days),
-            "has_adj_factor": (self.data_dir / "adj_factor").exists() and any((self.data_dir / "adj_factor").glob("*.parquet")),
-            "has_industry": (self.data_dir / "qatdx" / "industry.parquet").exists(),
-            "note": "规则库只使用本地日线；数据不足时请先在「数据准备」中回补 QAtdx 日线/复权因子。",
-        }
+        """返回本地日线数据规模；按分区文件签名缓存，避免总览轮询反复全量扫描。
+
+        只用分区文件名给出交易日列表，用惰性聚合统计行数与股票数（不把 600 万行载入内存），
+        结果写入规则库目录；只有当分区块或复权/行业文件变化时才重新扫描。
+        """
+        daily_dir = self.data_dir / "kline_daily"
+        try:
+            with os.scandir(daily_dir) as it:
+                names = sorted(e.name for e in it if e.name.startswith("date=") and e.is_dir())
+        except OSError:
+            names = []
+        days = [name.split("=", 1)[-1] for name in names]
+        try:
+            with os.scandir(self.data_dir / "adj_factor") as it:
+                adj_parts = sorted(Path(e.path) for e in it if e.name.endswith(".parquet") and e.is_file())
+        except OSError:
+            adj_parts = []
+        industry = self.data_dir / "qatdx" / "industry.parquet"
+        has_adj = bool(adj_parts)
+        has_industry = industry.exists()
+        file_sig = []
+        last_part = daily_dir / names[-1] / "part.parquet" if names else None
+        for p in [*([last_part] if last_part is not None else []), *adj_parts, *([industry] if has_industry else [])]:
+            try:
+                st = p.stat()
+                file_sig.append(f"{p}:{st.st_size}:{st.st_mtime_ns}")
+            except OSError:
+                file_sig.append(f"{p}:missing")
+        sig = f"{len(names)}:{days[0] if days else ''}:{days[-1] if days else ''}:" + "|".join(file_sig)
+        cache_path = self.store.root / "_data_status_cache.json"
+        with _STATUS_CACHE_LOCK:
+            try:
+                cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                cached = {}
+            if isinstance(cached, dict) and cached.get("sig") == sig and isinstance(cached.get("status"), dict):
+                return cached["status"]
+            rows = 0
+            symbols = 0
+            if names:
+                try:
+                    parts = [str(daily_dir / name / "part.parquet") for name in names]
+                    lf = pl.scan_parquet(parts, extra_columns="ignore")
+                    rows = int(lf.select(pl.len()).collect().item())
+                    symbols = int(lf.select(pl.col("symbol").n_unique()).collect().item())
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("rulebook data_status 聚合统计失败: %s", e)
+            status = {
+                "daily_rows": rows, "symbols": symbols,
+                "first_date": days[0] if days else None, "last_date": days[-1] if days else None,
+                "trading_days": len(days),
+                "has_adj_factor": has_adj,
+                "has_industry": has_industry,
+                "note": "规则库只使用本地日线；数据不足时请先在「数据准备」中回补 QAtdx 日线/复权因子。",
+            }
+            try:
+                tmp = cache_path.with_name(f"{cache_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+                tmp.write_text(json.dumps({"sig": sig, "status": status}, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, cache_path)
+            except OSError as e:
+                logger.warning("rulebook data_status 缓存写入失败: %s", e)
+            return status

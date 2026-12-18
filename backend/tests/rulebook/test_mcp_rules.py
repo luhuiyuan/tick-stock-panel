@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -55,7 +56,15 @@ def test_mcp_rulebook_read_and_submit_boundary(market_dir, tmp_path, monkeypatch
     assert cand["rule"]["status"] == "candidate"
     assert cand["rule"]["weight"] == 1.0
     assert not cand["rule"].get("locked")
-    assert cand["status"] in ("pending_confirm", "rejected")
+    # MCP 提交立即返回 pending_eval，后台完成评估，避免 30 秒客户端超时
+    assert cand["status"] in ("pending_eval", "evaluating", "pending_confirm", "rejected")
+    got = cand
+    for _ in range(200):
+        got = api.rulebook_candidate(read_token, cand["candidate_id"], **origin)
+        if got["status"] in ("pending_confirm", "rejected"):
+            break
+        time.sleep(0.05)
+    assert got["status"] in ("pending_confirm", "rejected")
 
     # 审计与尝试次数落盘
     audit_path = market_dir / "user_data" / "rulebook" / "audit.jsonl"
@@ -66,7 +75,6 @@ def test_mcp_rulebook_read_and_submit_boundary(market_dir, tmp_path, monkeypatch
     assert attempts["total"] >= 1
 
     # 提交后可按 candidate_id 查询状态和完整结果（只读凭据）
-    got = api.rulebook_candidate(read_token, cand["candidate_id"], **origin)
     assert got["candidate_id"] == cand["candidate_id"]
     assert "metrics" in got and "holdout_metrics" in got
     assert api.rulebook_candidates(read_token, source="MCP", **origin)["candidates"][0]["candidate_id"] == cand["candidate_id"]

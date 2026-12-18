@@ -12,7 +12,7 @@ def _client(root) -> TestClient:
     app = FastAPI()
     app.include_router(rulebook_api.router)
     app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=root))
-    return TestClient(app)
+    return TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
 
 
 def test_rulebook_api_end_to_end(market_dir):

@@ -176,7 +176,7 @@ def make_research_server(call: Operation) -> MCPServer:
 
     @server.tool(structured_output=True)
     async def research_rulebook_candidates(ctx: Context, status: str | None = None, source: str | None = None) -> dict[str, Any]:
-        """List submitted candidates with status, metrics, holdout validation and rejection reasons. Filter by status (pending_confirm/rejected/active/rejected_by_user) or source (MCP/面板录入/对话转写/种子规则)."""
+        """List submitted candidates with status, metrics, holdout validation and rejection reasons. Filter by status (pending_eval/pending_confirm/rejected/active/rejected_by_user) or source (MCP/面板录入/对话转写/种子规则)."""
         args: dict[str, Any] = {}
         if status is not None:
             args['status'] = status
@@ -191,7 +191,7 @@ def make_research_server(call: Operation) -> MCPServer:
 
     @server.tool(structured_output=True)
     async def research_rulebook_submit_candidate(rule: dict[str, Any], ctx: Context) -> dict[str, Any]:
-        """Submit one rule/signal candidate for synchronous evaluation (single-rule statistics + holdout + multiple-testing + correlation). Source is forced to MCP; status/weight/locked/source fields are ignored. This NEVER activates the rule: if it passes it becomes pending_confirm and waits for the user in the panel. Call research_rulebook_fields first. Each call creates a new candidate and increments the attempt counter."""
+        """Submit one rule/signal candidate for evaluation (single-rule statistics + holdout + multiple-testing + correlation). Returns immediately with status pending_eval; evaluation runs in the background (may take minutes on full market data). Poll research_rulebook_candidate with the returned candidate_id until status becomes pending_confirm or rejected. Source is forced to MCP; status/weight/locked/source fields are ignored. This NEVER activates the rule: if it passes it becomes pending_confirm and waits for the user in the panel. Call research_rulebook_fields first. Each call creates a new candidate and increments the attempt counter."""
         return await call(ctx, 'rulebook_submit_candidate', rule=rule)
 
     @server.tool(structured_output=True)

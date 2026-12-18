@@ -206,7 +206,8 @@ class ResearchTasks:
         # MCP 无权重/状态/锁定控制权：强制 MCP 来源并丢弃管理字段。
         clean = {k: v for k, v in rule.items() if k not in {"status", "weight", "version", "locked", "source"}}
         svc = self._rulebook_service()
-        cand = svc.submit_candidate({"rule": clean}, source="MCP")
+        # 候选评估耗时可达数分钟；MCP 端 30 秒超时，提交后立即返回候选，后台评估。
+        cand = svc.submit_candidate({"rule": clean}, source="MCP", background=True)
         svc.store.append_audit({
             "ts": datetime.now().isoformat(timespec="seconds"),
             "action": "mcp_submit_candidate", "subject": subject, "client": client,

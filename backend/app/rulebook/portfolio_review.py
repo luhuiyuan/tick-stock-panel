@@ -186,16 +186,16 @@ def run_portfolio_review(
             if not row:
                 continue
             close = row.get("close")
-            raw_close = row.get("raw_close") or close
             if close is None or close <= 0:
                 continue
             reason = None
             if sell_rules and float(row.get("_sell_score") or 0.0) >= sell_threshold:
                 reason = "卖出信号加权达标"
-            if raw_close is not None and pos["avg_cost"] > 0:
-                if raw_close <= pos["avg_cost"] * (1.0 - risk["stop_loss"]):
+            # 买入成本为复权价，止损/止盈必须用同一复权 close，避免除权日误触发
+            if pos["avg_cost"] > 0:
+                if close <= pos["avg_cost"] * (1.0 - risk["stop_loss"]):
                     reason = f"止损({risk['stop_loss'] * 100:.1f}%)"
-                elif raw_close >= pos["avg_cost"] * (1.0 + risk["take_profit"]):
+                elif close >= pos["avg_cost"] * (1.0 + risk["take_profit"]):
                     reason = f"止盈({risk['take_profit'] * 100:.1f}%)"
             if di - pos["buy_idx"] >= risk["max_hold_days"]:
                 reason = f"持有到期({risk['max_hold_days']}日)"
@@ -323,8 +323,12 @@ def run_portfolio_review_streaming(
     closed_pnls: list[float] = []
     di = 0
     first_day = last_day = None
-    chunks = list(iter_feature_chunks(data_dir, rules, dates))
-    for ci, (_cs, _ce, chunk) in enumerate(chunks):
+    chunk_iter = iter(iter_feature_chunks(data_dir, rules, dates))
+    current = next(chunk_iter, None)
+    while current is not None:
+        _cs, _ce, chunk = current
+        next_chunk = next(chunk_iter, None)
+        is_last_chunk = next_chunk is None
         try:
             w = chunk.with_columns(
                 hard_expr.alias("_hard_ok"),
@@ -337,8 +341,6 @@ def run_portfolio_review_streaming(
             return {**base, "reason": f"特征计算失败: {e}"}
         w = w.filter((pl.col("date") >= dates[0]) & (pl.col("date") <= dates[-1])).sort(["date", "symbol"])
         frames = w.partition_by("date", maintain_order=True)
-        if not frames:
-            continue
         for fi, day_df in enumerate(frames):
             d = day_df["date"][0]
             first_day = first_day or d
@@ -385,16 +387,16 @@ def run_portfolio_review_streaming(
                 if not row:
                     continue
                 close = row.get("close")
-                raw_close = row.get("raw_close") or close
                 if close is None or close <= 0:
                     continue
                 reason = None
                 if sell_rules and float(row.get("_sell_score") or 0.0) >= sell_threshold:
                     reason = "卖出信号加权达标"
-                if raw_close is not None and pos["avg_cost"] > 0:
-                    if raw_close <= pos["avg_cost"] * (1.0 - risk["stop_loss"]):
+                # 买入成本为复权价，止损/止盈必须用同一复权 close，避免除权日误触发
+                if pos["avg_cost"] > 0:
+                    if close <= pos["avg_cost"] * (1.0 - risk["stop_loss"]):
                         reason = f"止损({risk['stop_loss'] * 100:.1f}%)"
-                    elif raw_close >= pos["avg_cost"] * (1.0 + risk["take_profit"]):
+                    elif close >= pos["avg_cost"] * (1.0 + risk["take_profit"]):
                         reason = f"止盈({risk['take_profit'] * 100:.1f}%)"
                 if di - pos["buy_idx"] >= risk["max_hold_days"]:
                     reason = f"持有到期({risk['max_hold_days']}日)"
@@ -414,7 +416,7 @@ def run_portfolio_review_streaming(
             nav_map[str(d)] = equity
             nav_hist.append(equity)
             # 4. 生成次日买入计划（非最后一块的最后一天也要生成，供下一块首日执行）
-            is_last_overall = ci == len(chunks) - 1 and fi == len(frames) - 1
+            is_last_overall = is_last_chunk and fi == len(frames) - 1
             if not is_last_overall:
                 pool = day_df.filter(pl.col("_hard_ok"))
                 if soft_rules:
@@ -452,6 +454,7 @@ def run_portfolio_review_streaming(
                             room -= wt
                         pending = orders
             di += 1
+        current = next_chunk
     if not nav_hist:
         return {**base, "reason": "评估窗口无数据"}
     metrics = _metrics(nav_hist, trades, closed_pnls)

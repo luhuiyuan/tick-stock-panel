@@ -123,6 +123,30 @@ def validate_candidate_definition(rule: dict) -> dict:
         out["hard_exclude"] = bool(out.get("hard_exclude", False))
     else:
         out.pop("hard_exclude", None)
+    if rtype == "buy_signal" and isinstance(out.get("params"), dict):
+        raw = dict(out["params"])
+        normalized_params: dict = {}
+        try:
+            if raw.get("stop_loss_pct") is not None:
+                sl = float(raw["stop_loss_pct"])
+                if not (0 < sl < 1):
+                    raise ValueError
+                normalized_params["stop_loss_pct"] = sl
+            if raw.get("take_profit_pct") is not None:
+                tp = float(raw["take_profit_pct"])
+                if not (0 < tp < 5):
+                    raise ValueError
+                normalized_params["take_profit_pct"] = tp
+            if raw.get("max_hold_days") is not None:
+                mh = int(raw["max_hold_days"])
+                if mh < 1:
+                    raise ValueError
+                normalized_params["max_hold_days"] = mh
+        except (TypeError, ValueError) as e:
+            raise ValueError("买入信号风控参数非法：stop_loss_pct/take_profit_pct 需为正数，max_hold_days 需 ≥1") from e
+        out["params"] = normalized_params
+    elif rtype != "buy_signal":
+        out.pop("params", None)
     return out
 
 
@@ -151,13 +175,75 @@ def future_leak_check(rule: dict) -> list[str]:
 
 def rule_fields(rule: dict) -> set[str]:
     fields = {"open", "high", "low", "close", "amount", "next_open", "next_raw_open",
-              "next_one_word_limit_up", "next_limit_up_price", "avg_amount_5d"}
+              "next_one_word_limit_up", "next_limit_up_price", "avg_amount_5d",
+              "raw_open", "raw_high", "raw_low", "raw_close"}
     for c in rule.get("conditions") or []:
         fields.add(c["left"])
         kind, val = _parse_right(c["right"])
         if kind == "field":
             fields.add(val)
+        if _uses_raw_price(c["left"], kind, val if kind == "field" else None):
+            fields |= _raw_dependencies(c["left"])
+            if kind == "field":
+                fields |= _raw_dependencies(val)
     return {f for f in fields if f in FEATURE_FIELDS}
+
+
+# 价格类字段与静态数字阈值比较（或与显式 raw_* 字段比较）时按不复权原始价判定；
+# 字段间比较（如 close 与 ma60）仍统一使用复权价，保持均线/趋势口径一致。
+_RAW_BASE_FIELD = {"open": "raw_open", "high": "raw_high", "low": "raw_low", "close": "raw_close"}
+_RAW_EXPLICIT_FIELDS = frozenset({
+    "raw_open", "raw_high", "raw_low", "raw_close", "limit_up_price", "limit_down_price",
+})
+_MA_RE = re.compile(r"^ma(5|10|20|30|60)$")
+_EMA_RE = re.compile(r"^ema(5|10|20|30|60)$")
+
+
+def _raw_price_expr(field: str) -> pl.Expr | None:
+    """价格类字段的不复权表达式；非价格类字段返回 None。"""
+    if field in _RAW_BASE_FIELD:
+        return pl.col(_RAW_BASE_FIELD[field])
+    if field == "prev_close":
+        return pl.col("raw_close").shift(1).over("symbol")
+    m = _MA_RE.match(field)
+    if m:
+        n = int(m.group(1))
+        return pl.col("raw_close").rolling_mean(n, min_samples=n).over("symbol")
+    m = _EMA_RE.match(field)
+    if m:
+        n = int(m.group(1))
+        return pl.col("raw_close").ewm_mean(span=n, adjust=False, min_samples=1).over("symbol")
+    if field == "high_60d":
+        return pl.col("raw_high").rolling_max(60, min_samples=1).over("symbol")
+    if field == "low_60d":
+        return pl.col("raw_low").rolling_min(60, min_samples=1).over("symbol")
+    return None
+
+
+def _is_price_field(field: str) -> bool:
+    return field in _RAW_EXPLICIT_FIELDS or _raw_price_expr(field) is not None
+
+
+def _uses_raw_price(left: str, kind: str, right: object) -> bool:
+    """该条件是否属于绝对价格阈值（或显式原始价比较）场景。"""
+    if kind == "num":
+        return _is_price_field(left)
+    return left in _RAW_EXPLICIT_FIELDS or (isinstance(right, str) and right in _RAW_EXPLICIT_FIELDS)
+
+
+def _raw_dependencies(field: str) -> set[str]:
+    """价格类字段按原始价求值时依赖的原始行情列。"""
+    if field in _RAW_BASE_FIELD:
+        return {_RAW_BASE_FIELD[field]}
+    if field == "prev_close":
+        return {"raw_close"}
+    if _MA_RE.match(field) or _EMA_RE.match(field):
+        return {"raw_close"}
+    if field == "high_60d":
+        return {"raw_high"}
+    if field == "low_60d":
+        return {"raw_low"}
+    return set()
 
 
 def _shifted(col: str, days: int) -> pl.Expr:
@@ -165,10 +251,25 @@ def _shifted(col: str, days: int) -> pl.Expr:
     return e.shift(days).over("symbol") if days > 0 else e
 
 
+def _shifted_expr(e: pl.Expr, days: int) -> pl.Expr:
+    return e.shift(days).over("symbol") if days > 0 else e
+
+
+def _operand_expr(field: str, days: int, raw_mode: bool) -> pl.Expr:
+    if raw_mode:
+        raw_expr = _raw_price_expr(field)
+        if raw_expr is not None:
+            return _shifted_expr(raw_expr, days)
+        if field in _RAW_EXPLICIT_FIELDS:
+            return _shifted(field, days)
+    return _shifted(field, days)
+
+
 def compile_condition(c: dict) -> pl.Expr:
-    left = _shifted(c["left"], int(c.get("leftDays", 0) or 0))
     kind, val = _parse_right(c["right"])
-    right = _shifted(val, int(c.get("rightDays", 0) or 0)) if kind == "field" else pl.lit(val)
+    raw_mode = _uses_raw_price(c["left"], kind, val if kind == "field" else None)
+    left = _operand_expr(c["left"], int(c.get("leftDays", 0) or 0), raw_mode)
+    right = _operand_expr(val, int(c.get("rightDays", 0) or 0), raw_mode) if kind == "field" else pl.lit(val)
     op = c["op"]
     builder = _OP_BUILDERS.get(op)
     if builder is None:

@@ -54,7 +54,7 @@ DEFAULT_SETTINGS: dict = {
     "min_icir": 0.0,
     "min_monotonicity": 0.3,
     "min_win_rate": 0.48,
-    "min_net_return": -0.001,
+    "min_net_return": 0.0,
     "min_t_stat": 0.5,
     "min_portfolio_return": -0.10,   # 候选组合回测复核：开发窗口绝对收益下限
     "min_portfolio_sharpe": -1.0,    # 候选组合回测复核：开发窗口夏普下限
@@ -71,7 +71,7 @@ DEFAULT_SETTINGS: dict = {
     "risk_stop_loss_pct": 0.05,
     "risk_take_profit_pct": 0.10,
     "risk_max_hold_days": 10,
-    "data_note": "仅使用现有日线覆盖样本；无历史 ST/停牌/退市/新股资格，存在幸存者偏差；涨跌停按不复权价与板块默认幅度近似，不识别历史 ST 5%；复权价仅用于收益计算。",
+    "data_note": "仅使用现有日线覆盖样本；无历史 ST/停牌/退市/新股资格，存在幸存者偏差；涨跌停按不复权价与板块默认幅度近似，不识别历史 ST 5%；复权价用于指标与收益计算；绝对价格阈值使用不复权原始价。",
 }
 
 

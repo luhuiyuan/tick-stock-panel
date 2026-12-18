@@ -13,7 +13,7 @@ from pathlib import Path
 import polars as pl
 
 from app.market_time import cn_today
-from app.rulebook.data import build_features, load_raw_daily
+from app.rulebook.data import build_features, load_adj_factors, load_raw_daily
 from app.rulebook.dsl import rule_fields, rule_hit_expr
 from app.rulebook.service import RulebookService
 from app.rulebook.store import RulebookStore
@@ -138,7 +138,9 @@ def evaluate_live_buy_signals(
     # 所有买卖信号可能引用的常用列都在 needed 中；补全信号阈值计算可用列
     needed |= {"ma5", "ma10", "ma20", "ma30", "ma60", "high_60d", "annual_vol_20d"}
     try:
-        feats = build_features(raw, needed_fields=needed)
+        # 与日线选池/评估同一复权口径；盘中实时行按最新复权因子对齐历史价格
+        adj = load_adj_factors(data_path)
+        feats = build_features(raw, needed_fields=needed, adj=adj)
     except Exception as e:  # noqa: BLE001
         logger.warning("规则库盘中特征计算失败: %s", e)
         return []

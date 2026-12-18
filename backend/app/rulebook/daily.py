@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import threading
 from datetime import date
 from pathlib import Path
 
@@ -86,6 +87,48 @@ def _risk_params(rules: list[dict], cfg: dict) -> dict:
             params["take_profit_pct"] = float(p.get("take_profit_pct", params["take_profit_pct"]))
             params["max_hold_days"] = int(p.get("max_hold_days", params["max_hold_days"]))
     return params
+
+
+def _signal_risk_overrides(rule: dict | None) -> dict:
+    """买入信号 params 中声明的止损/止盈/持有期覆盖（只取合法键）。"""
+    if not rule:
+        return {}
+    params = rule.get("params") or {}
+    out: dict = {}
+    for key in ("stop_loss_pct", "take_profit_pct"):
+        if params.get(key) is not None:
+            try:
+                v = float(params[key])
+                if 0 < v < 5:
+                    out[key] = v
+            except (TypeError, ValueError):
+                pass
+    if params.get("max_hold_days") is not None:
+        try:
+            v = int(params["max_hold_days"])
+            if v >= 1:
+                out["max_hold_days"] = v
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _effective_risk(risk: dict, override: dict | None) -> dict:
+    merged = dict(risk)
+    for key in ("stop_loss_pct", "take_profit_pct", "max_hold_days"):
+        if override and override.get(key) is not None:
+            merged[key] = override[key]
+    return merged
+
+
+_DAILY_LOCKS: dict[str, threading.RLock] = {}
+_DAILY_LOCKS_GUARD = threading.Lock()
+
+
+def _daily_lock(data_dir: Path) -> threading.RLock:
+    key = str(Path(data_dir).resolve())
+    with _DAILY_LOCKS_GUARD:
+        return _DAILY_LOCKS.setdefault(key, threading.RLock())
 
 
 def _settle_orders(portfolio: dict, today: pl.DataFrame, cfg: dict, day: str) -> None:
@@ -194,6 +237,7 @@ def _settle_orders(portfolio: dict, today: pl.DataFrame, cfg: dict, day: str) ->
             fee = max(min_comm, amount * commission)
         cash -= amount + fee
         positions[sym] = {"qty": qty, "avg_cost": round((amount + fee) / qty, 4), "buy_date": day,
+                          "risk_override": order.get("risk_override") or {},
                           "name": order.get("name", "")}
         trades.append({"date": day, "symbol": sym, "side": "buy", "qty": qty, "price": round(price, 4),
                        "fee": round(fee, 2), "pnl": None, "status": "filled",
@@ -220,6 +264,12 @@ def _mark_value(positions: dict, rows: dict[str, dict], day: str) -> float:
 
 
 def run_daily(data_dir: Path, *, as_of: str | date | None = None, persist: bool = True) -> dict:
+    # 同一数据目录的每日任务串行执行，防止 load→settle→save 并发覆盖模拟组合账本。
+    with _daily_lock(Path(data_dir)):
+        return _run_daily_impl(Path(data_dir), as_of=as_of, persist=persist)
+
+
+def _run_daily_impl(data_dir: Path, *, as_of: str | date | None = None, persist: bool = True) -> dict:
     from app.rulebook.service import RulebookService, _parse_day, load_daily_panel
 
     svc = RulebookService(data_dir)
@@ -231,6 +281,14 @@ def run_daily(data_dir: Path, *, as_of: str | date | None = None, persist: bool 
     today, day, _max_date, dates = load_daily_panel(data_dir, rules, as_of=as_of_day)
     if today.is_empty() or day is None or not dates:
         return {"status": "no_data", "message": "本地日线数据为空，请先回补 QAtdx 历史行情后重试", "date": None}
+    # 非交易日（周末/节假日）或盘后数据尚未更新时，不重写既有 payload、不重复推送飞书。
+    if as_of_day is None:
+        from app.market_time import cn_today
+
+        if day != cn_today().isoformat():
+            existing = store.load_daily(day)
+            if existing is not None:
+                return existing
     names = _name_map(data_dir)
     industries = _industry_map(data_dir, day)
     settings_pool_threshold = float(cfg.get("pool_threshold", 0.5))
@@ -274,8 +332,15 @@ def run_daily(data_dir: Path, *, as_of: str | date | None = None, persist: bool 
                 soft_details[s].append({"rule_id": r["id"], "name": r.get("name"), "weight": w,
                                         "raw_score": round(float(rs), 2), "contribution": round(float(rs) * w, 2)})
     eff_threshold = settings_pool_threshold if soft_rules else 0.0
-    # 先按分数排名
-    ranked = df.sort(["_soft_score", "symbol"], descending=[True, False]).with_row_index("_rank")
+    # 只有通过硬规则且软规则分达标的股票参与 top_n 排名，
+    # 避免被硬规则剔除的高分股占用入池名额导致池子不足 N 只。
+    eligible = (
+        df.filter(pl.col("_hard_ok") & (pl.col("_soft_score") >= eff_threshold))
+        .sort(["_soft_score", "symbol"], descending=[True, False])
+        .with_row_index("_rank")
+    )
+    rank_map = {r["symbol"]: int(r["_rank"]) + 1 for r in eligible.to_dicts()}
+    ranked = df.sort(["_soft_score", "symbol"], descending=[True, False])
     rows_by_symbol = {r["symbol"]: r for r in ranked.to_dicts()}
     pool: list[dict] = []
     not_in_pool: list[dict] = []
@@ -285,13 +350,14 @@ def run_daily(data_dir: Path, *, as_of: str | date | None = None, persist: bool 
         score = float(r.get("_soft_score") or 0.0)
         reasons: list[str] = []
         category = None
+        rank = rank_map.get(sym)
         if not r.get("_hard_ok"):
             category = "hard_rule"
             reasons.extend([f"触发硬规则：{x}" for x in hard_fails.get(sym, [])] or ["未通过硬规则"])
         elif score < eff_threshold:
             category = "soft_threshold"
             reasons.append(f"软规则加权分不足({round(score, 2)}<{eff_threshold})")
-        elif top_n > 0 and int(r.get("_rank", 0)) >= top_n:
+        elif top_n > 0 and rank is not None and rank > top_n:
             category = "top_n"
             reasons.append(f"排名未进前 {top_n}")
         if category is None:
@@ -416,9 +482,15 @@ def run_daily(data_dir: Path, *, as_of: str | date | None = None, persist: bool 
                 used_industry[ind or "_unknown"] = used_industry.get(ind or "_unknown", 0.0) + suggested
                 planned_exposure += suggested
                 planned_count += 1
+                buy_rule_map = {r["id"]: r for r in buy_rules}
+                risk_override: dict = {}
+                # 权重更高/后触发的信号覆盖先前的同名字段；未声明的字段沿用全局风控
+                for f in sorted(fired, key=lambda x: x.get("weight", 0.0)):
+                    risk_override.update(_signal_risk_overrides(buy_rule_map.get(f["rule_id"])))
                 new_orders.append({
                     "symbol": sym, "name": names.get(sym, ""), "suggested_weight": round(suggested, 4),
                     "score": round(total_score, 2), "signals": [f["rule_id"] for f in fired],
+                    "risk_override": risk_override,
                     "created_date": day, "reason": "买入信号加权达标",
                 })
         signals_out.append({
@@ -454,16 +526,17 @@ def run_daily(data_dir: Path, *, as_of: str | date | None = None, persist: bool 
                 sell_score += float(r.get("weight", 1.0))
         if sell_rules and sell_score >= sell_threshold:
             reason = f"卖出信号加权达标({round(sell_score, 2)})"
+        eff_risk = _effective_risk(risk, pos.get("risk_override"))
         avg_cost = float(pos.get("avg_cost", 0.0))
         if avg_cost > 0:
-            if close <= avg_cost * (1 - risk["stop_loss_pct"]):
-                reason = f"止损触发({risk['stop_loss_pct'] * 100:.1f}%)"
-            elif close >= avg_cost * (1 + risk["take_profit_pct"]):
-                reason = f"止盈触发({risk['take_profit_pct'] * 100:.1f}%)"
+            if close <= avg_cost * (1 - eff_risk["stop_loss_pct"]):
+                reason = f"止损触发({eff_risk['stop_loss_pct'] * 100:.1f}%)"
+            elif close >= avg_cost * (1 + eff_risk["take_profit_pct"]):
+                reason = f"止盈触发({eff_risk['take_profit_pct'] * 100:.1f}%)"
         buy_date = str(pos.get("buy_date") or day)
         held_days = sum(1 for d in buy_dates if buy_date < d <= day)
-        if held_days >= risk["max_hold_days"]:
-            reason = f"持有到期({risk['max_hold_days']}日)"
+        if held_days >= eff_risk["max_hold_days"]:
+            reason = f"持有到期({eff_risk['max_hold_days']}日)"
         if reason:
             pending_sells.append({"symbol": sym, "reason": reason, "created_date": day})
 
@@ -508,9 +581,12 @@ def run_daily(data_dir: Path, *, as_of: str | date | None = None, persist: bool 
     if persist:
         store.save_daily(day, payload)
         store.save_portfolio(portfolio)
+        from app.market_time import cn_today
         from app.rulebook.notify import notify_daily
 
-        notify_daily(cfg, payload)
+        # 仅当日清单推送飞书；历史/节假日补算不重复打扰，重算保持幂等。
+        if day == cn_today().isoformat():
+            notify_daily(cfg, payload)
     return payload
 
 

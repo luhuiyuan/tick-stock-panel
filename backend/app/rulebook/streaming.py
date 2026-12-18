@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import polars as pl
 from app.rulebook.data import (
     add_forward_returns,
     build_features,
+    daily_partition_files,
     load_adj_factors,
     load_raw_daily,
 )
@@ -43,15 +45,17 @@ FWD_CALENDAR_DAYS = 40
 
 def list_trading_dates(data_dir: Path) -> list[date]:
     root = Path(data_dir) / "kline_daily"
-    if not root.exists():
+    try:
+        with os.scandir(root) as it:
+            names = sorted(e.name for e in it if e.name.startswith("date=") and e.is_dir())
+    except OSError:
         return []
     out: list[date] = []
-    for p in root.glob("date=*"):
+    for name in names:
         try:
-            out.append(date.fromisoformat(p.name[len("date=") :]))
+            out.append(date.fromisoformat(name[len("date=") :]))
         except ValueError:
             continue
-    out.sort()
     return out
 
 
@@ -223,10 +227,13 @@ class RuleStatsAccumulator:
             for h in horizons:
                 fh = f"fwd_{h}"
                 if fh in hit_rows.columns:
-                    agg = self.horizon_agg.setdefault(h, [0.0, 0])
+                    agg = self.horizon_agg.setdefault(h, [0.0, 0, 0])
                     vals = [v for v in hit_rows[fh].to_list() if v is not None]
                     agg[0] += sum(vals)
                     agg[1] += len(vals)
+                    # 与整表 evaluate_rule 对齐：samples 为有效触发行数（主窗口 fwd 非空），
+                    # 其他持有期尚未成熟的样本也计入 samples，均值只按非空值计算。
+                    agg[2] += hit_rows.height
             return
 
         # 选股规则（hard/soft）
@@ -336,7 +343,7 @@ class RuleStatsAccumulator:
             "data_limits": {
                 "no_historical_st_or_delist": True,
                 "limit_pct": "板块默认幅度（10%/20%/30%），不识别历史 ST 5%",
-                "adjustment": "复权价仅用于指标与收益计算；涨跌停使用不复权价",
+                "adjustment": "复权价用于指标与收益计算；绝对价格阈值使用不复权原始价；涨跌停使用不复权价",
             },
             "raw_hit_count": self.raw_hits,
             "feasible_ratio": round(self.tradable_hits / self.raw_hits, 4)
@@ -376,7 +383,10 @@ class RuleStatsAccumulator:
             )
             net = (primary - cost) if primary is not None else None
             horizons = {
-                str(h): {"mean_return": (agg[0] / agg[1] if agg[1] else None), "samples": agg[1]}
+                str(h): {
+                    "mean_return": (agg[0] / agg[1] if agg[1] else None),
+                    "samples": agg[2] if len(agg) > 2 else agg[1],
+                }
                 for h, agg in self.horizon_agg.items()
             }
             result.update(
@@ -426,8 +436,11 @@ class RuleStatsAccumulator:
                 m = rank_ic or 0.0
                 sd = math.sqrt(sum((v - m) ** 2 for v in self.ics) / (len(self.ics) - 1))
                 icir = m / sd if sd > 1e-12 else None
-            if all(self.bucket_n[i] > 0 for i in range(1, 6)):
-                layer_returns = [self.bucket_sum[i] / self.bucket_n[i] for i in range(1, 6)]
+            layer_returns = [
+                self.bucket_sum[i] / self.bucket_n[i]
+                for i in range(1, 6) if self.bucket_n[i] > 0
+            ]
+            if len(layer_returns) == 5:
                 monotonicity = _spearman([float(i) for i in range(5)], layer_returns)
             elif discrimination is not None and abs(discrimination) > 1e-12:
                 monotonicity = 1.0 if discrimination > 0 else -1.0
@@ -553,15 +566,7 @@ def data_version_for_range(data_dir: Path, start: date, end: date) -> dict:
         "industry_snapshot_date": None,
     }
     try:
-        root = Path(data_dir) / "kline_daily"
-        parts = []
-        for p in sorted(root.glob("date=*")):
-            try:
-                d = date.fromisoformat(p.name[len("date=") :])
-            except ValueError:
-                continue
-            if start <= d <= end:
-                parts.extend(str(f) for f in p.glob("*.parquet"))
+        parts = daily_partition_files(Path(data_dir), start=start, end=end)
         if parts:
             lf = pl.scan_parquet(parts, extra_columns="ignore")
             row = (

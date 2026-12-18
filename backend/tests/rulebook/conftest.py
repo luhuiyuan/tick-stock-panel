@@ -90,3 +90,11 @@ def market_dir(tmp_path: Path) -> Path:
     }, n=320)
     write_dataset(root, df)
     return root
+
+
+@pytest.fixture(autouse=True)
+def _local_rulebook_auth(monkeypatch):
+    """规则库 API 测试以未设密码的本机回环管理会话运行。"""
+    from app.services import auth
+
+    monkeypatch.setattr(auth, "is_configured", lambda: False)

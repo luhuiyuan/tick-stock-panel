@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from app.api.auth import require_management
 from app.rulebook import ai as rulebook_ai
 from app.rulebook import data_prep
 from app.rulebook.daily import get_daily, portfolio_report, run_daily
@@ -82,7 +83,7 @@ def list_rules(request: Request, status: str | None = None, type: str | None = N
     return {"rules": _svc(request).list_rules(status=status, type=type)}
 
 
-@router.post("/rules/candidate")
+@router.post("/rules/candidate", dependencies=[Depends(require_management)])
 def submit_candidate(request: Request, body: CandidateIn):
     payload = body.rule or body.model_dump(exclude={"rule"}, exclude_none=True)
     try:
@@ -91,7 +92,7 @@ def submit_candidate(request: Request, body: CandidateIn):
         raise HTTPException(400, str(e)) from e
 
 
-@router.patch("/rules/{rule_id}")
+@router.patch("/rules/{rule_id}", dependencies=[Depends(require_management)])
 def patch_rule(request: Request, rule_id: str, body: RulePatch):
     svc = _svc(request)
     try:
@@ -116,7 +117,7 @@ def list_candidates(request: Request, status: str | None = None, source: str | N
     return {"candidates": _svc(request).list_candidates(status=status, source=source), "sources": list(SOURCES)}
 
 
-@router.post("/candidates/{candidate_id}/evaluate")
+@router.post("/candidates/{candidate_id}/evaluate", dependencies=[Depends(require_management)])
 def evaluate_candidate(request: Request, candidate_id: str):
     try:
         return _svc(request).evaluate_candidate(candidate_id)
@@ -126,7 +127,7 @@ def evaluate_candidate(request: Request, candidate_id: str):
         raise HTTPException(400, str(e)) from e
 
 
-@router.post("/candidates/{candidate_id}/confirm")
+@router.post("/candidates/{candidate_id}/confirm", dependencies=[Depends(require_management)])
 def confirm_candidate(request: Request, candidate_id: str):
     try:
         return _svc(request).confirm_candidate(candidate_id)
@@ -136,7 +137,7 @@ def confirm_candidate(request: Request, candidate_id: str):
         raise HTTPException(400, str(e)) from e
 
 
-@router.post("/candidates/{candidate_id}/reject")
+@router.post("/candidates/{candidate_id}/reject", dependencies=[Depends(require_management)])
 def reject_candidate(request: Request, candidate_id: str):
     try:
         return _svc(request).reject_candidate(candidate_id)
@@ -165,7 +166,7 @@ async def ai_draft_candidate(body: AiTextIn):
     return {"rule": rule, "source": source}
 
 
-@router.post("/ai/submit")
+@router.post("/ai/submit", dependencies=[Depends(require_management)])
 async def ai_submit_candidate(request: Request, body: AiTextIn):
     draft = await ai_draft_candidate(body)
     try:
@@ -183,9 +184,25 @@ def daily_pool(request: Request, date: str | None = Query(None), sort_by: str | 
     return data
 
 
-@router.post("/daily-pool/rebuild")
+@router.post("/daily-pool/rebuild", dependencies=[Depends(require_management)])
 def rebuild_daily(request: Request, body: DailyIn | None = None):
-    result = run_daily(request.app.state.repo.store.data_dir, as_of=body.date if body else None)
+    data_dir = request.app.state.repo.store.data_dir
+    requested = body.date if body else None
+    if requested:
+        from app.rulebook.service import _parse_day
+        from app.rulebook.streaming import list_trading_dates
+
+        try:
+            req_day = _parse_day(requested)
+        except ValueError as e:
+            raise HTTPException(400, "日期格式应为 YYYY-MM-DD") from e
+        days = list_trading_dates(data_dir)
+        if days and req_day != days[-1]:
+            raise HTTPException(409, f"仅允许重算最新交易日（{days[-1]}），历史日期重结算会破坏模拟组合账本")
+    try:
+        result = run_daily(data_dir, as_of=requested)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
     if result.get("status") == "no_data":
         raise HTTPException(409, result.get("message", "无本地行情数据"))
     return result
@@ -196,7 +213,7 @@ def weight_versions(request: Request):
     return {"versions": _svc(request).list_versions()}
 
 
-@router.post("/evolution/run")
+@router.post("/evolution/run", dependencies=[Depends(require_management)])
 def evolution_run(request: Request, body: EvolutionIn | None = None):
     try:
         return _svc(request).run_evolution(trigger="manual", as_of=body.as_of if body else None)
@@ -204,7 +221,7 @@ def evolution_run(request: Request, body: EvolutionIn | None = None):
         raise HTTPException(409, str(e)) from e
 
 
-@router.post("/weight-versions/{version_id}/rollback")
+@router.post("/weight-versions/{version_id}/rollback", dependencies=[Depends(require_management)])
 def rollback(request: Request, version_id: str):
     try:
         return _svc(request).rollback_version(version_id)
@@ -222,7 +239,7 @@ def get_settings(request: Request):
     return _svc(request).get_settings()
 
 
-@router.put("/settings")
+@router.put("/settings", dependencies=[Depends(require_management)])
 def put_settings(request: Request, body: SettingsPatch):
     return _svc(request).update_settings(body.updates)
 
@@ -233,7 +250,7 @@ def data_status(request: Request):
     return {**svc.data_status(), "prepare_job": data_prep.job_status(svc.data_dir)}
 
 
-@router.post("/data/prepare")
+@router.post("/data/prepare", dependencies=[Depends(require_management)])
 def prepare_data(request: Request, body: PrepareIn | None = None):
     years = max(1, min(10, int(body.years if body else 5)))
     state = request.app.state

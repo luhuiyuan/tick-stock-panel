@@ -128,7 +128,7 @@ def test_e2e_text_candidate_to_daily(market_dir: Path, monkeypatch):
     app = FastAPI()
     app.include_router(rulebook_api.router)
     app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=market_dir))
-    c = TestClient(app)
+    c = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
     sub = c.post("/api/rulebook/ai/submit", json={"text": "收盘站上20日线才考虑", "source": "对话转写"})
     assert sub.status_code == 200, sub.text
     cand = sub.json()

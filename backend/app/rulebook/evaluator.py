@@ -121,7 +121,7 @@ def evaluate_rule(
         "data_limits": {
             "no_historical_st_or_delist": True,
             "limit_pct": "板块默认幅度（10%/20%/30%），不识别历史 ST 5%",
-            "adjustment": "复权价仅用于指标与收益计算；涨跌停使用不复权价",
+            "adjustment": "复权价用于指标与收益计算；绝对价格阈值使用不复权原始价；涨跌停使用不复权价",
         },
     }
     if rtype == "risk_sell" or df.is_empty() or fwd not in df.columns:
@@ -321,11 +321,11 @@ def evaluate_rule(
 
 
 def required_t_threshold(cfg: dict, total_attempts: int) -> float:
-    base = float(cfg.get("multiple_testing_base_t", 1.2))
+    base = max(float(cfg.get("multiple_testing_base_t", 1.2)), float(cfg.get("min_t_stat", 0.5)))
     extra = 0.25 * math.log(max(1, total_attempts))
-    # 参考正态分布显著性（未做 Bonferroni 全量放大，按累计尝试次数平滑收紧）
+    # 双侧显著性正态分位数随累计尝试次数做 Bonferroni 收紧；不再被上限封顶。
     z = NormalDist().inv_cdf(1 - 0.05 / (2 * max(1, total_attempts)))
-    return round(max(base + extra, min(z, base + extra + 0.5)), 3)
+    return round(max(base + extra, z), 3)
 
 
 def judge_candidate(
@@ -340,10 +340,12 @@ def judge_candidate(
         "min_samples": float(cfg.get("min_eval_samples", 30)),
         "min_discrimination": float(cfg.get("min_discrimination", 0.001)),
         "min_rank_ic": float(cfg.get("min_rank_ic", 0.005)),
+        "min_icir": float(cfg.get("min_icir", 0.0)),
+        "min_t_stat": float(cfg.get("min_t_stat", 0.5)),
         "min_monotonicity": float(cfg.get("min_monotonicity", 0.3)),
         "min_win_rate": float(cfg.get("min_win_rate", 0.48)),
-        "min_net_return": float(cfg.get("min_net_return", -0.001)),
-        "required_t": required_t_threshold(cfg, total_attempts),
+        "min_net_return": float(cfg.get("min_net_return", 0.0)),
+        "required_t": max(required_t_threshold(cfg, total_attempts), float(cfg.get("min_t_stat", 0.5))),
         "total_attempts": int(total_attempts),
         "min_portfolio_return": float(cfg.get("min_portfolio_return", -0.10)),
         "min_portfolio_sharpe": float(cfg.get("min_portfolio_sharpe", -1.0)),
@@ -359,6 +361,9 @@ def judge_candidate(
         d = metrics.get("discrimination")
         if d is None or d <= thresholds["min_discrimination"]:
             reasons.append(f"区分度不足({d})")
+        net = metrics.get("net_return")
+        if net is None or net < thresholds["min_net_return"]:
+            reasons.append(f"扣费后收益不达标({net}<{thresholds['min_net_return']})")
         hd = holdout.get("discrimination")
         if hd is None or hd <= 0:
             reasons.append("留出窗口区分度未转正")
@@ -369,6 +374,12 @@ def judge_candidate(
         ic = metrics.get("rank_ic")
         if ic is None or ic < thresholds["min_rank_ic"]:
             reasons.append(f"RankIC 不足({ic})")
+        icir = metrics.get("icir")
+        # 二值软规则 IC 序列可能方差为 0，ICIR 无定义；仅当显式设置正门槛时才要求 ICIR 存在。
+        if (icir is not None and icir < thresholds["min_icir"]) or (
+            icir is None and thresholds["min_icir"] > 0
+        ):
+            reasons.append(f"ICIR 不足({icir})")
         mono = metrics.get("monotonicity")
         if mono is None or mono < thresholds["min_monotonicity"]:
             reasons.append(f"分层单调性不足({mono})")
@@ -388,9 +399,15 @@ def judge_candidate(
         c = metrics.get("contrast")
         if c is None or c <= 0:
             reasons.append(f"未跑赢同池未命中组({c})")
+        net = metrics.get("net_return")
+        if net is None or net < thresholds["min_net_return"]:
+            reasons.append(f"扣费后主指标不达标({net}<{thresholds['min_net_return']})")
         hp = holdout.get("primary_return")
         if hp is None or hp <= 0:
             reasons.append("留出窗口主指标为负或缺失")
+        hnet = holdout.get("net_return")
+        if hnet is not None and hnet < thresholds["min_net_return"]:
+            reasons.append(f"留出窗口扣费后主指标不达标({hnet}<{thresholds['min_net_return']})")
     # 组合回测复核（开发窗口内以「生效规则 + 候选」跑带成本组合模拟）
     if portfolio is not None and rtype != "risk_sell":
         pm = portfolio.get("metrics") or {}
@@ -407,4 +424,17 @@ def judge_candidate(
 
 
 def holdout_check_passed(rule: dict, metrics: dict, holdout: dict, cfg: dict) -> bool:
-    return True
+    """样本外留出窗口复核，与 judge_candidate 的留出判定口径保持一致。"""
+    rtype = rule.get("type")
+    if rtype == "risk_sell" or not isinstance(holdout, dict):
+        return False
+    if rtype in ("hard_rule", "soft_rule"):
+        hd = holdout.get("discrimination")
+        return hd is not None and hd > 0
+    if rtype in ("buy_signal", "sell_signal"):
+        hp = holdout.get("primary_return")
+        if hp is None or hp <= 0:
+            return False
+        hnet = holdout.get("net_return")
+        return hnet is None or hnet >= float(cfg.get("min_net_return", 0.0))
+    return False

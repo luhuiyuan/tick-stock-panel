@@ -85,7 +85,7 @@ export function Rulebook() {
   const overview = useQuery({
     queryKey: QK.rulebookOverview,
     queryFn: api.rulebookOverview,
-    refetchInterval: 8000,
+    refetchInterval: 30000,
   })
   const prepare = useMutation({
     mutationFn: () => api.rulebookPrepareData(5),
@@ -596,7 +596,7 @@ function CreateRuleModal({ onClose, onDone }: { onClose: () => void; onDone: () 
         </div>
       )}
       <div className="mt-4 rounded-btn border border-border bg-surface/50 p-2 text-[11px] text-muted">
-        仅允许白名单时点可得日线字段（不支持换手率/历史 ST 等不可得数据）；偏移只能向前回看 0~60 个交易日，负偏移与未支持字段会被静态检查拒绝。
+        仅允许白名单时点可得日线字段（不支持换手率/历史 ST 等不可得数据）；价格类字段与数字阈值比较按不复权原始价判定，字段之间比较（如 close 与 ma60）按复权价判定；偏移只能向前回看 0~60 个交易日，负偏移与未支持字段会被静态检查拒绝。
         {fields.data?.unsupported && Object.keys(fields.data.unsupported).length > 0 && <span> 不支持字段：{Object.keys(fields.data.unsupported).join('、')}。</span>}
       </div>
       <div className="mt-4 flex justify-end gap-2">

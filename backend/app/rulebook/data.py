@@ -8,12 +8,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 from datetime import date
 from pathlib import Path
 
 import polars as pl
 
-from app.parquet import parquet_glob, scan_daily_parquet
+from app.parquet import scan_daily_parquet
 from app.price_limits import polars_limit_price, polars_price_limit_pct
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,34 @@ UNSUPPORTED_FIELDS = {
 }
 
 
+def daily_partition_files(
+    data_dir: Path,
+    start: date | None = None,
+    end: date | None = None,
+) -> list[str]:
+    """按日期分区直接列出日线文件（os.scandir 单层扫描），避免 pathlib 大量分区 glob 的平方级开销。"""
+    root = Path(data_dir) / "kline_daily"
+    try:
+        with os.scandir(root) as it:
+            names = sorted(e.name for e in it if e.name.startswith("date=") and e.is_dir())
+    except OSError:
+        return []
+    out: list[str] = []
+    for name in names:
+        try:
+            d = date.fromisoformat(name[len("date="):])
+        except ValueError:
+            continue
+        if start is not None and d < start:
+            continue
+        if end is not None and d > end:
+            continue
+        p = root / name / "part.parquet"
+        if p.is_file():
+            out.append(str(p))
+    return out
+
+
 def load_raw_daily(
     data_dir: Path,
     start: date | None = None,
@@ -51,14 +80,14 @@ def load_raw_daily(
     symbols: list[str] | None = None,
 ) -> pl.DataFrame:
     """从本地 kline_daily 分区读取原始日线；无数据返回规范空表。"""
-    root = Path(data_dir) / "kline_daily"
     schema = {
         "symbol": pl.Utf8, "date": pl.Date, "open": pl.Float64, "high": pl.Float64,
         "low": pl.Float64, "close": pl.Float64, "volume": pl.Float64, "amount": pl.Float64,
     }
-    if not root.exists() or not any(root.glob("**/*.parquet")):
+    files = daily_partition_files(Path(data_dir), start=start, end=end)
+    if not files:
         return pl.DataFrame(schema=schema)
-    lf = scan_daily_parquet(parquet_glob(root))
+    lf = scan_daily_parquet(files)
     if start is not None:
         lf = lf.filter(pl.col("date") >= start)
     if end is not None:
@@ -228,7 +257,8 @@ def build_features(
     )
     if compact:
         # 评估/组合复核专用：只保留评估器与规则引用列，显著降低全市场 5 年面板内存
-        base = ["symbol", "date", "open", "high", "low", "close", "volume", "amount", "raw_close",
+        base = ["symbol", "date", "open", "high", "low", "close", "volume", "amount",
+                "raw_open", "raw_high", "raw_low", "raw_close",
                 "prev_close", "change_pct", "one_word_limit_up", "next_open", "next_raw_open",
                 "next_one_word_limit_up", "next_limit_up_price"]
         extra = sorted((needed & (BASE_FIELDS | MA_FIELDS | EMA_FIELDS | OTHER_FIELDS))
