@@ -87,13 +87,6 @@ export function Rulebook() {
     queryFn: api.rulebookOverview,
     refetchInterval: 30000,
   })
-  const prepare = useMutation({
-    mutationFn: () => api.rulebookPrepareData(5),
-    onSuccess: () => {
-      toast('已开始回补 QAtdx 历史行情，约需 1 小时；可在此处查看进度', 'success')
-      qc.invalidateQueries({ queryKey: QK.rulebookOverview })
-    },
-  })
   const rebuild = useMutation({
     mutationFn: () => api.rulebookRebuildDaily(),
     onSuccess: (d) => {
@@ -104,13 +97,8 @@ export function Rulebook() {
   })
 
   const ds = overview.data?.data_status
-  const job = ds?.prepare_job
   const noData = !!overview.data && ds?.symbols === 0
 
-  const confirmPrepare = () => {
-    if (!window.confirm('将把日线/复权/行业数据源路由到 QAtdx，并在后台回补沪深全市场约 5 年日线（约 1 小时，期间会写本地 data 目录）。确认开始？')) return
-    prepare.mutate()
-  }
 
   return (
     <div className="flex h-full flex-col">
@@ -149,33 +137,17 @@ export function Rulebook() {
         <div className="ml-auto flex items-center gap-3 text-[10px] text-muted">
           {ds && (ds.symbols > 0
             ? <span>本地日线：{ds.symbols} 只 · {ds.trading_days} 个交易日 · {ds.first_date} ~ {ds.last_date}{ds.has_adj_factor ? ' · 含复权因子' : ' · 无复权因子'}</span>
-            : <span className="text-amber-500">本地日线为空：请先回补 QAtdx 行情</span>)}
+            : <span className="text-amber-500">本地日线为空：请先在数据同步页面获取日线数据</span>)}
         </div>
       </div>
 
-      {job?.status === 'running' && (
-        <div className="mx-5 mt-3 rounded-btn border border-accent/25 bg-accent/5 px-3 py-2 text-xs text-accent">
-          数据回补中：{job.stage} · {job.message}（已写入 {job.written_rows ?? 0} 行 / {job.symbols ?? 0} 只）
-        </div>
-      )}
-      {job?.status === 'failed' && (
-        <div className="mx-5 mt-3 rounded-btn border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-400">
-          数据回补失败：{job.message}
-        </div>
-      )}
       {noData && (
-        <div className="mx-5 mt-3 flex items-center justify-between gap-3 rounded-card border border-amber-400/30 bg-amber-400/5 px-4 py-3 text-xs text-amber-500">
-          <div className="flex items-start gap-2">
-            <AlertTriangle size={15} className="mt-0.5 shrink-0" />
-            <div>
-              <div className="font-medium">本地还没有日线数据，规则评估、每日清单和模拟组合暂时没有数据基础</div>
-              <div className="mt-0.5 text-amber-500/80">使用 QAtdx（无需 Key）回补沪深全市场约 5 年日线 + 复权因子 + 当前行业快照，预计约 1 小时。回补完成前不会改动现有策略和回测功能。</div>
-            </div>
+        <div className="mx-5 mt-3 flex items-start gap-2 rounded-card border border-amber-400/30 bg-amber-400/5 px-4 py-3 text-xs text-amber-500">
+          <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+          <div>
+            <div className="font-medium">本地还没有日线数据，规则评估、每日清单和模拟组合暂时没有数据基础</div>
+            <div className="mt-0.5 text-amber-500/80">请先在数据同步页面获取日线数据。</div>
           </div>
-          <button type="button" onClick={confirmPrepare} disabled={prepare.isPending || job?.status === 'running'}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-btn border border-amber-400/40 bg-amber-400/10 px-3 text-xs font-medium text-amber-500 hover:bg-amber-400/20 disabled:opacity-40">
-            {prepare.isPending || job?.status === 'running' ? '回补中…' : '回补 QAtdx 行情'}
-          </button>
         </div>
       )}
 

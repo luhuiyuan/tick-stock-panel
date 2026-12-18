@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import threading
 import time
 from datetime import date
@@ -12,12 +11,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api import rulebook as rulebook_api
-from app.rulebook import data_prep
 from app.rulebook.daily import _effective_risk, _signal_risk_overrides
 from app.rulebook.evaluator import evaluate_rule
 from app.rulebook.service import RulebookService
 from app.rulebook.streaming import RuleStatsAccumulator
-from app.services import api_tokens, preferences
+from app.services import api_tokens
 from app.services.backtest_job_store import BacktestJobStore
 from app.services.research_access import ResearchTasks
 from tests.rulebook.test_rulebook_flow import _metric_frame
@@ -135,26 +133,6 @@ def test_signal_risk_overrides_merge_with_global_defaults():
     assert eff == {"stop_loss_pct": 0.05, "take_profit_pct": 0.10, "max_hold_days": 5}
     assert _signal_risk_overrides({"params": {"max_hold_days": 0, "stop_loss_pct": -1}}) == {}
 
-
-def test_data_prep_restores_preferences_on_failure(market_dir, tmp_path, monkeypatch):
-    from app.data_providers import custom as custom_sources
-
-    pref_file = tmp_path / "preferences.json"
-    prefs: dict = {"theme": "dark"}
-    monkeypatch.setattr(preferences, "load", lambda: dict(prefs))
-    def _save(updates):
-        prefs.update(updates)
-        pref_file.write_text(json.dumps(prefs), encoding="utf-8")
-        return dict(prefs)
-
-    monkeypatch.setattr(preferences, "save", _save)
-    monkeypatch.setattr(preferences, "_path", lambda: pref_file)
-    monkeypatch.setattr(preferences, "_SAVE_LOCK", threading.RLock(), raising=False)
-    monkeypatch.setattr(preferences, "_invalidate_cache", lambda: None)
-    monkeypatch.setattr(custom_sources, "provider_has_dataset", lambda *a, **k: False)
-    monkeypatch.setattr(data_prep, "_set", lambda *a, **k: None)
-    data_prep._run(str(market_dir), market_dir, None, None, 5)
-    assert json.loads(pref_file.read_text(encoding="utf-8")) == {"theme": "dark"}
 
 
 def test_streaming_portfolio_matches_full_review(market_dir):

@@ -8,7 +8,6 @@ from pydantic import BaseModel
 
 from app.api.auth import require_management
 from app.rulebook import ai as rulebook_ai
-from app.rulebook import data_prep
 from app.rulebook.daily import get_daily, portfolio_report, run_daily
 from app.rulebook.data import FEATURE_FIELDS, UNSUPPORTED_FIELDS
 from app.rulebook.defaults import SOURCES
@@ -51,10 +50,6 @@ class EvolutionIn(BaseModel):
 
 class DailyIn(BaseModel):
     date: str | None = None
-
-
-class PrepareIn(BaseModel):
-    years: int = 5
 
 
 class AiTextIn(BaseModel):
@@ -246,18 +241,4 @@ def put_settings(request: Request, body: SettingsPatch):
 
 @router.get("/data/status")
 def data_status(request: Request):
-    svc = _svc(request)
-    return {**svc.data_status(), "prepare_job": data_prep.job_status(svc.data_dir)}
-
-
-@router.post("/data/prepare", dependencies=[Depends(require_management)])
-def prepare_data(request: Request, body: PrepareIn | None = None):
-    years = max(1, min(10, int(body.years if body else 5)))
-    state = request.app.state
-    repo = state.repo
-    capset = getattr(state, "capabilities", None)
-    if capset is None:
-        from app.tickflow.policy import detect_capabilities
-
-        capset = detect_capabilities()
-    return data_prep.start_prepare(repo.store.data_dir, repo, capset, years=years)
+    return _svc(request).data_status()

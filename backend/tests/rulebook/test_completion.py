@@ -6,7 +6,6 @@ from pathlib import Path
 
 import polars as pl
 
-from app.rulebook import data_prep
 from app.rulebook.daily import _industry_map, run_daily
 from app.rulebook.data import data_version_summary, load_raw_daily
 from app.rulebook.dsl import OPS, compile_condition
@@ -77,19 +76,6 @@ def test_data_version_and_industry_archive(market_dir: Path):
     assert _industry_map(market_dir, "2026-12-18")["600000.SH"] == "ARCH"
     assert _industry_map(market_dir, "2026-12-16")["600000.SH"] == "CUR"
     assert svc
-
-
-def test_data_prep_resume_coverage_and_persisted_job(market_dir: Path):
-    raw = load_raw_daily(market_dir, symbols=["600000.SH"])
-    start = raw["date"].min()
-    end = raw["date"].max()
-    covered = data_prep._covered_symbols(market_dir, ["600000.SH", "000001.SZ"], start, end)
-    assert covered == {"600000.SH", "000001.SZ"}
-    job_path = data_prep._job_path(market_dir)
-    job_path.parent.mkdir(parents=True, exist_ok=True)
-    job_path.write_text('{"status":"running","stage":"回补日线","written_rows":10}', encoding="utf-8")
-    st = data_prep.job_status(market_dir)
-    assert st["status"] == "interrupted" and "断点续拉" in st["message"]
 
 
 def test_dsl_reuses_custom_signals_operators():

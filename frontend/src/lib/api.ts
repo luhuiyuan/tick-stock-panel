@@ -3398,7 +3398,7 @@ export interface RulebookOverview {
   candidate_counts: { pending_confirm: number; rejected: number }
   latest_daily_date?: string | null; latest_version?: RulebookVersion | null
   data_status: { daily_rows: number; symbols: number; first_date?: string | null; last_date?: string | null; trading_days: number;
-    has_adj_factor?: boolean; has_industry?: boolean; note?: string; prepare_job?: { status?: string; stage?: string; message?: string; written_rows?: number; symbols?: number } }
+    has_adj_factor?: boolean; has_industry?: boolean; note?: string }
   settings: Record<string, any>
 }
 
@@ -6350,8 +6350,6 @@ export const api = {
   rulebookUpdateSettings: (updates: Record<string, unknown>) =>
     request<Record<string, any>>('/api/rulebook/settings', { method: 'PUT', body: JSON.stringify({ updates }) }),
   rulebookDataStatus: () => request<Record<string, any>>('/api/rulebook/data/status'),
-  rulebookPrepareData: (years = 5) =>
-    request<Record<string, any>>('/api/rulebook/data/prepare', { method: 'POST', body: JSON.stringify({ years }) }),
 
   // ===== Abnormal Moves (异动监控: 竞价/盘中/偏移) =====
   abnormalOverview: (minCloseness = 0.5, limit = 200) =>
