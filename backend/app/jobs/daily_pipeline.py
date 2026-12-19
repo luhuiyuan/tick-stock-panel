@@ -1485,66 +1485,34 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
             repo.refresh_cache()
         return result
 
-    # 全局规则库：交易日盘后生成每日清单；每月最后一个交易日盘后执行权重评估与调优。
-    def _rulebook_daily_job():
+    # 全局过滤规则：交易日盘后生成每日可操作池（不覆盖非交易日/数据未更新结果）。
+    def _filter_pool_daily_job():
         app_state = _get_app_state()
         if app_state is None:
             return
         try:
             from app.rulebook.daily import run_daily
-            result = run_daily(app_state.repo.store.data_dir)
-            if result.get("status") == "no_data":
-                logger.error("rulebook 每日清单生成跳过：本地无行情数据 (%s)", result.get("message"))
-        except Exception:
-            logger.exception("rulebook 每日清单生成失败")
-
-    def _is_last_trading_day_of_month(d) -> bool:
-        from datetime import timedelta
-
-        from app.services.trading_day import announced_weekday_closures
-
-        closures = announced_weekday_closures()
-        if d.weekday() >= 5 or d in closures:
-            return False
-        nxt = d + timedelta(days=1)
-        while nxt.month == d.month:
-            if nxt.weekday() < 5 and nxt not in closures:
-                return False
-            nxt += timedelta(days=1)
-        return True
-
-    def _rulebook_monthly_job():
-        app_state = _get_app_state()
-        if app_state is None:
-            return
-        today = cn_today()
-        if not _is_last_trading_day_of_month(today):
-            return
-        try:
-            from app.rulebook.service import RulebookService
             from app.rulebook.streaming import list_trading_dates
 
             data_dir = app_state.repo.store.data_dir
             dates = list_trading_dates(data_dir)
+            today = cn_today()
             if not dates or dates[-1] != today:
-                logger.error(
-                    "rulebook 月末权重评估跳过：本地日线最新日期 %s 不是今日 %s，盘后管道可能未完成",
+                logger.info(
+                    "filter pool 每日生成跳过：本地日线最新日期 %s 不是今日 %s，保留既有结果",
                     dates[-1] if dates else "empty", today,
                 )
                 return
-            RulebookService(data_dir).run_evolution(trigger="monthly", as_of=today.isoformat())
+            result = run_daily(data_dir)
+            if result.get("status") == "no_data":
+                logger.error("filter pool 每日生成跳过：本地无行情数据 (%s)", result.get("message"))
         except Exception:
-            logger.exception("rulebook 月末权重评估失败")
+            logger.exception("filter pool 每日生成失败")
 
     scheduler.add_job(
-        _rulebook_daily_job,
+        _filter_pool_daily_job,
         trigger=CronTrigger(day_of_week="mon-fri", hour=15, minute=45, timezone="Asia/Shanghai"),
-        id="rulebook_daily_list", misfire_grace_time=3600, replace_existing=True,
-    )
-    scheduler.add_job(
-        _rulebook_monthly_job,
-        trigger=CronTrigger(day_of_week="mon-fri", hour=15, minute=50, timezone="Asia/Shanghai"),
-        id="rulebook_monthly_evolution", misfire_grace_time=7200, replace_existing=True,
+        id="rulebook_daily_pool", misfire_grace_time=3600, replace_existing=True,
     )
 
     scheduler.add_job(

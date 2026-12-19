@@ -3338,65 +3338,163 @@ function listQuoteParams(extColumns?: string, includeEvents = false, asOf?: stri
   return params.size ? `?${params}` : ''
 }
 
-export interface RulebookCondition { left: string; op: string; right: string; leftDays?: number; rightDays?: number; weight?: number }
+export interface RulebookHorizonMetric {
+  horizon: number
+  removed_mean: number | null
+  kept_mean: number | null
+  discrimination: number | null
+  removed_samples: number
+  kept_samples: number
+}
+export interface RulebookChecks {
+  samples?: { value: number; threshold: number; passed: boolean }
+  discrimination?: { value: number | null; threshold: number; passed: boolean }
+  monthly_stability?: { value: number | null; threshold: number; passed: boolean }
+  holdout?: { value: number | null; threshold: number; samples: number; passed: boolean }
+  removal_ratio?: { value: number | null; threshold: number; passed: boolean }
+  pool_size?: { value: number | null; threshold: number; passed: boolean }
+  pool_ratio?: { value: number | null; threshold: number; passed: boolean }
+  redundancy?: { value: number | null; threshold: number; passes?: boolean; passed?: boolean; marginal_discrimination?: number | null; with_rule?: string | null }
+  warnings?: string[]
+}
+export interface RulebookWindowReport {
+  window?: string
+  window_start?: string | null
+  window_end?: string | null
+  main_horizon?: number
+  universe_samples?: number
+  candidate_hits?: number
+  horizons: Record<string, RulebookHorizonMetric>
+  main: Partial<RulebookHorizonMetric>
+  t_stat?: number | null
+  removal?: { avg_removal_ratio?: number | null; max_removal_ratio?: number | null; trading_days?: number; avg_universe_size?: number | null }
+  monthly?: {
+    months: Array<{ month: string; discrimination: number; removed_mean?: number | null; kept_mean?: number | null; removed_samples?: number }>
+    negative_months: number; month_count: number; negative_month_ratio: number | null
+  }
+  false_kill?: {
+    removed_samples?: number; strong_gain_threshold?: number; strong_gain_count?: number
+    strong_gain_ratio?: number | null; strong_gain_mean_return?: number | null
+    top_pct?: number; top_decile_cutoff?: number | null; top_decile_mean_return?: number | null; top_decile_count?: number
+  }
+  pool?: {
+    avg_universe_size?: number | null; active_avg_pool_size?: number | null; active_avg_removal_ratio?: number | null
+    combined_avg_pool_size?: number | null; combined_min_pool_size?: number | null; combined_max_pool_size?: number | null
+    combined_avg_pool_ratio?: number | null; combined_avg_removal_ratio?: number | null; pool_delta?: number | null
+  }
+  redundancy?: {
+    overlap_by_rule?: Record<string, number | null>; max_overlap?: number | null; max_overlap_rule?: string | null
+    marginal_discrimination?: number | null; marginal_removed_ratio?: number | null
+    marginal_kept_mean?: number | null; marginal_removed_mean?: number | null; marginal_pool_delta?: number | null
+  }
+  data_note?: string
+  data_limits?: Record<string, unknown>
+}
+export interface RulebookValidation {
+  evaluation_id?: string
+  passed: boolean
+  reasons?: string[]
+  warnings?: string[]
+  evaluated_at?: string | null
+  signal_version?: string
+  avg_removal_ratio?: number | null
+  dev?: RulebookWindowReport
+  holdout?: RulebookWindowReport
+  checks?: RulebookChecks
+  thresholds?: Record<string, number | null>
+  eval_window?: Record<string, unknown>
+  data_version?: Record<string, unknown>
+  active_rules?: string[]
+  error?: string
+  legacy_metrics?: Record<string, any> | null
+  legacy_holdout_metrics?: Record<string, any> | null
+  legacy_status?: string | null
+}
+export interface RulebookSnapshotSignal {
+  id: string; name?: string; kind?: string; type?: string; timeframe?: string
+  conditions?: Array<Record<string, any>>; expr?: Record<string, any>
+}
+export interface RulebookSignalSnapshot {
+  signal: RulebookSnapshotSignal
+  referenced_signals?: Record<string, RulebookSnapshotSignal>
+}
 export interface RulebookRule {
-  id: string; name: string; type: 'hard_rule' | 'soft_rule' | 'buy_signal' | 'sell_signal' | 'risk_sell' | string
-  description?: string; conditions?: RulebookCondition[]; threshold?: number; hard_exclude?: boolean
-  params?: Record<string, number>; weight: number; status: 'active' | 'candidate' | 'disabled' | string
-  locked?: boolean; source: string; version?: number; created_at?: string; updated_at?: string
-  evolved_at?: string; evolution?: Record<string, unknown>; disabled_reason?: string; disabled_at?: string
+  rule_id: string
+  candidate_id?: string
+  signal_id: string
+  signal_version: string
+  signal_snapshot: RulebookSignalSnapshot | null
+  status: 'candidate' | 'active' | 'disabled' | 'rejected' | string
+  evaluation_status?: 'pending' | 'evaluating' | 'done' | 'failed' | string
+  validation?: RulebookValidation | null
+  created_at?: string
+  updated_at?: string
+  evaluated_at?: string | null
+  confirmed_at?: string | null
+  confirmed_by?: string | null
+  source?: string
+  snapshot_outdated?: boolean
+  signal_missing?: boolean
+  removal_ratio?: number | null
+  legacy?: boolean
+  legacy_type?: string | null
+  legacy_status?: string | null
+  legacy_definition?: Record<string, any> | null
+  note?: string
 }
-export interface RulebookMetrics {
-  sample_count?: number; discrimination?: number | null; high_mean?: number | null; low_mean?: number | null
-  selected_return?: number | null; primary_return?: number | null; mean_return?: number | null; contrast?: number | null
-  rank_ic?: number | null; icir?: number | null; monotonicity?: number | null; turnover?: number | null
-  gross_return?: number | null; net_return?: number | null; win_rate?: number | null; t_stat?: number | null
-  alpha?: number | null; profit_factor?: number | null; avg_win?: number | null; avg_loss?: number | null
-  feasible_ratio?: number | null; liquid_hit_ratio?: number | null; raw_hit_count?: number
-  horizons?: Record<string, RulebookMetrics | number | null | undefined>
-  data_note?: string; data_limits?: Record<string, unknown>; reasons?: string[]
+export interface RulebookEvaluation extends RulebookValidation {
+  rule_id: string
+  signal_id?: string
+  evaluated_at: string
+  dev: RulebookWindowReport
+  holdout: RulebookWindowReport
+  reasons: string[]
 }
-export interface RulebookCandidate {
-  candidate_id: string; rule: RulebookRule; status: string; source: string; created_at?: string
-  evaluated_at?: string | null; decided_at?: string | null; metrics?: RulebookMetrics | null
-  holdout_metrics?: RulebookMetrics | null; thresholds?: Record<string, number | null> | null
-  passed?: boolean | null; reasons: string[]; correlation?: { max_corr?: number | null; with_rule?: string | null } | null
-  eval_window?: Record<string, any> | null; variant_hash?: string
-  portfolio_review?: { status?: string; reason?: string; window?: { start?: string; end?: string };
-    metrics?: { total_return?: number | null; annualized_return?: number | null; max_drawdown?: number | null;
-      sharpe?: number | null; trades?: number; closed_trades?: number; win_rate?: number | null } | null } | null
-  data_version?: { digest?: string; data_start?: string; data_end?: string; rows?: number; symbols?: number;
-    adj_factor_rows?: number; industry_snapshot_date?: string | null } | null
+export interface RulebookPoolItem {
+  symbol: string; name: string; industry?: string; close: number | null
+  change_pct: number | null; fwd_5_return: number | null; fwd_5_mature: boolean
 }
-export interface RulebookWeightRow {
-  rule_id: string; name?: string; type?: string; weight_before: number; weight_after: number
-  primary?: number | null; aux_primary?: number | null; rank?: number | null; rank_total?: number | null
-  samples?: number; in_top?: boolean; in_bottom?: boolean; direction?: string; action: string; reason?: string
-  streak_dir?: string | null; streak_count?: number; tail_streak?: number
+export interface RulebookRejectedItem extends RulebookPoolItem {
+  reasons: Array<{ rule_id: string; rule_name: string; signal_id?: string }>
+  reason_text: string
 }
-export interface RulebookVersion {
-  id: string; created_at: string; reason: string; window?: Record<string, unknown> | null
-  rows: RulebookWeightRow[]; snapshot: Record<string, { weight: number; status: string }>
+export interface RulebookStackRow {
+  rule_id: string; name: string; signal_id?: string; individual_removed: number
+  individual_removal_ratio: number | null; overlap_with_previous: number
+  cumulative_removed: number; pool_size: number; pool_ratio: number | null
 }
 export interface RulebookDaily {
-  status?: string; date?: string; message?: string; generated_at?: string; data_note?: string
-  thresholds?: Record<string, unknown>; pool?: Array<Record<string, any>>; not_in_pool?: Array<Record<string, any>>
-  not_in_pool_stats?: { count?: number; by_category?: Record<string, number>;
-    horizons?: Record<string, { matured?: number; pending?: number; mean?: number | null; median?: number | null; win_rate?: number | null }> }
-  signals?: Array<Record<string, any>>; available_days?: string[]; data_limits?: Record<string, unknown>
-  pending_sells?: Array<Record<string, any>>; portfolio?: Record<string, any>
+  status?: string; date?: string | null; message?: string; generated_at?: string; data_note?: string
+  track_horizon?: number; universe_count?: number; pool_count?: number; rejected_count?: number
+  pool_ratio?: number | null
+  active_rules?: Array<{ rule_id: string; name: string; signal_id?: string }>
+  pool?: RulebookPoolItem[]
+  rejected?: RulebookRejectedItem[]
+  rejected_groups?: Array<{ rule_id: string; name: string; signal_id?: string; count: number; symbols: string[] }>
+  stacked?: RulebookStackRow[]
+  rejected_return_stats?: {
+    horizon?: number
+    rejected?: { samples?: number; matured_count?: number; pending_count?: number; mean_return?: number | null; win_rate?: number | null }
+    pool?: { samples?: number; matured_count?: number; pending_count?: number; mean_return?: number | null; win_rate?: number | null }
+    discrimination?: number | null; note?: string
+  }
+  available_dates?: string[]
+  symbol_query?: { symbol: string; in_pool: boolean; reasons: Array<Record<string, any>> }
 }
-export interface RulebookPortfolio {
-  initial_cash: number; cash: number; positions: Record<string, { qty: number; avg_cost: number; buy_date: string; name?: string; last_price?: number }>
-  pending_buys: Array<Record<string, any>>; pending_sells: Array<Record<string, any>>; trades: Array<Record<string, any>>
-  nav: Array<{ date: string; nav: number; cash: number; market_value: number }>
-  monthly: Array<{ month: string; start_nav: number; end_nav: number; return: number | null }>
-  metrics: Record<string, number | null | undefined>; nav_summary: Record<string, unknown>; note?: string
+export interface RulebookTrendPoint {
+  date: string; pool_count: number | null; rejected_count: number | null; universe_count: number | null
+  pool_ratio: number | null; rejected_mean_return: number | null; pool_mean_return: number | null; discrimination: number | null
 }
 export interface RulebookOverview {
-  rule_counts: { total: number; active: number; candidate: number; disabled: number; by_type: Record<string, number> }
-  candidate_counts: { pending_confirm: number; rejected: number }
-  latest_daily_date?: string | null; latest_version?: RulebookVersion | null
+  rule_counts: {
+    total: number; active: number; candidate: number; pending_confirm?: number
+    disabled: number; rejected?: number; legacy?: number
+  }
+  latest_daily_date?: string | null
+  daily_summary?: {
+    date?: string; pool_count?: number; rejected_count?: number; universe_count?: number
+    rejected_return_stats?: RulebookDaily['rejected_return_stats']; active_rules?: Array<Record<string, any>>
+  } | null
   data_status: { daily_rows: number; symbols: number; first_date?: string | null; last_date?: string | null; trading_days: number;
     has_adj_factor?: boolean; has_industry?: boolean; note?: string }
   settings: Record<string, any>
@@ -6290,63 +6388,49 @@ export const api = {
     }),
 
 
-  // ===== Global Rulebook (全局规则库) =====
+  // ===== Global Filter Rules (全局过滤规则) =====
   rulebookOverview: () => request<RulebookOverview>('/api/rulebook/overview'),
-  rulebookFields: () => request<{ fields: string[]; unsupported: Record<string, string>; ops: string[]; types: string[]; sources: string[] }>('/api/rulebook/fields'),
-  rulebookRules: (params?: { status?: string; type?: string }) => {
+  rulebookFields: () => request<{ fields: string[]; unsupported: Record<string, string>; ops: string[]; sources: string[]; note?: string }>('/api/rulebook/fields'),
+  rulebookRules: (params?: { status?: string; include_legacy?: boolean; source?: string }) => {
     const q = new URLSearchParams()
     if (params?.status) q.set('status', params.status)
-    if (params?.type) q.set('type', params.type)
-    const qs = q.toString()
-    return request<{ rules: RulebookRule[] }>(`/api/rulebook/rules${qs ? `?${qs}` : ''}`)
-  },
-  rulebookSubmitCandidate: (rule: Record<string, unknown>, source?: string) =>
-    request<RulebookCandidate>('/api/rulebook/rules/candidate', {
-      method: 'POST', body: JSON.stringify({ rule, source }), timeoutMs: 300000,
-    }),
-  rulebookAiDraft: (text: string, source = '面板录入') =>
-    request<{ rule: Record<string, any>; source: string }>('/api/rulebook/ai/draft', {
-      method: 'POST', body: JSON.stringify({ text, source }), timeoutMs: 240000,
-    }),
-  rulebookAiSubmit: (text: string, source = '面板录入') =>
-    request<RulebookCandidate>('/api/rulebook/ai/submit', {
-      method: 'POST', body: JSON.stringify({ text, source }), timeoutMs: 300000,
-    }),
-  rulebookPatchRule: (id: string, patch: { weight?: number; locked?: boolean; status?: string }) =>
-    request<RulebookRule>(`/api/rulebook/rules/${encodeURIComponent(id)}`, {
-      method: 'PATCH', body: JSON.stringify(patch),
-    }),
-  rulebookCandidates: (params?: { status?: string; source?: string }) => {
-    const q = new URLSearchParams()
-    if (params?.status) q.set('status', params.status)
+    if (params?.include_legacy) q.set('include_legacy', 'true')
     if (params?.source) q.set('source', params.source)
     const qs = q.toString()
-    return request<{ candidates: RulebookCandidate[]; sources: string[] }>(`/api/rulebook/candidates${qs ? `?${qs}` : ''}`)
+    return request<{ rules: RulebookRule[]; sources: string[] }>(`/api/rulebook/rules${qs ? `?${qs}` : ''}`)
   },
-  rulebookEvaluateCandidate: (id: string) =>
-    request<RulebookCandidate>(`/api/rulebook/candidates/${encodeURIComponent(id)}/evaluate`, { method: 'POST', timeoutMs: 300000 }),
-  rulebookConfirmCandidate: (id: string) =>
-    request<RulebookCandidate>(`/api/rulebook/candidates/${encodeURIComponent(id)}/confirm`, { method: 'POST' }),
-  rulebookRejectCandidate: (id: string) =>
-    request<RulebookCandidate>(`/api/rulebook/candidates/${encodeURIComponent(id)}/reject`, { method: 'POST' }),
-  rulebookDaily: (params?: { date?: string; sort_by?: string; reason?: string }) => {
+  rulebookRule: (ruleId: string) =>
+    request<RulebookRule>(`/api/rulebook/rules/${encodeURIComponent(ruleId)}`),
+  rulebookRegisterRule: (signal_id: string, auto_evaluate = true) =>
+    request<RulebookRule>('/api/rulebook/rules', {
+      method: 'POST', body: JSON.stringify({ signal_id, source: '面板录入', auto_evaluate }),
+    }),
+  rulebookEvaluateRule: (ruleId: string, background = true) =>
+    request<RulebookRule>(`/api/rulebook/rules/${encodeURIComponent(ruleId)}/evaluate?background=${background ? 'true' : 'false'}`, {
+      method: 'POST', timeoutMs: 300000,
+    }),
+  rulebookEvaluations: (ruleId: string) =>
+    request<{ evaluations: RulebookEvaluation[] }>(`/api/rulebook/rules/${encodeURIComponent(ruleId)}/evaluations`),
+  rulebookConfirmRule: (ruleId: string) =>
+    request<RulebookRule>(`/api/rulebook/rules/${encodeURIComponent(ruleId)}/confirm`, { method: 'POST' }),
+  rulebookEnableRule: (ruleId: string) =>
+    request<RulebookRule>(`/api/rulebook/rules/${encodeURIComponent(ruleId)}/enable`, { method: 'POST' }),
+  rulebookDisableRule: (ruleId: string) =>
+    request<RulebookRule>(`/api/rulebook/rules/${encodeURIComponent(ruleId)}/disable`, { method: 'POST' }),
+  rulebookRemoveRule: (ruleId: string) =>
+    request<RulebookRule>(`/api/rulebook/rules/${encodeURIComponent(ruleId)}`, { method: 'DELETE' }),
+  rulebookDaily: (params?: { date?: string; sort_by?: string; reason?: string; symbol?: string }) => {
     const q = new URLSearchParams()
     if (params?.date) q.set('date', params.date)
     if (params?.sort_by) q.set('sort_by', params.sort_by)
     if (params?.reason) q.set('reason', params.reason)
+    if (params?.symbol) q.set('symbol', params.symbol)
     const qs = q.toString()
     return request<RulebookDaily>(`/api/rulebook/daily-pool${qs ? `?${qs}` : ''}`)
   },
+  rulebookDailyTrend: (limit = 120) => request<{ points: RulebookTrendPoint[] }>(`/api/rulebook/daily-pool/trend?limit=${limit}`),
   rulebookRebuildDaily: (date?: string) =>
     request<RulebookDaily>('/api/rulebook/daily-pool/rebuild', { method: 'POST', body: JSON.stringify({ date }), timeoutMs: 300000 }),
-  rulebookVersions: () => request<{ versions: RulebookVersion[] }>('/api/rulebook/weight-versions'),
-  rulebookRunEvolution: (as_of?: string) =>
-    request<{ version: RulebookVersion; rows: RulebookWeightRow[]; window: Record<string, unknown> }>('/api/rulebook/evolution/run', {
-      method: 'POST', body: JSON.stringify({ as_of }), timeoutMs: 300000,
-    }),
-  rulebookRollback: (versionId: string) =>
-    request<RulebookVersion>(`/api/rulebook/weight-versions/${encodeURIComponent(versionId)}/rollback`, { method: 'POST' }),
-  rulebookPortfolio: () => request<RulebookPortfolio>('/api/rulebook/portfolio'),
   rulebookUpdateSettings: (updates: Record<string, unknown>) =>
     request<Record<string, any>>('/api/rulebook/settings', { method: 'PUT', body: JSON.stringify({ updates }) }),
   rulebookDataStatus: () => request<Record<string, any>>('/api/rulebook/data/status'),

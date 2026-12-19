@@ -92,11 +92,13 @@ class ResearchTasks:
                 "release": may_submit,
                 "rulebook_overview": True,
                 "rulebook_fields": True,
+                "rulebook_signals": True,
                 "rulebook_rules": True,
+                "rulebook_evaluations": True,
                 "rulebook_candidates": True,
                 "rulebook_candidate": True,
                 "rulebook_daily": True,
-                "rulebook_portfolio": True,
+                "rulebook_daily_trend": True,
                 "rulebook_submit_candidate": "submit:research" in scopes,
             },
             "execution_advertised": self.runner_ready is not None and may_submit,
@@ -131,11 +133,18 @@ class ResearchTasks:
             raise BacktestJobError("RESEARCH_UNAVAILABLE", "因子输入发现尚未启用")
         return self.describe_factors(pool_probe or {})
 
-    # ── 规则库扩展：只读查询 + 候选提交（不允许启用/调权/停用/删除） ──
+    # ── 过滤规则扩展：只读查询 + 候选提交（不允许启用/停用/删除/修改信号定义） ──
     def _rulebook_service(self):
         from app.rulebook.service import RulebookService
 
         return RulebookService(self.data_dir)
+
+    @staticmethod
+    def _candidate_view(rule: dict) -> dict:
+        out = dict(rule)
+        out["candidate_id"] = rule.get("rule_id")
+        out["candidate_status"] = rule.get("status")
+        return out
 
     def rulebook_overview(self, token: str, *, client_ip: str | None, client: str | None = None) -> dict[str, Any]:
         self._subject(token, client_ip, "read:research")
@@ -150,71 +159,112 @@ class ResearchTasks:
             "fields": sorted(FEATURE_FIELDS),
             "unsupported": UNSUPPORTED_FIELDS,
             "ops": [">", ">=", "<", "<=", "==", "!="],
-            "types": ["hard_rule", "soft_rule", "buy_signal", "sell_signal", "risk_sell"],
             "sources": list(SOURCES),
-            "max_lookback_days": 60,
             "schema": {
-                "id": "小写字母/数字/下划线，1~64 位，不能与现有规则重复",
-                "name": "中文展示名",
-                "type": "hard_rule | soft_rule | buy_signal | sell_signal | risk_sell",
-                "description": "可选说明",
-                "conditions": "非 risk_sell 必填：[{left, op, right, leftDays(0~60), rightDays(0~60), weight(仅软规则)}]",
-                "threshold": "soft_rule 必填，命中分数线（条件独立命中按权重累加 >= 阈值）",
-                "hard_exclude": "hard_rule 可选：true=命中即剔除，false=命中才保留",
-                "params": "risk_sell 必填：{stop_loss_pct, take_profit_pct, max_hold_days}",
+                "signal_id": "信号库中已存在的日线信号 id；过滤规则不接收条件定义",
+                "semantics": "信号命中 = 不可操作 = 剔除；可操作池 = 全市场 − 全部启用规则命中并集",
+                "submit": "调用 rulebook_submit_candidate 只需传 signal_id；评估在后台执行，提交不会启用规则",
             },
         }
 
-    def rulebook_rules(self, token: str, *, status: str | None = None, type: str | None = None,
+    def rulebook_signals(self, token: str, *, include_archived: bool = False,
+                         client_ip: str | None, client: str | None = None) -> dict[str, Any]:
+        from app.strategy import custom_signals
+
+        self._subject(token, client_ip, "read:research")
+        signals = []
+        for sig in custom_signals.load_all(self.data_dir):
+            if not isinstance(sig, dict) or not sig.get("id"):
+                continue
+            if sig.get("archived") and not include_archived:
+                continue
+            signals.append({
+                "id": sig.get("id"), "name": sig.get("name"), "kind": sig.get("kind"),
+                "type": sig.get("type", "atom"), "timeframe": sig.get("timeframe", "daily"),
+                "enabled": sig.get("enabled", True), "archived": bool(sig.get("archived")),
+                "conditions": sig.get("conditions"), "expr": sig.get("expr"),
+            })
+        return {"signals": signals}
+
+    def rulebook_rules(self, token: str, *, status: str | None = None,
+                       include_legacy: bool = False,
                        client_ip: str | None, client: str | None = None) -> dict[str, Any]:
         self._subject(token, client_ip, "read:research")
-        return {"rules": self._rulebook_service().list_rules(status=status, type=type)}
+        return {"rules": self._rulebook_service().list_rules(status=status, include_legacy=include_legacy)}
+
+    def rulebook_evaluations(self, token: str, rule_id: str, *, client_ip: str | None,
+                             client: str | None = None) -> dict[str, Any]:
+        self._subject(token, client_ip, "read:research")
+        svc = self._rulebook_service()
+        if svc.store.get_rule(rule_id) is None:
+            raise BacktestJobError("NOT_FOUND", "过滤规则不存在")
+        return {"evaluations": svc.evaluations_for(rule_id)}
 
     def rulebook_candidates(self, token: str, *, status: str | None = None, source: str | None = None,
                             client_ip: str | None, client: str | None = None) -> dict[str, Any]:
         self._subject(token, client_ip, "read:research")
-        return {"candidates": self._rulebook_service().list_candidates(status=status, source=source)}
+        items = [self._candidate_view(r) for r in self._rulebook_service().list_rules(
+            include_legacy=False, source=source) if r.get("status") in ("candidate", "rejected")]
+        if status in ("pending", "pending_eval", "evaluating"):
+            items = [r for r in items if r.get("evaluation_status") in ("pending", "evaluating")]
+        elif status == "pending_confirm":
+            items = [r for r in items if r.get("status") == "candidate" and (r.get("validation") or {}).get("passed")]
+        elif status:
+            items = [r for r in items if r.get("status") == status]
+        return {"candidates": items}
 
     def rulebook_candidate(self, token: str, candidate_id: str, *, client_ip: str | None,
                            client: str | None = None) -> dict[str, Any]:
         self._subject(token, client_ip, "read:research")
-        cand = next((c for c in self._rulebook_service().list_candidates() if c.get("candidate_id") == candidate_id), None)
-        if cand is None:
+        rule = self._rulebook_service().get_rule(candidate_id, include_legacy=False)
+        if rule is None:
             raise BacktestJobError("NOT_FOUND", "候选不存在")
-        return cand
+        return self._candidate_view(rule)
 
     def rulebook_daily(self, token: str, *, date: str | None = None, sort_by: str | None = None,
-                       reason: str | None = None, client_ip: str | None, client: str | None = None) -> dict[str, Any]:
+                       reason: str | None = None, symbol: str | None = None,
+                       client_ip: str | None, client: str | None = None) -> dict[str, Any]:
         from app.rulebook.daily import get_daily
 
         self._subject(token, client_ip, "read:research")
         store = self._rulebook_service().store
-        data = get_daily(store, day=date, sort_by=sort_by, reason=reason)
+        data = get_daily(store, day=date, sort_by=sort_by, reason=reason, symbol=symbol)
         if data is None:
-            return {"status": "empty", "message": "尚无每日清单，请先回补行情并重算今日清单"}
+            return {"status": "empty", "message": "尚无可操作池结果，请等待每日盘后任务", "pool": [], "rejected": []}
         return data
 
-    def rulebook_portfolio(self, token: str, *, client_ip: str | None, client: str | None = None) -> dict[str, Any]:
-        self._subject(token, client_ip, "read:research")
-        return self._rulebook_service().portfolio_snapshot()
+    def rulebook_daily_trend(self, token: str, *, limit: int = 120, client_ip: str | None,
+                             client: str | None = None) -> dict[str, Any]:
+        from app.rulebook.daily import pool_trend
 
-    def rulebook_submit_candidate(self, token: str, rule: dict[str, Any], *, client_ip: str | None,
+        self._subject(token, client_ip, "read:research")
+        return pool_trend(self._rulebook_service().store, limit=limit)
+
+    def rulebook_submit_candidate(self, token: str, signal_id: str, *, client_ip: str | None,
                                   client: str | None = None) -> dict[str, Any]:
         subject = self._subject(token, client_ip, "submit:research")
-        if not isinstance(rule, dict):
-            raise ValueError("rule 必须是对象")
-        # MCP 无权重/状态/锁定控制权：强制 MCP 来源并丢弃管理字段。
-        clean = {k: v for k, v in rule.items() if k not in {"status", "weight", "version", "locked", "source"}}
+        if isinstance(signal_id, dict):
+            signal_id = signal_id.get("signal_id")
+        if not isinstance(signal_id, str) or not signal_id:
+            raise ValueError("signal_id 必填（只能引用信号库已有信号）")
         svc = self._rulebook_service()
-        # 候选评估耗时可达数分钟；MCP 端 30 秒超时，提交后立即返回候选，后台评估。
-        cand = svc.submit_candidate({"rule": clean}, source="MCP", background=True)
+        cand = svc.submit_candidate(signal_id, source="MCP", background=True)
         svc.store.append_audit({
             "ts": datetime.now().isoformat(timespec="seconds"),
             "action": "mcp_submit_candidate", "subject": subject, "client": client,
-            "candidate_id": cand.get("candidate_id"), "rule_id": clean.get("id"),
-            "status": cand.get("status"), "passed": cand.get("passed"),
+            "candidate_id": cand.get("rule_id"), "rule_id": cand.get("rule_id"),
+            "signal_id": signal_id, "status": cand.get("status"),
+            "deduplicated": bool(cand.get("deduplicated")),
         })
-        return cand
+        return self._candidate_view(cand)
+
+    def rulebook_forbidden_operation(self, token: str, operation: str, *, client_ip: str | None,
+                                     client: str | None = None) -> dict[str, Any]:
+        """MCP 侧所有写生命周期操作的统一拒绝出口。"""
+        self._subject(token, client_ip, "read:research")
+        if operation in ("启用", "停用", "移除", "确认"):
+            raise BacktestJobError("RESEARCH_FORBIDDEN", f"MCP 不能{operation}过滤规则，需由用户在面板确认或操作")
+        raise BacktestJobError("RESEARCH_FORBIDDEN", "MCP 不能修改信号定义，请用户在信号库页面修改")
 
     def authenticate_transport(self, token: str, *, client_ip: str | None) -> None:
         _research_identity(self.data_dir, token, client_ip=client_ip, scope=None, charge=False)

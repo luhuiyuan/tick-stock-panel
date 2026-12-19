@@ -8,7 +8,7 @@ const extension: FrontendExtension = {
   id: 'official.rulebook',
   apiVersion: 1,
   routes: [{ id: 'rulebook', path: '/rulebook', component: Rulebook }],
-  navigation: [{ id: 'rulebook', routeId: 'rulebook', label: '规则库', icon: IconSignals }],
+  navigation: [{ id: 'rulebook', routeId: 'rulebook', label: '过滤规则', icon: IconSignals }],
 }
 
 export default extension

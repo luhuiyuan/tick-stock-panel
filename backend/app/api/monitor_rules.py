@@ -188,7 +188,6 @@ def get_options(request: Request):
             {"key": "sector", "label": "板块监控"},
             {"key": "volume_delta", "label": "轮询放量"},
             {"key": "date", "label": "日期提醒"},
-            {"key": "rulebook", "label": "规则池信号"},
         ],
         "scopes": [
             {"key": "symbols", "label": "指定标的"},

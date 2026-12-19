@@ -54,11 +54,21 @@ def _dispatch(tasks: ResearchTasks, operation: str, args: dict[str, Any], client
     if operation == 'release':
         return tasks.release('', **args, **caller)
     if operation == 'rulebook_submit_candidate':
-        return tasks.rulebook_submit_candidate('', rule=args.get('rule'), **caller)
+        signal_id = args.get('signal_id')
+        if not signal_id and isinstance(args.get('rule'), dict):
+            signal_id = args['rule'].get('signal_id')
+        return tasks.rulebook_submit_candidate('', signal_id=signal_id, **caller)
+    if operation in {'rulebook_enable_rule', 'rulebook_confirm_rule', 'rulebook_disable_rule',
+                     'rulebook_delete_rule', 'rulebook_modify_signal'}:
+        label = {'rulebook_enable_rule': '启用', 'rulebook_confirm_rule': '确认',
+                 'rulebook_disable_rule': '停用', 'rulebook_delete_rule': '移除',
+                 'rulebook_modify_signal': '修改信号定义'}[operation]
+        return tasks.rulebook_forbidden_operation('', label, **caller)
     if operation in {
         'list_inputs', 'strategy_parameters', 'strategy_ranking', 'factor_inputs', 'status', 'result',
-        'data_status', 'evolution_guide', 'rulebook_overview', 'rulebook_fields', 'rulebook_rules',
-        'rulebook_candidates', 'rulebook_candidate', 'rulebook_daily', 'rulebook_portfolio',
+        'data_status', 'evolution_guide', 'rulebook_overview', 'rulebook_fields', 'rulebook_signals',
+        'rulebook_rules', 'rulebook_evaluations', 'rulebook_candidates', 'rulebook_candidate',
+        'rulebook_daily', 'rulebook_daily_trend',
     }:
         return getattr(tasks, operation)('', **args, **caller)
     raise RuntimeError('Unregistered research operation')

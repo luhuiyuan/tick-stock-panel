@@ -43,12 +43,13 @@ def make_research_server(call: Operation) -> MCPServer:
         '(for example \"在指定区间内未产生买入信号\" means the strategy produced no entry signal for those '
         'symbols/window: change symbols, window or parameters and retry instead of re-running the same request); '
         'research_result on a failed task also returns state/stop_reason/error without sections.'
-        ' Global rulebook (rulebook_*) tools: read the rule/signal library, field whitelist, daily pool and '
-        'simulated portfolio, submit a candidate rule/signal and poll its evaluation result. MCP can only read '
-        'and submit candidates (source is forced to MCP); it cannot activate, change weights, disable or delete '
-        'rules — a candidate only becomes active after the user confirms it in the panel. Call '
-        'research_rulebook_fields first to see allowed fields, operators and the rule definition schema. '
-        'Every submission counts toward multiple-testing attempts and is written to the audit log.'
+        ' Global filter rules (rulebook_*) tools: signals live in the signal library and are the only definition '
+        'source. A global filter rule is a snapshot reference to one existing daily signal: hit = excluded; the '
+        'daily pool is the whole market minus the union of all active filter rules. MCP can read signals, rules, '
+        'evaluation reports and the daily pool, and submit a candidate by signal_id only; evaluation runs in the '
+        'background and the candidate waits for the user to confirm in the panel. MCP cannot activate, disable, '
+        'delete or modify rule/signal definitions. Call research_rulebook_signals to find a signal id, then '
+        'postpone submission only when its evaluation has passed. Every submission is written to the audit log.'
     ))
 
     @server.tool(structured_output=True)
@@ -155,28 +156,37 @@ def make_research_server(call: Operation) -> MCPServer:
 
     @server.tool(structured_output=True)
     async def research_rulebook_overview(ctx: Context) -> dict[str, Any]:
-        """Read rulebook summary: rule/candidate counts, latest daily date, latest weight version, portfolio summary and local data status."""
+        """Read global filter rule summary: rule/candidate counts, active rules, latest daily pool summary and local data status."""
         return await call(ctx, 'rulebook_overview')
 
     @server.tool(structured_output=True)
     async def research_rulebook_fields(ctx: Context) -> dict[str, Any]:
-        """Read allowed feature fields, unsupported fields, operators, rule types and the candidate definition schema. Call this before submitting a candidate."""
+        """Read feature field whitelist and filter-rule semantics. Filter conditions must be defined in the signal library first; candidates only reference signal_id."""
         return await call(ctx, 'rulebook_fields')
 
     @server.tool(structured_output=True)
-    async def research_rulebook_rules(ctx: Context, status: Literal['active', 'disabled'] | None = None,
-                                      type: Literal['hard_rule', 'soft_rule', 'buy_signal', 'sell_signal', 'risk_sell'] | None = None) -> dict[str, Any]:
-        """List rulebook rules/signals with type, status, weight, source and conditions."""
-        args: dict[str, Any] = {}
+    async def research_rulebook_signals(ctx: Context, include_archived: bool = False) -> dict[str, Any]:
+        """List signals in the signal library that can be registered as global filter rules (daily signals). Use the returned signal id for submission."""
+        return await call(ctx, 'rulebook_signals', include_archived=include_archived)
+
+    @server.tool(structured_output=True)
+    async def research_rulebook_rules(ctx: Context,
+                                      status: Literal['candidate', 'active', 'disabled', 'rejected'] | None = None,
+                                      include_legacy: bool = False) -> dict[str, Any]:
+        """List registered global filter rules with referenced signal id/version, snapshot status, validation summary and removal ratio. Legacy rules are retained read-only."""
+        args: dict[str, Any] = {'include_legacy': include_legacy}
         if status is not None:
             args['status'] = status
-        if type is not None:
-            args['type'] = type
         return await call(ctx, 'rulebook_rules', **args)
 
     @server.tool(structured_output=True)
+    async def research_rulebook_evaluations(rule_id: Identifier, ctx: Context) -> dict[str, Any]:
+        """Read evaluation history for one filter rule: pass/fail, reasons, dev and holdout metrics, false-kill cost, monthly stability, pool and redundancy checks."""
+        return await call(ctx, 'rulebook_evaluations', rule_id=rule_id)
+
+    @server.tool(structured_output=True)
     async def research_rulebook_candidates(ctx: Context, status: str | None = None, source: str | None = None) -> dict[str, Any]:
-        """List submitted candidates with status, metrics, holdout validation and rejection reasons. Filter by status (pending_eval/pending_confirm/rejected/active/rejected_by_user) or source (MCP/面板录入/对话转写/种子规则)."""
+        """List candidate/rejected filter rules with evaluation_status, validation result and reasons. Filter by status (pending/pending_confirm/candidate/rejected) or source (MCP/面板录入)."""
         args: dict[str, Any] = {}
         if status is not None:
             args['status'] = status
@@ -186,19 +196,19 @@ def make_research_server(call: Operation) -> MCPServer:
 
     @server.tool(structured_output=True)
     async def research_rulebook_candidate(candidate_id: Identifier, ctx: Context) -> dict[str, Any]:
-        """Read one candidate's evaluation status and full result: metrics, holdout metrics, evaluation window, thresholds, correlation and rejection reasons."""
+        """Read one candidate's evaluation status and result. Poll until evaluation_status becomes done and validation.passed is true or status is rejected; passing still requires the user to confirm in the panel."""
         return await call(ctx, 'rulebook_candidate', candidate_id=candidate_id)
 
     @server.tool(structured_output=True)
-    async def research_rulebook_submit_candidate(rule: dict[str, Any], ctx: Context) -> dict[str, Any]:
-        """Submit one rule/signal candidate for evaluation (single-rule statistics + holdout + multiple-testing + correlation). Returns immediately with status pending_eval; evaluation runs in the background (may take minutes on full market data). Poll research_rulebook_candidate with the returned candidate_id until status becomes pending_confirm or rejected. Source is forced to MCP; status/weight/locked/source fields are ignored. This NEVER activates the rule: if it passes it becomes pending_confirm and waits for the user in the panel. Call research_rulebook_fields first. Each call creates a new candidate and increments the attempt counter."""
-        return await call(ctx, 'rulebook_submit_candidate', rule=rule)
+    async def research_rulebook_submit_candidate(signal_id: Identifier, ctx: Context) -> dict[str, Any]:
+        """Submit one existing signal from the signal library as a global filter rule candidate. Returns immediately with rule_id/candidate_id and evaluation_status evaluating; evaluation runs in the background and may take minutes on full-market history. Poll research_rulebook_candidate. The source is forced to MCP and the rule uses the signal's version snapshot; MCP cannot confirm/activate and duplicate submission of the same signal version is deduplicated."""
+        return await call(ctx, 'rulebook_submit_candidate', signal_id=signal_id)
 
     @server.tool(structured_output=True)
     async def research_rulebook_daily(ctx: Context, date: str | None = None,
-                                      sort_by: Literal['fwd_1', 'fwd_5', 'fwd_10', 'fwd_20'] | None = None,
-                                      reason: Literal['hard_rule', 'soft_threshold', 'top_n'] | None = None) -> dict[str, Any]:
-        """Read the daily rulebook pool: selected stocks with soft-rule scores, buy signals and suggested weights, plus not-in-pool stocks with reasons and forward 1/5/10/20-day absolute returns. Optionally pass a daily date and sort/filter the not-in-pool list."""
+                                      sort_by: Literal['return_desc', 'return_asc', 'symbol'] | None = None,
+                                      reason: str | None = None, symbol: str | None = None) -> dict[str, Any]:
+        """Read the daily actionable pool: all market stocks minus the union of active global filter rules, with rejected list and per-stock reasons. Optionally pass date, rule_id as reason, a symbol to query all reasons, or sort rejected stocks by forward return."""
         args: dict[str, Any] = {}
         if date is not None:
             args['date'] = date
@@ -206,11 +216,14 @@ def make_research_server(call: Operation) -> MCPServer:
             args['sort_by'] = sort_by
         if reason is not None:
             args['reason'] = reason
+        if symbol is not None:
+            args['symbol'] = symbol
         return await call(ctx, 'rulebook_daily', **args)
 
     @server.tool(structured_output=True)
-    async def research_rulebook_portfolio(ctx: Context) -> dict[str, Any]:
-        """Read the simulated portfolio maintained by the rulebook: cash, positions, nav, trades, metrics and monthly slices."""
-        return await call(ctx, 'rulebook_portfolio')
+    async def research_rulebook_daily_trend(ctx: Context,
+                                            limit: Annotated[int, Field(strict=True, ge=1, le=500)] = 120) -> dict[str, Any]:
+        """Read historical daily pool sizes and rejected-vs-pool forward return comparison."""
+        return await call(ctx, 'rulebook_daily_trend', limit=limit)
 
     return server

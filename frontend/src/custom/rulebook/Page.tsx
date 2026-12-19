@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Play, Plus, RefreshCw, RotateCcw, Settings2, Sparkles, Trash2, AlertTriangle } from 'lucide-react'
+import {
+  AlertTriangle, Ban, Check, Eye, Loader2, Play, Plus, RefreshCw, RotateCcw,
+  Settings2, Trash2, X,
+} from 'lucide-react'
 import { api } from '@/lib/api'
 import type {
-  RulebookCandidate, RulebookCondition, RulebookDaily, RulebookMetrics,
-  RulebookPortfolio, RulebookRule, RulebookVersion, RulebookWeightRow,
+  RulebookDaily, RulebookRule, RulebookValidation, RulebookWindowReport,
 } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { PageHeader } from '@/components/PageHeader'
@@ -12,37 +14,24 @@ import { Modal } from '@/components/Modal'
 import { Skeleton } from '@/components/data/Skeleton'
 import { toast } from '@/components/Toast'
 
-type Tab = 'daily' | 'rules' | 'candidates' | 'weights' | 'portfolio'
+type Tab = 'pool' | 'rules'
 
-const TABS: { id: Tab; label: string }[] = [
-  { id: 'daily', label: '每日清单' },
-  { id: 'rules', label: '规则与信号库' },
-  { id: 'candidates', label: '候选审核' },
-  { id: 'weights', label: '权重历史' },
-  { id: 'portfolio', label: '模拟组合' },
-]
-
-const TYPE_LABEL: Record<string, string> = {
-  hard_rule: '硬规则', soft_rule: '软规则', buy_signal: '买入信号',
-  sell_signal: '卖出信号', risk_sell: '风控卖出',
+const STATUS_META: Record<string, { label: string; cls: string }> = {
+  active: { label: '生效中', cls: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' },
+  candidate: { label: '待确认', cls: 'bg-amber-400/10 text-amber-500 border-amber-400/20' },
+  disabled: { label: '已停用', cls: 'bg-muted/10 text-muted border-border' },
+  rejected: { label: '未达标', cls: 'bg-red-500/10 text-red-400 border-red-500/20' },
 }
-const STATUS_LABEL: Record<string, string> = {
-  active: '生效中', candidate: '候选中', disabled: '已停用', pending_eval: '待评估',
-  pending_confirm: '待确认', rejected: '未达标', rejected_by_user: '已拒绝',
-  evaluating: '评估中',
+const EVAL_STATUS_LABEL: Record<string, string> = {
+  pending: '待评估', evaluating: '评估中', done: '已评估', failed: '评估失败',
 }
-const CATEGORY_LABEL: Record<string, string> = {
-  hard_rule: '硬规则剔除', soft_threshold: '软规则分数不足', top_n: '排名未进前 N',
-}
-const SOURCE_LABEL: Record<string, string> = {
-  面板录入: '面板录入', 对话转写: '对话转写', MCP: 'MCP', 种子规则: '种子规则',
-}
+const SOURCE_LABEL: Record<string, string> = { 面板录入: '面板录入', MCP: 'MCP' }
 
 function pct(v: unknown, digits = 2): string {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return '—'
   return `${(Number(v) * 100).toFixed(digits)}%`
 }
-function num(v: unknown, digits = 3): string {
+function num(v: unknown, digits = 4): string {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return '—'
   return Number(v).toFixed(digits)
 }
@@ -50,7 +39,10 @@ function int(v: unknown): string {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return '—'
   return String(Math.round(Number(v)))
 }
-function Badge({ children, tone = 'muted' }: { children: React.ReactNode; tone?: 'accent' | 'warn' | 'muted' | 'danger' | 'ok' }) {
+function shortHash(h?: string | null): string {
+  return h ? h.slice(0, 8) : '—'
+}
+function Badge({ children, tone = 'muted', title }: { children: React.ReactNode; tone?: 'accent' | 'warn' | 'muted' | 'danger' | 'ok'; title?: string }) {
   const cls = {
     accent: 'bg-accent/10 text-accent border-accent/20',
     warn: 'bg-amber-400/10 text-amber-500 border-amber-400/20',
@@ -58,7 +50,7 @@ function Badge({ children, tone = 'muted' }: { children: React.ReactNode; tone?:
     ok: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20',
     muted: 'bg-muted/10 text-muted border-border',
   }[tone]
-  return <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${cls}`}>{children}</span>
+  return <span title={title} className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${cls}`}>{children}</span>
 }
 function MetricBox({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
@@ -72,1001 +64,898 @@ function EmptyBox({ title, desc, action }: { title: string; desc?: string; actio
   return (
     <div className="flex flex-col items-center justify-center gap-2 rounded-card border border-dashed border-border bg-surface/40 px-4 py-10 text-center">
       <div className="text-sm font-medium text-secondary">{title}</div>
-      {desc && <div className="max-w-lg text-xs text-muted">{desc}</div>}
+      {desc && <div className="max-w-xl text-xs leading-5 text-muted">{desc}</div>}
       {action}
+    </div>
+  )
+}
+function SectionTitle({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
+  return (
+    <div className="mb-2 flex items-center justify-between gap-2">
+      <h3 className="text-xs font-semibold text-secondary">{children}</h3>
+      {right}
+    </div>
+  )
+}
+
+function PoolTrendChart({ points }: { points: Array<{ date: string; pool_count: number | null; rejected_count: number | null }> }) {
+  if (points.length < 2) return <div className="py-6 text-center text-xs text-muted">积累 2 个交易日以上即可查看规模趋势</div>
+  const vals = points.map(p => p.pool_count ?? 0)
+  const max = Math.max(...vals, 1)
+  const min = Math.min(...vals, 0)
+  const span = Math.max(max - min, 1)
+  const W = 760
+  const H = 90
+  const coords = points.map((p, i) => {
+    const x = (i / Math.max(points.length - 1, 1)) * W
+    const y = H - 10 - (((p.pool_count ?? 0) - min) / span) * (H - 20)
+    return { x, y, p }
+  })
+  const path = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ')
+  const last = points[points.length - 1]
+  const first = points[0]
+  return (
+    <div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-24 w-full overflow-visible" preserveAspectRatio="none" role="img" aria-label="池子规模趋势">
+        <polyline points={path} fill="none" stroke="currentColor" strokeWidth="2" className="text-accent" vectorEffect="non-scaling-stroke" />
+        {coords.map((c, i) => (
+          <circle key={i} cx={c.x} cy={c.y} r="2.5" className="fill-accent">
+            <title>{`${c.p.date} · 池子 ${c.p.pool_count ?? '—'} / 剔除 ${c.p.rejected_count ?? '—'}`}</title>
+          </circle>
+        ))}
+      </svg>
+      <div className="mt-1 flex justify-between text-[10px] text-muted">
+        <span>{first.date} · 池子 {first.pool_count ?? '—'}</span>
+        <span>{last.date} · 池子 {last.pool_count ?? '—'}（高 {max} / 低 {min}）</span>
+      </div>
+    </div>
+  )
+}
+
+function WindowReport({ title, w }: { title: string; w?: RulebookWindowReport | null }) {
+  if (!w) return null
+  const main = w.main || {}
+  const removal = w.removal || {}
+  const fk = w.false_kill || {}
+  const monthly = w.monthly || { months: [], negative_months: 0, month_count: 0, negative_month_ratio: null }
+  const pool = w.pool || {}
+  const red = w.redundancy || {}
+  return (
+    <section className="rounded-card border border-border bg-base p-3">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="text-sm font-semibold text-foreground">{title}</div>
+        <div className="font-mono text-[10px] text-muted">{w.window_start ?? '—'} ~ {w.window_end ?? '—'}</div>
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <MetricBox label="主窗口区分度" value={num(main.discrimination)} hint="保留组后续收益均值 − 剔除组后续收益均值；必须为正" />
+        <MetricBox label="保留组均值" value={pct(main.kept_mean)} />
+        <MetricBox label="剔除组均值" value={pct(main.removed_mean)} />
+        <MetricBox label="有效剔除样本" value={int(main.removed_samples)} />
+        <MetricBox label="日均剔除比例" value={pct(removal.avg_removal_ratio)} />
+        <MetricBox label="最大日剔除比例" value={pct(removal.max_removal_ratio)} />
+        <MetricBox label="日均池子规模" value={num(pool.combined_avg_pool_size, 1)} hint="叠加其余已启用规则后的可操作池规模" />
+        <MetricBox label="日度 t 统计" value={num(w.t_stat, 2)} />
+      </div>
+      <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div>
+          <div className="mb-1 text-[11px] font-medium text-secondary">多窗口对照</div>
+          <div className="overflow-hidden rounded border border-border">
+            <table className="w-full text-left text-[11px]">
+              <thead className="bg-elevated/60 text-muted">
+                <tr><th className="px-2 py-1.5">窗口</th><th className="px-2 py-1.5 text-right">剔除组</th><th className="px-2 py-1.5 text-right">保留组</th><th className="px-2 py-1.5 text-right">区分度</th><th className="px-2 py-1.5 text-right">剔除样本</th></tr>
+              </thead>
+              <tbody>
+                {Object.values(w.horizons || {}).map(h => (
+                  <tr key={h.horizon} className="border-t border-border/60">
+                    <td className="px-2 py-1 text-secondary">{h.horizon} 日</td>
+                    <td className="px-2 py-1 text-right font-mono">{pct(h.removed_mean)}</td>
+                    <td className="px-2 py-1 text-right font-mono">{pct(h.kept_mean)}</td>
+                    <td className={`px-2 py-1 text-right font-mono ${(h.discrimination ?? 0) > 0 ? 'text-emerald-500' : 'text-red-400'}`}>{num(h.discrimination)}</td>
+                    <td className="px-2 py-1 text-right font-mono text-muted">{int(h.removed_samples)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div className="space-y-1.5 text-[11px] text-secondary">
+          <div><span className="text-muted">误杀机会成本：</span>剔除组内后续涨幅前 {pct((fk.top_pct ?? 0.1) * 100, 0)} 样本均值 <span className="font-mono text-foreground">{pct(fk.top_decile_mean_return)}</span>；显著大涨（≥{pct((fk.strong_gain_threshold ?? 0.1) * 100, 0)}）占比 <span className="font-mono text-foreground">{pct(fk.strong_gain_ratio)}</span></div>
+          <div><span className="text-muted">按月稳定性：</span>{monthly.month_count ?? 0} 个月中负区分度 {monthly.negative_months ?? 0} 个（<span className="font-mono text-foreground">{pct(monthly.negative_month_ratio)}</span>）</div>
+          <div><span className="text-muted">叠加后池子：</span>均值 {num(pool.combined_avg_pool_size, 1)}（{pct(pool.combined_avg_pool_ratio)} 全市场），区间 {int(pool.combined_min_pool_size)} ~ {int(pool.combined_max_pool_size)}；启用前均值 {num(pool.active_avg_pool_size, 1)}</div>
+          <div><span className="text-muted">冗余/边际：</span>最高命中重叠 <span className="font-mono text-foreground">{pct(red.max_overlap)}</span>{red.max_overlap_rule ? `（${red.max_overlap_rule}）` : ''}；边际区分度 <span className="font-mono text-foreground">{num(red.marginal_discrimination)}</span>；边际池子变化 <span className="font-mono text-foreground">{num(red.marginal_pool_delta, 1)}</span></div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function ValidationView({ val, evalWindow }: { val?: RulebookValidation | null; evalWindow?: Record<string, unknown> | null }) {
+  if (!val) return <div className="text-xs text-muted">尚无评估结果</div>
+  if (val.error) return <div className="rounded border border-red-500/30 bg-red-500/5 p-3 text-xs text-red-400">评估异常：{val.error}</div>
+  const checks = val.checks || {}
+  const win = val.eval_window || evalWindow || {}
+  return (
+    <div className="space-y-3">
+      <div className={`rounded-card border p-3 ${val.passed ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-red-500/30 bg-red-500/5'}`}>
+        <div className="flex flex-wrap items-center gap-2">
+          {val.passed ? <Badge tone="ok">评估通过</Badge> : <Badge tone="danger">评估未通过</Badge>}
+          <span className="text-xs text-muted">评估时间 {val.evaluated_at?.replace('T', ' ') ?? '—'}</span>
+          <span className="font-mono text-[10px] text-muted">快照版本 {shortHash(val.signal_version)}</span>
+        </div>
+        <div className="mt-2 font-mono text-[10px] text-muted">
+          开发窗 {String(win.start ?? '—')} ~ {String(win.dev_end ?? '—')} · 留出窗 {String(win.holdout_start ?? '—')} ~ {String(win.end ?? '—')}
+        </div>
+        {(val.reasons || []).length > 0 && (
+          <ul className="mt-2 space-y-1 text-xs text-red-400">
+            {(val.reasons ?? []).map((r, i) => <li key={i}>• {r}</li>)}
+          </ul>
+        )}
+        {(val.warnings || checks.warnings || []).length > 0 && (
+          <ul className="mt-2 space-y-1 text-xs text-amber-500">
+            {(val.warnings || checks.warnings || []).map((r, i) => <li key={i}>⚠ {r}</li>)}
+          </ul>
+        )}
+      </div>
+      <WindowReport title="开发窗口（全部可得历史减去最近 6 个月）" w={val.dev} />
+      <WindowReport title="留出窗口（最近 6 个月）" w={val.holdout} />
+      <div className="rounded-card border border-border bg-base p-3 text-[11px] text-muted">
+        <span className="font-medium text-secondary">数据口径限制：</span>
+        {val.dev?.data_note || (val.dev?.data_limits?.adjustment as string) || '数据源不提供历史 ST、停牌、退市、新股状态，历史评估结果存在偏乐观可能；复权价用于指标与收益，绝对价格阈值使用不复权原始价。'}
+      </div>
     </div>
   )
 }
 
 export function Rulebook() {
   const qc = useQueryClient()
-  const [tab, setTab] = useState<Tab>('daily')
+  const [tab, setTab] = useState<Tab>('pool')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const overview = useQuery({
-    queryKey: QK.rulebookOverview,
-    queryFn: api.rulebookOverview,
-    refetchInterval: 30000,
+  const [registerOpen, setRegisterOpen] = useState(false)
+  const [detailRule, setDetailRule] = useState<RulebookRule | null>(null)
+  const [showLegacy, setShowLegacy] = useState(false)
+
+  const overview = useQuery({ queryKey: QK.rulebookOverview, queryFn: api.rulebookOverview, refetchInterval: 20000 })
+  const rules = useQuery({
+    queryKey: QK.rulebookRules(showLegacy),
+    queryFn: () => api.rulebookRules({ include_legacy: showLegacy }),
+    refetchInterval: query => {
+      const list = query.state.data?.rules ?? []
+      return list.some(r => r.evaluation_status === 'evaluating' || r.evaluation_status === 'pending') ? 2500 : false
+    },
   })
+
+  const invalidateAll = () => {
+    void qc.invalidateQueries({ queryKey: ['rulebook'] })
+  }
+
   const rebuild = useMutation({
     mutationFn: () => api.rulebookRebuildDaily(),
     onSuccess: (d) => {
-      toast(`已生成 ${d.date ?? ''} 每日清单`, 'success')
-      qc.invalidateQueries({ queryKey: ['rulebook'] })
+      toast(d.status === 'unchanged' ? (d.message || '已保留既有结果') : `已生成 ${d.date ?? ''} 可操作池`, d.status === 'unchanged' ? 'success' : 'success')
+      invalidateAll()
     },
     onError: (e: Error) => toast(e.message, 'error'),
   })
 
+  const counts = overview.data?.rule_counts
   const ds = overview.data?.data_status
-  const noData = !!overview.data && ds?.symbols === 0
-
+  const tabs: Array<{ id: Tab; label: string; badge?: number }> = [
+    { id: 'pool', label: '可操作池', badge: overview.data?.daily_summary?.pool_count },
+    { id: 'rules', label: '过滤规则', badge: counts?.active },
+  ]
 
   return (
     <div className="flex h-full flex-col">
       <PageHeader
-        title="规则库"
-        subtitle="全局选股规则 · 买卖信号 · 月度权重进化 · 模拟组合"
+        title="全局过滤规则"
+        subtitle="信号库定义命中条件 · 命中即剔除 · 可操作池 = 全市场 − 全部启用规则命中并集"
         right={
           <div className="flex items-center gap-1.5">
-            <button type="button" onClick={() => { qc.invalidateQueries({ queryKey: ['rulebook'] }) }}
+            <button type="button" onClick={invalidateAll}
               className="inline-flex h-7 items-center gap-1 rounded-btn border border-border bg-surface px-2.5 text-[11px] text-secondary hover:text-foreground" title="刷新">
               <RefreshCw size={13} /> 刷新
             </button>
-            <button type="button" onClick={() => rebuild.mutate()} disabled={rebuild.isPending || noData}
+            <button type="button" onClick={() => rebuild.mutate()} disabled={rebuild.isPending}
               className="inline-flex h-7 items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-2.5 text-[11px] font-medium text-accent hover:bg-accent/20 disabled:opacity-40">
-              <Play size={13} /> {rebuild.isPending ? '计算中…' : '重算今日清单'}
+              <Play size={13} /> {rebuild.isPending ? '计算中…' : '重算最新交易日'}
             </button>
             <button type="button" onClick={() => setSettingsOpen(true)}
               className="inline-flex h-7 items-center gap-1 rounded-btn border border-border bg-surface px-2.5 text-[11px] text-secondary hover:text-foreground">
-              <Settings2 size={13} /> 参数设置
+              <Settings2 size={13} /> 评估参数
             </button>
           </div>
         }
       />
-      <div className="flex items-center gap-1 border-b border-border px-5 py-1.5">
-        {TABS.map(t => (
+      <div className="flex flex-wrap items-center gap-1 border-b border-border px-5 py-1.5">
+        {tabs.map(t => (
           <button key={t.id} type="button" onClick={() => setTab(t.id)}
-            className={`rounded-btn px-3 py-1.5 text-xs transition-colors ${tab === t.id ? 'bg-accent/10 font-medium text-accent' : 'text-secondary hover:bg-elevated hover:text-foreground'}`}>
+            className={`inline-flex items-center gap-1.5 rounded-btn px-3 py-1.5 text-xs transition-colors ${tab === t.id ? 'bg-accent/10 font-medium text-accent' : 'text-secondary hover:bg-elevated hover:text-foreground'}`}>
             {t.label}
-            {t.id === 'candidates' && (overview.data?.candidate_counts?.pending_confirm ?? 0) > 0 && (
-              <span className="ml-1.5 rounded-full bg-amber-500/20 px-1.5 text-[10px] text-amber-500">
-                {overview.data?.candidate_counts?.pending_confirm}
-              </span>
+            {t.badge !== undefined && t.badge !== null && (
+              <span className="rounded bg-elevated px-1 font-mono text-[10px] text-muted">{t.badge}</span>
             )}
           </button>
         ))}
-        <div className="ml-auto flex items-center gap-3 text-[10px] text-muted">
+        <div className="ml-auto flex flex-wrap items-center gap-3 text-[10px] text-muted">
           {ds && (ds.symbols > 0
-            ? <span>本地日线：{ds.symbols} 只 · {ds.trading_days} 个交易日 · {ds.first_date} ~ {ds.last_date}{ds.has_adj_factor ? ' · 含复权因子' : ' · 无复权因子'}</span>
-            : <span className="text-amber-500">本地日线为空：请先在数据同步页面获取日线数据</span>)}
+            ? <span>本地日线：{ds.symbols} 只 · {ds.trading_days} 个交易日 · {ds.first_date} ~ {ds.last_date}</span>
+            : <span className="text-amber-500">本地日线为空</span>)}
+          {!!counts?.pending_confirm && <span className="text-amber-500">{counts.pending_confirm} 条候选评估通过，待你确认生效</span>}
         </div>
       </div>
-
-      {noData && (
-        <div className="mx-5 mt-3 flex items-start gap-2 rounded-card border border-amber-400/30 bg-amber-400/5 px-4 py-3 text-xs text-amber-500">
-          <AlertTriangle size={15} className="mt-0.5 shrink-0" />
-          <div>
-            <div className="font-medium">本地还没有日线数据，规则评估、每日清单和模拟组合暂时没有数据基础</div>
-            <div className="mt-0.5 text-amber-500/80">请先在数据同步页面获取日线数据。</div>
-          </div>
-        </div>
-      )}
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        <div className="mx-auto max-w-7xl">
-          {overview.isLoading && <Skeleton h="h-24" />}
-          {overview.isError && (
-            <EmptyBox title="规则库加载失败" desc={(overview.error as Error)?.message}
-              action={<button type="button" className="rounded-btn border border-border px-3 py-1 text-xs" onClick={() => overview.refetch()}>重试</button>} />
-          )}
-          {overview.data && (
-            <>
-              {tab === 'daily' && <DailyTab onRebuild={() => rebuild.mutate()} rebuilding={rebuild.isPending} />}
-              {tab === 'rules' && <RulesTab onSubmitted={() => setTab('candidates')} />}
-              {tab === 'candidates' && <CandidatesTab onChanged={() => qc.invalidateQueries({ queryKey: ['rulebook'] })} />}
-              {tab === 'weights' && <WeightsTab />}
-              {tab === 'portfolio' && <PortfolioTab />}
-            </>
+        <div className="mx-auto max-w-6xl">
+          {tab === 'pool' ? (
+            <PoolTab rebuildPending={rebuild.isPending} onRebuild={() => rebuild.mutate()} />
+          ) : (
+            <RulesTab
+              rules={rules.data?.rules ?? []}
+              loading={rules.isLoading}
+              showLegacy={showLegacy}
+              setShowLegacy={setShowLegacy}
+              onOpenRegister={() => setRegisterOpen(true)}
+              onOpenDetail={setDetailRule}
+              onChanged={invalidateAll}
+            />
           )}
         </div>
       </div>
+
+      {registerOpen && (
+        <RegisterModal
+          existing={rules.data?.rules ?? []}
+          onClose={() => setRegisterOpen(false)}
+          onDone={(rule) => {
+            setRegisterOpen(false)
+            setDetailRule(rule)
+            toast('已注册为候选并开始后台评估；通过后需人工确认才会生效', 'success')
+            invalidateAll()
+          }}
+        />
+      )}
+      {detailRule && (
+        <DetailModal
+          rule={detailRule}
+          onClose={() => setDetailRule(null)}
+          onChanged={(r) => { setDetailRule(r); invalidateAll() }}
+        />
+      )}
       {settingsOpen && overview.data && (
-        <SettingsDrawer settings={overview.data.settings} onClose={() => setSettingsOpen(false)}
-          onSaved={() => { qc.invalidateQueries({ queryKey: ['rulebook'] }); setSettingsOpen(false) }} />
+        <SettingsModal settings={overview.data.settings} onClose={() => setSettingsOpen(false)} onSaved={() => { setSettingsOpen(false); invalidateAll() }} />
       )}
     </div>
   )
 }
 
-// ══════════════ 每日清单 ══════════════
-function DailyTab({ onRebuild, rebuilding }: { onRebuild: () => void; rebuilding: boolean }) {
-  const [date, setDate] = useState<string>('')
-  const [sortBy, setSortBy] = useState<string>('')
-  const [reason, setReason] = useState<string>('')
-  const daily = useQuery<RulebookDaily>({
-    queryKey: QK.rulebookDaily(date, sortBy, reason),
-    queryFn: () => api.rulebookDaily({ date: date || undefined, sort_by: sortBy || undefined, reason: reason || undefined }),
+function PoolTab({ rebuildPending, onRebuild }: {
+  rebuildPending: boolean
+  onRebuild: () => void
+}) {
+  const [date, setDate] = useState('')
+  const [sortBy, setSortBy] = useState('')
+  const [reason, setReason] = useState('')
+  const [symbolInput, setSymbolInput] = useState('')
+  const [symbolQuery, setSymbolQuery] = useState('')
+  const daily = useQuery({
+    queryKey: QK.rulebookDaily(date, sortBy, reason, symbolQuery),
+    queryFn: () => api.rulebookDaily({
+      date: date || undefined, sort_by: sortBy || undefined,
+      reason: reason || undefined, symbol: symbolQuery || undefined,
+    }),
   })
-  const d = daily.data
-  const empty = daily.isLoading || !d || d.status === 'empty' || !d.date
-  if (empty) {
+  const trend = useQuery({ queryKey: QK.rulebookTrend, queryFn: () => api.rulebookDailyTrend(120) })
+  const d: RulebookDaily | undefined = daily.data
+  const stats = d?.rejected_return_stats
+  const rejected = d?.rejected ?? []
+  const pool = d?.pool ?? []
+
+  if (daily.isLoading) return <div className="space-y-3"><Skeleton className="h-24 w-full" /><Skeleton className="h-56 w-full" /></div>
+  if (!d || d.status === 'empty' || (!d.date && (d.pool?.length ?? 0) === 0)) {
     return (
       <EmptyBox
-        title={daily.isLoading ? '加载中…' : '尚无每日清单'}
-        desc={d?.message || '每个交易日收盘后会自动生成，也可以点击右上角「重算今日清单」立即生成。'}
-        action={!daily.isLoading ? <button type="button" onClick={onRebuild} disabled={rebuilding}
-          className="mt-1 inline-flex items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-3 py-1.5 text-xs text-accent disabled:opacity-40"><Play size={12} />{rebuilding ? '计算中…' : '重算今日清单'}</button> : undefined}
+        title="尚无可操作池结果"
+        desc="每个交易日盘后会自动按全部启用过滤规则生成标的池；也可以手动重算最新交易日。当前启用规则会永远把命中的股票剔除，不做数量上限或排序补足。"
+        action={<button type="button" onClick={onRebuild} disabled={rebuildPending} className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-btn border border-accent/30 bg-accent/10 px-3 text-xs font-medium text-accent hover:bg-accent/20 disabled:opacity-40"><Play size={13} />{rebuildPending ? '计算中…' : '重算最新交易日'}</button>}
       />
     )
   }
-  const stats = d.not_in_pool_stats?.horizons ?? {}
-  const horizons = ['1', '5', '10', '20']
-  const pool = d.pool ?? []
-  const signals = d.signals ?? []
-  const notIn = d.not_in_pool ?? []
+
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
-        <MetricBox label="清单日期" value={d.date ?? '—'} hint={d.generated_at} />
-        <MetricBox label="入池标的" value={String(pool.length)} />
-        <MetricBox label="未入池标的" value={String(notIn.length)} />
-        <MetricBox label="池内出信号" value={String(signals.filter(s => s.triggered).length)} />
-        <MetricBox label="买入信号总数" value={String(signals.reduce((a, s) => a + (s.fired?.length ?? 0), 0))} />
-      </div>
-      {d.data_note && (
-        <div className="rounded-btn border border-border bg-surface/60 px-3 py-2 text-[11px] leading-relaxed text-muted">
-          数据口径：{d.data_note}
-        </div>
-      )}
-
-      <section>
-        <div className="mb-2 flex items-center justify-between">
-          <h2 className="text-sm font-semibold">当日标的池（硬规则过滤 → 软规则加权 → 分数线 → 前 N）</h2>
-          <span className="text-[11px] text-muted">清单 {d.date}</span>
-        </div>
-        {pool.length === 0 ? <EmptyBox title="当日无标的入池" desc="可能是硬规则全部剔除，或软规则分数未达分数线；可展开下方未入池原因查看。" /> : (
-          <div className="overflow-x-auto rounded-card border border-border">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-surface text-[11px] text-muted">
-                <tr><th className="px-3 py-2">股票</th><th className="px-3 py-2">收盘</th><th className="px-3 py-2">加权得分</th><th className="px-3 py-2">命中软规则</th><th className="px-3 py-2 text-right">后续 5 日</th></tr>
-              </thead>
-              <tbody>
-                {pool.map(p => (
-                  <tr key={p.symbol} className="border-t border-border/60">
-                    <td className="px-3 py-1.5"><span className="font-mono">{p.symbol}</span> <span className="text-muted">{p.name}</span></td>
-                    <td className="px-3 py-1.5 font-mono">{p.close ?? '—'}</td>
-                    <td className="px-3 py-1.5 font-mono">{num(p.score, 2)}</td>
-                    <td className="px-3 py-1.5">
-                      <div className="flex flex-wrap gap-1">
-                        {(p.soft_details ?? []).map((x: any) => (
-                          <Badge key={x.rule_id} tone="accent">{x.name} +{x.contribution}</Badge>
-                        ))}
-                        {(p.soft_details ?? []).length === 0 && <span className="text-muted">—</span>}
-                      </div>
-                    </td>
-                    <td className="px-3 py-1.5 text-right font-mono">{p.fwd_5 === null || p.fwd_5 === undefined ? '待定' : pct(p.fwd_5)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <section>
-        <h2 className="mb-2 text-sm font-semibold">池内买入信号与建议仓位</h2>
-        {signals.length === 0 ? <EmptyBox title="标的池内没有触发任何买入信号" /> : (
-          <div className="overflow-x-auto rounded-card border border-border">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-surface text-[11px] text-muted">
-                <tr><th className="px-3 py-2">股票</th><th className="px-3 py-2">命中信号（权重）</th><th className="px-3 py-2">加权分 / 门槛</th><th className="px-3 py-2">是否触发</th><th className="px-3 py-2 text-right">建议仓位</th><th className="px-3 py-2">约束/说明</th></tr>
-              </thead>
-              <tbody>
-                {signals.map(s => (
-                  <tr key={s.symbol} className="border-t border-border/60">
-                    <td className="px-3 py-1.5"><span className="font-mono">{s.symbol}</span> <span className="text-muted">{s.name}</span></td>
-                    <td className="px-3 py-1.5">
-                      {(s.fired ?? []).length === 0 ? <span className="text-muted">—</span> : (s.fired ?? []).map((f: any) => (
-                        <Badge key={f.rule_id} tone="accent">{f.name} ×{f.weight}</Badge>
-                      ))}
-                    </td>
-                    <td className="px-3 py-1.5 font-mono">{s.total_score} / {d.thresholds?.buy_threshold ?? '—'}</td>
-                    <td className="px-3 py-1.5">{s.triggered ? <Badge tone="ok">触发</Badge> : <span className="text-muted">未触发</span>}</td>
-                    <td className="px-3 py-1.5 text-right font-mono">{s.triggered ? pct(s.after_constraints_weight ?? s.suggested_weight, 1) : '—'}</td>
-                    <td className="px-3 py-1.5 text-[11px] text-muted">{s.skip_reason || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <section>
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold">未入池股票后续表现</h2>
-            <div className="text-[11px] text-muted">只看绝对收益（T+1 开盘买入、持有至 T+N 收盘）；最新交易日尚未走完的样本显示“待定”。</div>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <select value={date} onChange={e => setDate(e.target.value)} className="h-7 rounded-btn border border-border bg-surface px-2">
-              <option value="">最新清单</option>
-              {(d.available_days ?? []).map(x => <option key={x} value={x}>{x}</option>)}
-            </select>
-            <select value={reason} onChange={e => setReason(e.target.value)} className="h-7 rounded-btn border border-border bg-surface px-2">
-              <option value="">全部原因</option>
-              <option value="hard_rule">硬规则剔除</option>
-              <option value="soft_threshold">软规则分数不足</option>
-              <option value="top_n">排名未进前 N</option>
-            </select>
-            <select value={sortBy} onChange={e => setSortBy(e.target.value)} className="h-7 rounded-btn border border-border bg-surface px-2">
-              <option value="">默认排序</option>
-              <option value="fwd_1">按 1 日收益降序</option>
-              <option value="fwd_5">按 5 日收益降序</option>
-              <option value="fwd_10">按 10 日收益降序</option>
-              <option value="fwd_20">按 20 日收益降序</option>
-            </select>
-          </div>
-        </div>
-        <div className="mb-2 overflow-x-auto rounded-card border border-border">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-surface text-[11px] text-muted">
-              <tr>
-                <th className="px-3 py-2">未入池整体</th>
-                {horizons.map(h => <th key={h} className="px-3 py-2 text-right">{h} 日平均</th>)}
-                {horizons.map(h => <th key={h} className="px-3 py-2 text-right">{h} 日中位</th>)}
-                {horizons.map(h => <th key={h} className="px-3 py-2 text-right">{h} 日胜率</th>)}
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td className="px-3 py-2 text-muted">共 {stats['5']?.matured ?? 0} 条已成熟 / {stats['5']?.pending ?? 0} 条待定</td>
-                {horizons.map(h => <td key={h} className="px-3 py-2 text-right font-mono">{pct(stats[h]?.mean)}</td>)}
-                {horizons.map(h => <td key={h} className="px-3 py-2 text-right font-mono">{pct(stats[h]?.median)}</td>)}
-                {horizons.map(h => <td key={h} className="px-3 py-2 text-right font-mono">{pct(stats[h]?.win_rate, 1)}</td>)}
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        {notIn.length === 0 ? <EmptyBox title="当前筛选下没有未入池股票" /> : (
-          <div className="overflow-x-auto rounded-card border border-border">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-surface text-[11px] text-muted">
-                <tr><th className="px-3 py-2">股票</th><th className="px-3 py-2">收盘</th><th className="px-3 py-2">得分</th><th className="px-3 py-2">未入池原因</th><th className="px-3 py-2 text-right">1 日</th><th className="px-3 py-2 text-right">5 日</th><th className="px-3 py-2 text-right">10 日</th><th className="px-3 py-2 text-right">20 日</th></tr>
-              </thead>
-              <tbody>
-                {notIn.map((x: any) => (
-                  <tr key={x.symbol} className="border-t border-border/60">
-                    <td className="px-3 py-1.5"><span className="font-mono">{x.symbol}</span> <span className="text-muted">{x.name}</span></td>
-                    <td className="px-3 py-1.5 font-mono">{x.close ?? '—'}</td>
-                    <td className="px-3 py-1.5 font-mono">{num(x.score, 2)}</td>
-                    <td className="px-3 py-1.5">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Badge tone={x.reason_category === 'hard_rule' ? 'danger' : x.reason_category === 'soft_threshold' ? 'warn' : 'muted'}>{CATEGORY_LABEL[x.reason_category] ?? x.reason_category}</Badge>
-                        <span className="text-[11px] text-muted">{(x.reasons ?? []).join('；')}</span>
-                      </div>
-                    </td>
-                    {[1, 5, 10, 20].map(h => {
-                      const v = x[`fwd_${h}`]
-                      return <td key={h} className={`px-3 py-1.5 text-right font-mono ${v === null || v === undefined ? 'text-muted' : v >= 0 ? 'text-emerald-500' : 'text-red-400'}`}>{v === null || v === undefined ? '待定' : pct(v)}</td>
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-    </div>
-  )
-}
-
-// ══════════════ 规则与信号库 ══════════════
-function RuleSummary({ r }: { r: RulebookRule }) {
-  if (r.type === 'risk_sell') {
-    const p = r.params ?? {}
-    return <span className="text-[11px] text-muted">止损 {pct(p.stop_loss_pct, 1)} · 止盈 {pct(p.take_profit_pct, 1)} · 最长 {p.max_hold_days} 日</span>
-  }
-  return (
-    <div className="flex flex-wrap gap-1">
-      {(r.conditions ?? []).map((c, i) => (
-        <span key={i} className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-secondary">
-          {c.left}{c.leftDays ? `(前${c.leftDays})` : ''} {c.op} {c.right}{c.weight !== undefined && r.type === 'soft_rule' ? ` ×${c.weight}` : ''}
-        </span>
-      ))}
-      {r.type === 'soft_rule' && <span className="text-[10px] text-muted">阈值 {r.threshold}</span>}
-      {r.type === 'hard_rule' && r.hard_exclude && <Badge tone="danger">命中即剔除</Badge>}
-    </div>
-  )
-}
-
-function RulesTab({ onSubmitted }: { onSubmitted: () => void }) {
-  const qc = useQueryClient()
-  const [status, setStatus] = useState('')
-  const [type, setType] = useState('')
-  const [showCreate, setShowCreate] = useState(false)
-  const [showIntake, setShowIntake] = useState(false)
-  const list = useQuery({ queryKey: QK.rulebookRules(status, type), queryFn: () => api.rulebookRules({ status: status || undefined, type: type || undefined }) })
-  const patch = useMutation({
-    mutationFn: ({ id, p }: { id: string; p: { weight?: number; locked?: boolean; status?: string } }) => api.rulebookPatchRule(id, p),
-    onSuccess: () => { toast('已更新规则', 'success'); qc.invalidateQueries({ queryKey: ['rulebook'] }) },
-    onError: (e: Error) => toast(e.message, 'error'),
-  })
-  const rules = list.data?.rules ?? []
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <select value={status} onChange={e => setStatus(e.target.value)} className="h-7 rounded-btn border border-border bg-surface px-2 text-xs">
-          <option value="">全部状态</option><option value="active">生效中</option><option value="disabled">已停用</option>
-        </select>
-        <select value={type} onChange={e => setType(e.target.value)} className="h-7 rounded-btn border border-border bg-surface px-2 text-xs">
-          <option value="">全部类型</option>
-          {Object.entries(TYPE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-        </select>
-        <button type="button" onClick={() => setShowIntake(true)}
-          className="ml-auto inline-flex h-7 items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-3 text-xs font-medium text-accent hover:bg-accent/20">
-          <Sparkles size={13} /> 文字转写策略
-        </button>
-        <button type="button" onClick={() => setShowCreate(true)}
-          className="inline-flex h-7 items-center gap-1 rounded-btn border border-border bg-surface px-3 text-xs text-secondary hover:text-foreground">
-          <Plus size={13} /> 新建候选规则 / 信号
-        </button>
-      </div>
-      <div className="rounded-btn border border-border bg-surface/60 px-3 py-2 text-[11px] text-muted">
-        规则生命周期：种子规则冷启动直接生效；新建、对话转写、MCP 提交均先进入候选区 → 静态检查 → 单规则统计 → 组合复核 → 留出样本外验证 → 人工确认后才生效。硬规则不参与权重；软规则和买卖信号初始权重 1.0，月末评估自动调整。
-      </div>
-      {list.isLoading && <Skeleton h="h-32" />}
-      {!list.isLoading && rules.length === 0 && <EmptyBox title="没有匹配的规则或信号" />}
-      <div className="overflow-x-auto rounded-card border border-border">
-        <table className="w-full text-left text-xs">
-          <thead className="bg-surface text-[11px] text-muted">
-            <tr><th className="px-3 py-2">规则 / 信号</th><th className="px-3 py-2">类型</th><th className="px-3 py-2">状态</th><th className="px-3 py-2">权重</th><th className="px-3 py-2">来源</th><th className="px-3 py-2">定义</th><th className="px-3 py-2 text-right">操作</th></tr>
-          </thead>
-          <tbody>
-            {rules.map(r => (
-              <tr key={r.id} className="border-t border-border/60 align-top">
-                <td className="px-3 py-2">
-                  <div className="font-medium">{r.name}</div>
-                  <div className="font-mono text-[10px] text-muted">{r.id}</div>
-                  {r.description && <div className="mt-0.5 max-w-xs text-[11px] text-muted">{r.description}</div>}
-                </td>
-                <td className="px-3 py-2"><Badge>{TYPE_LABEL[r.type] ?? r.type}</Badge></td>
-                <td className="px-3 py-2">
-                  <Badge tone={r.status === 'active' ? 'ok' : r.status === 'disabled' ? 'danger' : 'warn'}>{STATUS_LABEL[r.status] ?? r.status}</Badge>
-                  {r.locked && <span className="ml-1 text-[10px] text-muted" title="锁定：自动评估不会停用它">🔒</span>}
-                  {r.disabled_reason && <div className="mt-0.5 max-w-[160px] text-[10px] text-muted">{r.disabled_reason}</div>}
-                </td>
-                <td className="px-3 py-2">
-                  {r.type === 'hard_rule' ? <span className="text-muted">不参与</span> : (
-                    <input type="number" step={0.2} min={0.2} max={2} defaultValue={r.weight}
-                      onBlur={e => { const v = Number(e.target.value); if (v !== r.weight && v >= 0.2 && v <= 2) patch.mutate({ id: r.id, p: { weight: v } }) }}
-                      className="h-6 w-16 rounded border border-border bg-surface px-1.5 font-mono text-xs" />
-                  )}
-                </td>
-                <td className="px-3 py-2 text-[11px] text-muted">{r.source}</td>
-                <td className="px-3 py-2"><RuleSummary r={r} /></td>
-                <td className="px-3 py-2 text-right">
-                  <div className="flex justify-end gap-1">
-                    {r.status === 'active' ? (
-                      <button type="button" onClick={() => patch.mutate({ id: r.id, p: { status: 'disabled' } })} className="rounded border border-border px-1.5 py-0.5 text-[10px] hover:bg-elevated">停用</button>
-                    ) : (
-                      <button type="button" onClick={() => patch.mutate({ id: r.id, p: { status: 'active' } })} className="rounded border border-accent/30 px-1.5 py-0.5 text-[10px] text-accent hover:bg-accent/10">启用</button>
-                    )}
-                    <button type="button" onClick={() => patch.mutate({ id: r.id, p: { locked: !r.locked } })} className="rounded border border-border px-1.5 py-0.5 text-[10px] hover:bg-elevated">{r.locked ? '解锁' : '锁定'}</button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {showCreate && <CreateRuleModal onClose={() => setShowCreate(false)} onDone={() => { setShowCreate(false); qc.invalidateQueries({ queryKey: ['rulebook'] }); onSubmitted() }} />}
-      {showIntake && <IntakeModal onClose={() => setShowIntake(false)} onDone={() => { setShowIntake(false); qc.invalidateQueries({ queryKey: ['rulebook'] }); onSubmitted() }} />}
-    </div>
-  )
-}
-
-const EMPTY_COND: RulebookCondition = { left: 'close', op: '>', right: 'field:ma20', leftDays: 0, rightDays: 0, weight: 1 }
-
-function CreateRuleModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const fields = useQuery({ queryKey: QK.rulebookFields, queryFn: api.rulebookFields })
-  const [type, setType] = useState('soft_rule')
-  const [source, setSource] = useState('面板录入')
-  const [id, setId] = useState(`custom_${Date.now().toString(36).slice(-5)}`)
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
-  const [threshold, setThreshold] = useState('1.0')
-  const [hardExclude, setHardExclude] = useState(true)
-  const [conds, setConds] = useState<RulebookCondition[]>([{ ...EMPTY_COND }])
-  const [risk, setRisk] = useState({ stop_loss_pct: '0.05', take_profit_pct: '0.10', max_hold_days: '10' })
-  const submit = useMutation({
-    mutationFn: () => {
-      const rule: Record<string, unknown> = { id: id.trim(), name: name.trim() || id.trim(), type, description, source }
-      if (type === 'risk_sell') {
-        rule.params = { stop_loss_pct: Number(risk.stop_loss_pct), take_profit_pct: Number(risk.take_profit_pct), max_hold_days: Number(risk.max_hold_days) }
-      } else {
-        rule.conditions = conds.map(c => ({
-          left: c.left, op: c.op, right: String(c.right).trim(),
-          leftDays: Number(c.leftDays ?? 0), rightDays: Number(c.rightDays ?? 0),
-          ...(type === 'soft_rule' ? { weight: Number(c.weight ?? 1) } : {}),
-        }))
-        if (type === 'soft_rule') rule.threshold = Number(threshold)
-        if (type === 'hard_rule') rule.hard_exclude = hardExclude
-      }
-      return api.rulebookSubmitCandidate(rule, source)
-    },
-    onSuccess: (c) => {
-      if (c.status === 'pending_confirm') toast('候选评估达标，已进入「待确认」，请在候选审核中确认后生效', 'success')
-      else if (c.status === 'rejected') toast(`候选未通过评估：${(c.reasons ?? []).slice(0, 2).join('；')}`)
-      else toast('候选已提交评估', 'success')
-      onDone()
-    },
-    onError: (e: Error) => toast(e.message, 'error'),
-  })
-  const fieldList = fields.data?.fields ?? ['close', 'ma20', 'ma60', 'volume', 'amount', 'change_pct', 'limit_up_5d', 'vol_ratio_5d']
-  const ops = fields.data?.ops ?? ['>', '>=', '<', '<=', '==', '!=']
-  return (
-    <Modal onClose={onClose} ariaLabel="新建候选规则或信号" panelClassName="w-[94vw] max-w-3xl max-h-[88vh] overflow-y-auto bg-surface border border-border rounded-card shadow-xl p-4">
-      <div className="mb-3 flex items-center justify-between">
-        <h2 className="text-sm font-semibold">新建候选规则 / 信号</h2>
-        <span className="text-[11px] text-muted">提交后自动走单规则统计、留出验证与多重检验；人工确认后生效</span>
-      </div>
-      <div className="grid grid-cols-2 gap-3 text-xs">
-        <label className="flex flex-col gap-1"><span className="text-muted">ID（小写字母数字下划线）</span>
-          <input value={id} onChange={e => setId(e.target.value)} className="h-8 rounded-btn border border-border bg-surface px-2 font-mono" /></label>
-        <label className="flex flex-col gap-1"><span className="text-muted">名称</span>
-          <input value={name} onChange={e => setName(e.target.value)} placeholder="如：20日线上方加分" className="h-8 rounded-btn border border-border bg-surface px-2" /></label>
-        <label className="flex flex-col gap-1"><span className="text-muted">类型</span>
-          <select value={type} onChange={e => setType(e.target.value)} className="h-8 rounded-btn border border-border bg-surface px-2">
-            {Object.entries(TYPE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-          </select></label>
-        <label className="flex flex-col gap-1"><span className="text-muted">来源标签</span>
-          <select value={source} onChange={e => setSource(e.target.value)} className="h-8 rounded-btn border border-border bg-surface px-2">
-            {(fields.data?.sources ?? ['面板录入', '对话转写', 'MCP', '种子规则']).map(s => <option key={s} value={s}>{s}</option>)}
-          </select></label>
-        <label className="col-span-2 flex flex-col gap-1"><span className="text-muted">说明（可选）</span>
-          <input value={description} onChange={e => setDescription(e.target.value)} className="h-8 rounded-btn border border-border bg-surface px-2" /></label>
-      </div>
-      {type === 'risk_sell' ? (
-        <div className="mt-4 grid grid-cols-3 gap-3 text-xs">
-          <label className="flex flex-col gap-1"><span className="text-muted">止损比例</span><input value={risk.stop_loss_pct} onChange={e => setRisk({ ...risk, stop_loss_pct: e.target.value })} className="h-8 rounded-btn border border-border bg-surface px-2" /></label>
-          <label className="flex flex-col gap-1"><span className="text-muted">止盈比例</span><input value={risk.take_profit_pct} onChange={e => setRisk({ ...risk, take_profit_pct: e.target.value })} className="h-8 rounded-btn border border-border bg-surface px-2" /></label>
-          <label className="flex flex-col gap-1"><span className="text-muted">最长持有（交易日）</span><input value={risk.max_hold_days} onChange={e => setRisk({ ...risk, max_hold_days: e.target.value })} className="h-8 rounded-btn border border-border bg-surface px-2" /></label>
-        </div>
-      ) : (
-        <div className="mt-4">
-          <div className="mb-1.5 flex items-center justify-between text-xs">
-            <span className="font-medium">条件列表 <span className="font-normal text-muted">{type === 'soft_rule' ? '（各条件独立命中并按权重累加，得分 ≥ 阈值视为命中）' : '（所有条件同时满足 AND）'}</span></span>
-            <button type="button" onClick={() => setConds([...conds, { ...EMPTY_COND }])} className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-[11px] hover:bg-elevated"><Plus size={11} /> 加条件</button>
-          </div>
-          <div className="space-y-1.5">
-            {conds.map((c, i) => (
-              <div key={i} className="flex flex-wrap items-center gap-1.5 rounded-btn border border-border bg-surface/60 p-1.5 text-[11px]">
-                <select value={c.left} onChange={e => setConds(conds.map((x, j) => j === i ? { ...x, left: e.target.value } : x))} className="h-7 w-32 rounded border border-border bg-surface px-1 font-mono">
-                  {[...new Set([c.left, ...fieldList])].map(f => <option key={f} value={f}>{f}</option>)}
-                </select>
-                <select value={c.op} onChange={e => setConds(conds.map((x, j) => j === i ? { ...x, op: e.target.value } : x))} className="h-7 w-14 rounded border border-border bg-surface px-1 font-mono">
-                  {ops.map(o => <option key={o} value={o}>{o}</option>)}
-                </select>
-                <input value={c.right} onChange={e => setConds(conds.map((x, j) => j === i ? { ...x, right: e.target.value } : x))} placeholder="数字 或 field:字段名" className="h-7 w-40 rounded border border-border bg-surface px-1 font-mono" />
-                <span className="text-muted">前</span>
-                <input type="number" min={0} max={60} value={c.leftDays ?? 0} onChange={e => setConds(conds.map((x, j) => j === i ? { ...x, leftDays: Number(e.target.value) } : x))} className="h-7 w-14 rounded border border-border bg-surface px-1" title="左字段回看交易日数（0~60，不允许负偏移）" />
-                <span className="text-muted">日</span>
-                {type === 'soft_rule' && <>
-                  <span className="text-muted">权重</span>
-                  <input type="number" step={0.5} min={0} value={c.weight ?? 1} onChange={e => setConds(conds.map((x, j) => j === i ? { ...x, weight: Number(e.target.value) } : x))} className="h-7 w-14 rounded border border-border bg-surface px-1" />
-                </>}
-                {conds.length > 1 && <button type="button" onClick={() => setConds(conds.filter((_, j) => j !== i))} className="ml-auto text-muted hover:text-red-400"><Trash2 size={13} /></button>}
-              </div>
-            ))}
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
-            {type === 'soft_rule' && <label className="flex items-center gap-1"><span className="text-muted">命中分数线</span>
-              <input value={threshold} onChange={e => setThreshold(e.target.value)} className="h-7 w-20 rounded border border-border bg-surface px-2" /></label>}
-            {type === 'hard_rule' && <label className="flex items-center gap-1"><input type="checkbox" checked={hardExclude} onChange={e => setHardExclude(e.target.checked)} />
-              <span>命中条件即剔除（不勾选则命中才保留）</span></label>}
-          </div>
-        </div>
-      )}
-      <div className="mt-4 rounded-btn border border-border bg-surface/50 p-2 text-[11px] text-muted">
-        仅允许白名单时点可得日线字段（不支持换手率/历史 ST 等不可得数据）；价格类字段与数字阈值比较按不复权原始价判定，字段之间比较（如 close 与 ma60）按复权价判定；偏移只能向前回看 0~60 个交易日，负偏移与未支持字段会被静态检查拒绝。
-        {fields.data?.unsupported && Object.keys(fields.data.unsupported).length > 0 && <span> 不支持字段：{Object.keys(fields.data.unsupported).join('、')}。</span>}
-      </div>
-      <div className="mt-4 flex justify-end gap-2">
-        <button type="button" onClick={onClose} className="h-8 rounded-btn border border-border px-3 text-xs text-secondary hover:bg-elevated">取消</button>
-        <button type="button" disabled={submit.isPending || !id.trim()} onClick={() => submit.mutate()}
-          className="inline-flex h-8 items-center gap-1 rounded-btn bg-accent px-4 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40">
-          {submit.isPending ? '评估中…' : '提交候选并评估'}
-        </button>
-      </div>
-    </Modal>
-  )
-}
-
-
-function IntakeModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const [text, setText] = useState('')
-  const [source, setSource] = useState('对话转写')
-  const [draft, setDraft] = useState<Record<string, any> | null>(null)
-  const draftMut = useMutation({
-    mutationFn: () => api.rulebookAiDraft(text.trim(), source),
-    onSuccess: (d) => { setDraft(d.rule) },
-    onError: (e: Error) => toast(e.message, 'error'),
-  })
-  const submitMut = useMutation({
-    mutationFn: () => api.rulebookSubmitCandidate(draft ?? {}, source),
-    onSuccess: (c) => {
-      if (c.status === 'pending_confirm') toast('评估达标，已进入「待确认」', 'success')
-      else if (c.status === 'rejected') toast(`已提交评估但未达标：${(c.reasons ?? []).slice(0, 2).join('；')}`)
-      else toast('候选已提交评估', 'success')
-      onDone()
-    },
-    onError: (e: Error) => toast(e.message, 'error'),
-  })
-  return (
-    <Modal onClose={onClose} ariaLabel="文字转写策略" panelClassName="w-[94vw] max-w-2xl max-h-[88vh] overflow-y-auto bg-surface border border-border rounded-card shadow-xl p-4">
-      <div className="mb-2 flex items-center justify-between">
-        <h2 className="text-sm font-semibold">文字转写策略为候选规则 / 信号</h2>
-        <span className="text-[11px] text-muted">AI 只负责转写；是否达标由统一评估决定，生效需人工确认</span>
-      </div>
-      <textarea value={text} onChange={e => { setText(e.target.value); setDraft(null) }} rows={6}
-        placeholder="把看到的策略描述、帖子或笔记粘贴到这里，例如：60日线以下的票不看；近期涨停过、放量的票加分；涨停后回调到20日线附近且缩量时买入……"
-        className="w-full rounded-btn border border-border bg-surface p-2.5 text-xs leading-relaxed outline-none focus:border-accent/50" />
-      <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
-        <label className="flex items-center gap-1.5"><span className="text-muted">来源标签</span>
-          <select value={source} onChange={e => setSource(e.target.value)} className="h-7 rounded-btn border border-border bg-surface px-2">
-            <option value="对话转写">对话转写</option>
-            <option value="面板录入">面板录入</option>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-muted">数据日期</span>
+          <select value={date} onChange={e => setDate(e.target.value)}
+            className="h-7 rounded-btn border border-border bg-surface px-2 text-xs text-foreground">
+            <option value="">最新（{d.date}）</option>
+            {(d.available_dates ?? []).slice().reverse().map(x => <option key={x} value={x}>{x}</option>)}
           </select>
-        </label>
-        <span className="text-[11px] text-muted">不能识别历史 ST/退市/次新/行业切换，这类条件会被忽略或近似</span>
-        <button type="button" onClick={() => draftMut.mutate()} disabled={!text.trim() || draftMut.isPending || submitMut.isPending}
-          className="ml-auto inline-flex h-7 items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-3 text-xs font-medium text-accent hover:bg-accent/20 disabled:opacity-40">
-          <Sparkles size={12} /> {draftMut.isPending ? '转写中…' : '转写并预览'}
+          {d.generated_at && <span className="text-[10px] text-muted">生成于 {d.generated_at.replace('T', ' ')}</span>}
+          {d.status === 'unchanged' && d.message && <Badge tone="warn">{d.message}</Badge>}
+        </div>
+        <button type="button" onClick={onRebuild} disabled={rebuildPending}
+          className="inline-flex h-7 items-center gap-1 rounded-btn border border-border bg-surface px-2.5 text-[11px] text-secondary hover:text-foreground disabled:opacity-40">
+          <RotateCcw size={12} /> {rebuildPending ? '计算中…' : '重算最新交易日'}
         </button>
       </div>
-      {draft && (
-        <div className="mt-3 rounded-btn border border-border bg-surface/60 p-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold">{draft.name}</span>
-            <Badge>{TYPE_LABEL[draft.type] ?? draft.type}</Badge>
-            <span className="font-mono text-[10px] text-muted">{draft.id}</span>
-            {draft.description && <span className="text-[11px] text-muted">· {draft.description}</span>}
+
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <MetricBox label="全市场" value={int(d.universe_count)} />
+        <MetricBox label="可操作池" value={int(d.pool_count)} />
+        <MetricBox label="剔除" value={int(d.rejected_count)} />
+        <MetricBox label="池子占比" value={pct(d.pool_ratio)} />
+        <MetricBox label="剔除组后续 5 日" value={pct(stats?.rejected?.mean_return)} hint={stats?.note} />
+        <MetricBox label="池内后续 5 日" value={pct(stats?.pool?.mean_return)} />
+      </div>
+
+      <section className="rounded-card border border-border bg-surface p-3">
+        <SectionTitle right={<span className="text-[10px] text-muted">区分度（池内均值 − 剔除均值）<span className="ml-2 font-mono text-foreground">{num(stats?.discrimination)}</span>；待成熟样本 {int(stats?.rejected?.pending_count)} 只</span>}>
+          剔除组后续 {stats?.horizon ?? 5} 日表现对照
+        </SectionTitle>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="rounded-btn border border-border bg-base px-3 py-2 text-xs text-secondary">
+            <div className="text-[10px] text-muted">剔除组</div>
+            <div className="mt-1 flex flex-wrap gap-4">
+              <span>均值 <span className="font-mono text-foreground">{pct(stats?.rejected?.mean_return)}</span></span>
+              <span>胜率 <span className="font-mono text-foreground">{pct(stats?.rejected?.win_rate)}</span></span>
+              <span>成熟 / 待成熟 <span className="font-mono text-foreground">{int(stats?.rejected?.matured_count)} / {int(stats?.rejected?.pending_count)}</span></span>
+            </div>
           </div>
-          <div className="mt-2"><RuleSummary r={draft as RulebookRule} /></div>
-          <pre className="mt-2 max-h-40 overflow-auto rounded bg-elevated p-2 font-mono text-[10px] text-secondary">{JSON.stringify(draft, null, 2)}</pre>
-          <div className="mt-3 flex justify-end gap-2">
-            <button type="button" onClick={() => setDraft(null)} disabled={submitMut.isPending} className="h-7 rounded-btn border border-border px-3 text-xs text-secondary hover:bg-elevated">重新转写</button>
-            <button type="button" onClick={() => submitMut.mutate()} disabled={submitMut.isPending}
-              className="h-7 rounded-btn bg-accent px-3 text-xs font-medium text-white disabled:opacity-40">
-              {submitMut.isPending ? '评估中…' : '提交候选并评估'}
-            </button>
+          <div className="rounded-btn border border-border bg-base px-3 py-2 text-xs text-secondary">
+            <div className="text-[10px] text-muted">池内保留组</div>
+            <div className="mt-1 flex flex-wrap gap-4">
+              <span>均值 <span className="font-mono text-foreground">{pct(stats?.pool?.mean_return)}</span></span>
+              <span>胜率 <span className="font-mono text-foreground">{pct(stats?.pool?.win_rate)}</span></span>
+              <span>成熟 / 待成熟 <span className="font-mono text-foreground">{int(stats?.pool?.matured_count)} / {int(stats?.pool?.pending_count)}</span></span>
+            </div>
           </div>
         </div>
-      )}
-    </Modal>
-  )
-}
+      </section>
 
-// ══════════════ 候选审核 ══════════════
-function CandidateMetrics({ c }: { c: RulebookCandidate }) {
-  const m: RulebookMetrics = c.metrics ?? {}
-  const h: RulebookMetrics = c.holdout_metrics ?? {}
-  const isSignal = c.rule.type === 'buy_signal' || c.rule.type === 'sell_signal'
-  return (
-    <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-5">
-      <MetricBox label="开发窗样本" value={int(m.sample_count)} />
-      {isSignal ? <MetricBox label="主指标（触发后 5 日）" value={pct(m.primary_return)} hint="卖出信号取触发后收益的相反数" />
-        : <MetricBox label="区分度（高组-低组）" value={pct(m.discrimination)} />}
-      <MetricBox label="RankIC" value={num(m.rank_ic, 2)} />
-      <MetricBox label="分层单调性" value={num(m.monotonicity, 2)} />
-      <MetricBox label="换手率" value={pct(m.turnover, 1)} />
-      <MetricBox label="扣费后收益" value={pct(m.net_return)} />
-      <MetricBox label="胜率" value={pct(m.win_rate, 1)} />
-      <MetricBox label="t 统计量" value={num(m.t_stat, 2)} hint={`显著性门槛随累计尝试次数收紧；当前要求 ≥ ${c.thresholds?.required_t ?? '—'}（累计尝试 ${c.thresholds?.total_attempts ?? '—'} 次）`} />
-      <MetricBox label="留出窗达标指标" value={isSignal ? pct(h.primary_return) : num(h.discrimination, 4)} hint="最近 6 个月留出窗口，不参与候选筛选" />
-      <MetricBox label="流动/可成交占比" value={pct(m.feasible_ratio, 0)} />
+      {(d.stacked?.length ?? 0) > 0 && (
+        <section className="rounded-card border border-border bg-surface p-3">
+          <SectionTitle>按启用顺序逐条叠加后的池子规模</SectionTitle>
+          <div className="overflow-x-auto rounded border border-border">
+            <table className="w-full min-w-[640px] text-left text-[11px]">
+              <thead className="bg-elevated/60 text-muted">
+                <tr>
+                  <th className="px-2 py-1.5">启用顺序</th><th className="px-2 py-1.5">过滤规则</th>
+                  <th className="px-2 py-1.5 text-right">单独剔除</th><th className="px-2 py-1.5 text-right">单独剔除比例</th>
+                  <th className="px-2 py-1.5 text-right">与前者重叠</th><th className="px-2 py-1.5 text-right">累计剔除</th>
+                  <th className="px-2 py-1.5 text-right">叠加后池子</th><th className="px-2 py-1.5 text-right">池子占比</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(d.stacked ?? []).map((row, i) => (
+                  <tr key={row.rule_id} className="border-t border-border/60">
+                    <td className="px-2 py-1 text-muted">{i + 1}</td>
+                    <td className="px-2 py-1 text-secondary">{row.name}<span className="ml-1.5 font-mono text-[10px] text-muted">{row.signal_id}</span></td>
+                    <td className="px-2 py-1 text-right font-mono">{int(row.individual_removed)}</td>
+                    <td className="px-2 py-1 text-right font-mono">{pct(row.individual_removal_ratio)}</td>
+                    <td className="px-2 py-1 text-right font-mono text-muted">{int(row.overlap_with_previous)}</td>
+                    <td className="px-2 py-1 text-right font-mono">{int(row.cumulative_removed)}</td>
+                    <td className="px-2 py-1 text-right font-mono font-medium text-foreground">{int(row.pool_size)}</td>
+                    <td className="px-2 py-1 text-right font-mono">{pct(row.pool_ratio)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      <section className="rounded-card border border-border bg-surface p-3">
+        <SectionTitle right={<span className="text-[10px] text-muted">历史 {trend.data?.points.length ?? 0} 个交易日</span>}>池子规模趋势</SectionTitle>
+        {(trend.data?.points.length ?? 0) > 0
+          ? <PoolTrendChart points={trend.data?.points ?? []} />
+          : <div className="py-4 text-center text-xs text-muted">{trend.isLoading ? '加载中…' : '暂无历史池子记录'}</div>}
+      </section>
+
+      <section className="rounded-card border border-border bg-surface p-3">
+        <SectionTitle right={
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input value={symbolInput} onChange={e => setSymbolInput(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') setSymbolQuery(symbolInput.trim()) }}
+              placeholder="查单只股票剔除原因，如 600000.SH"
+              className="h-7 w-52 rounded-btn border border-border bg-base px-2 text-[11px] text-foreground placeholder:text-muted/60" />
+            <button type="button" onClick={() => setSymbolQuery(symbolInput.trim())}
+              className="h-7 rounded-btn border border-border bg-surface px-2.5 text-[11px] text-secondary hover:text-foreground">查询</button>
+            {symbolQuery && <button type="button" onClick={() => { setSymbolQuery(''); setSymbolInput('') }} className="h-7 rounded-btn px-2 text-[11px] text-muted hover:text-foreground"><X size={12} className="inline" /> 清除</button>}
+          </div>
+        }>剔除清单与原因</SectionTitle>
+
+        {symbolQuery && d.symbol_query && (
+          <div className={`mb-3 rounded-btn border px-3 py-2 text-xs ${d.symbol_query.in_pool ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-500' : 'border-red-500/30 bg-red-500/5 text-red-400'}`}>
+            <span className="font-mono font-medium">{d.symbol_query.symbol}</span>
+            {d.symbol_query.in_pool
+              ? ' 在可操作池内，未被任何启用规则命中'
+              : <> 被剔除，命中 {d.symbol_query.reasons.length} 条规则：{d.symbol_query.reasons.map((r: any) => r.rule_name).join('、')}</>}
+          </div>
+        )}
+
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setReason('')}
+            className={`rounded-btn border px-2 py-1 text-[11px] ${reason === '' ? 'border-accent/40 bg-accent/10 text-accent' : 'border-border text-secondary hover:text-foreground'}`}>
+            全部规则 {int(d.rejected_count)}
+          </button>
+          {(d.rejected_groups ?? []).map(g => (
+            <button key={g.rule_id} type="button" onClick={() => setReason(reason === g.rule_id ? '' : g.rule_id)}
+              title={`${g.rule_id} · ${g.signal_id ?? ''}`}
+              className={`rounded-btn border px-2 py-1 text-[11px] ${reason === g.rule_id ? 'border-red-500/40 bg-red-500/10 text-red-400' : 'border-border text-secondary hover:text-foreground'}`}>
+              {g.name} <span className="ml-0.5 font-mono text-muted">{g.count}</span>
+            </button>
+          ))}
+          <div className="ml-auto flex items-center gap-1.5">
+            <span className="text-[10px] text-muted">排序</span>
+            <select value={sortBy} onChange={e => setSortBy(e.target.value)}
+              className="h-7 rounded-btn border border-border bg-base px-2 text-[11px] text-secondary">
+              <option value="">默认</option>
+              <option value="return_desc">后续 5 日收益从高到低</option>
+              <option value="return_asc">后续 5 日收益从低到高</option>
+              <option value="symbol">按代码</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-[11px] text-muted">
+              <span>可操作池</span><span>共 {int(pool.length)} 只（当日池子按实际结果输出，不设上限）</span>
+            </div>
+            <div className="max-h-[420px] overflow-auto rounded border border-border">
+              <table className="w-full text-left text-[11px]">
+                <thead className="sticky top-0 bg-elevated text-muted">
+                  <tr><th className="px-2 py-1.5">代码 / 名称</th><th className="px-2 py-1.5 text-right">收盘</th><th className="px-2 py-1.5 text-right">涨跌</th><th className="px-2 py-1.5 text-right">后续 5 日</th></tr>
+                </thead>
+                <tbody>
+                  {pool.map(item => (
+                    <tr key={item.symbol} className="border-t border-border/50">
+                      <td className="px-2 py-1"><div className="font-mono text-foreground">{item.symbol}</div><div className="text-[10px] text-muted">{item.name}{item.industry ? ` · ${item.industry}` : ''}</div></td>
+                      <td className="px-2 py-1 text-right font-mono">{num(item.close, 2)}</td>
+                      <td className={`px-2 py-1 text-right font-mono ${(item.change_pct ?? 0) >= 0 ? 'text-red-400' : 'text-emerald-500'}`}>{pct(item.change_pct)}</td>
+                      <td className="px-2 py-1 text-right font-mono">{item.fwd_5_mature ? pct(item.fwd_5_return) : <span className="text-muted">待成熟</span>}</td>
+                    </tr>
+                  ))}
+                  {pool.length === 0 && <tr><td colSpan={4} className="px-2 py-8 text-center text-muted">无可操作股票：全部被启用规则剔除</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-[11px] text-muted">
+              <span>剔除清单</span><span>当前显示 {int(rejected.length)} 只 · 每只列出全部命中规则</span>
+            </div>
+            <div className="max-h-[420px] overflow-auto rounded border border-border">
+              <table className="w-full text-left text-[11px]">
+                <thead className="sticky top-0 bg-elevated text-muted">
+                  <tr><th className="px-2 py-1.5">代码 / 名称</th><th className="px-2 py-1.5">剔除原因</th><th className="px-2 py-1.5 text-right">涨跌</th><th className="px-2 py-1.5 text-right">后续 5 日</th></tr>
+                </thead>
+                <tbody>
+                  {rejected.map(item => (
+                    <tr key={item.symbol} className="border-t border-border/50 align-top">
+                      <td className="px-2 py-1"><div className="font-mono text-foreground">{item.symbol}</div><div className="text-[10px] text-muted">{item.name}{item.industry ? ` · ${item.industry}` : ''}</div></td>
+                      <td className="px-2 py-1">
+                        <div className="flex flex-wrap gap-1">
+                          {item.reasons.map(r => <Badge key={r.rule_id} tone="danger" title={r.rule_id}>{r.rule_name}</Badge>)}
+                        </div>
+                      </td>
+                      <td className={`px-2 py-1 text-right font-mono ${(item.change_pct ?? 0) >= 0 ? 'text-red-400' : 'text-emerald-500'}`}>{pct(item.change_pct)}</td>
+                      <td className="px-2 py-1 text-right font-mono">{item.fwd_5_mature ? pct(item.fwd_5_return) : <span className="text-muted">待成熟</span>}</td>
+                    </tr>
+                  ))}
+                  {rejected.length === 0 && <tr><td colSpan={4} className="px-2 py-8 text-center text-muted">当日无剔除股票</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        {d.data_note && <div className="mt-3 rounded border border-border bg-base px-3 py-2 text-[10px] leading-4 text-muted">{d.data_note}</div>}
+      </section>
     </div>
   )
 }
 
-function CandidatesTab({ onChanged }: { onChanged: () => void }) {
-  const qc = useQueryClient()
-  const [source, setSource] = useState('')
-  const [status, setStatus] = useState('')
-  const list = useQuery({ queryKey: QK.rulebookCandidates(status, source), queryFn: () => api.rulebookCandidates({ status: status || undefined, source: source || undefined }) })
-  const rerun = useMutation({
-    mutationFn: (id: string) => api.rulebookEvaluateCandidate(id),
-    onSuccess: (c) => { toast(c.status === 'pending_confirm' ? '重新评估达标，待确认' : '重新评估完成', 'success'); qc.invalidateQueries({ queryKey: ['rulebook'] }) },
+function RulesTab({ rules, loading, showLegacy, setShowLegacy, onOpenRegister, onOpenDetail, onChanged }: {
+  rules: RulebookRule[]
+  loading: boolean
+  showLegacy: boolean
+  setShowLegacy: (v: boolean) => void
+  onOpenRegister: () => void
+  onOpenDetail: (r: RulebookRule) => void
+  onChanged: () => void
+}) {
+  const evaluate = useMutation({
+    mutationFn: (id: string) => api.rulebookEvaluateRule(id, true),
+    onSuccess: () => { toast('已开始后台评估，完成后自动刷新', 'success'); onChanged() },
     onError: (e: Error) => toast(e.message, 'error'),
   })
   const confirm = useMutation({
-    mutationFn: (id: string) => api.rulebookConfirmCandidate(id),
-    onSuccess: () => { toast('已确认生效，初始权重 1.0', 'success'); qc.invalidateQueries({ queryKey: ['rulebook'] }); onChanged() },
+    mutationFn: api.rulebookConfirmRule,
+    onSuccess: () => { toast('已确认生效，将从下一份每日池开始参与剔除', 'success'); onChanged() },
     onError: (e: Error) => toast(e.message, 'error'),
   })
-  const reject = useMutation({
-    mutationFn: (id: string) => api.rulebookRejectCandidate(id),
-    onSuccess: () => { toast('已拒绝该候选', 'success'); qc.invalidateQueries({ queryKey: ['rulebook'] }) },
+  const enable = useMutation({
+    mutationFn: api.rulebookEnableRule,
+    onSuccess: () => { toast('已恢复启用', 'success'); onChanged() },
     onError: (e: Error) => toast(e.message, 'error'),
   })
-  const candidates = list.data?.candidates ?? []
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-1">
-          {['', '面板录入', '对话转写', 'MCP', '种子规则'].map(s => (
-            <button key={s || 'all'} type="button" onClick={() => setSource(s)}
-              className={`rounded-btn border px-2.5 py-1 text-[11px] ${source === s ? 'border-accent/40 bg-accent/10 text-accent' : 'border-border text-secondary hover:bg-elevated'}`}>
-              {s || '全部来源'}
-            </button>
-          ))}
-        </div>
-        <select value={status} onChange={e => setStatus(e.target.value)} className="ml-auto h-7 rounded-btn border border-border bg-surface px-2 text-xs">
-          <option value="">全部状态</option><option value="pending_confirm">待确认</option><option value="rejected">未达标</option>
-          <option value="active">已生效</option><option value="rejected_by_user">已拒绝</option>
-        </select>
-      </div>
-      <div className="rounded-btn border border-border bg-surface/60 px-3 py-2 text-[11px] text-muted">
-        准入流程：候选提交 → 未来函数/数据范围静态检查 → 单规则独立统计（开发窗）→ 组合体系复核 → 最近 6 个月留出样本外验证 → 人工确认生效。累计尝试次数越多，显著性门槛越严；未确认候选不参与每日选股与模拟交易。
-      </div>
-      {list.isLoading && <Skeleton h="h-32" />}
-      {!list.isLoading && candidates.length === 0 && <EmptyBox title="没有候选规则或信号" desc="可点击上方「新建候选规则 / 信号」手动提交，或点击「文字转写策略」粘贴描述生成候选；Claude Code / Codex 可通过 MCP 的 rulebook_submit_candidate 提交候选。" />}
-      <div className="space-y-2.5">
-        {candidates.map(c => (
-          <div key={c.candidate_id} className="rounded-card border border-border bg-surface/70 p-3">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-semibold">{c.rule.name}</span>
-                  <span className="font-mono text-[10px] text-muted">{c.rule.id}</span>
-                  <Badge>{TYPE_LABEL[c.rule.type] ?? c.rule.type}</Badge>
-                  <Badge tone="muted">{SOURCE_LABEL[c.source] ?? c.source}</Badge>
-                  <Badge tone={c.status === 'pending_confirm' ? 'warn' : c.status === 'active' ? 'ok' : c.status === 'rejected' || c.status === 'rejected_by_user' ? 'danger' : 'muted'}>{STATUS_LABEL[c.status] ?? c.status}</Badge>
-                </div>
-                <div className="mt-1"><RuleSummary r={c.rule} /></div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {c.status === 'pending_confirm' && (
-                  <button type="button" onClick={() => confirm.mutate(c.candidate_id)} className="rounded-btn border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-500 hover:bg-emerald-500/20">确认生效</button>
-                )}
-                {['pending_confirm', 'rejected'].includes(c.status) && (
-                  <button type="button" onClick={() => rerun.mutate(c.candidate_id)} className="rounded-btn border border-border px-2.5 py-1 text-[11px] text-secondary hover:bg-elevated">重新评估</button>
-                )}
-                {['pending_confirm', 'rejected'].includes(c.status) && (
-                  <button type="button" onClick={() => reject.mutate(c.candidate_id)} className="rounded-btn border border-border px-2.5 py-1 text-[11px] text-secondary hover:text-red-400">拒绝</button>
-                )}
-              </div>
-            </div>
-            {c.metrics && <CandidateMetrics c={c} />}
-            {c.portfolio_review && (
-              <div className="mt-2 rounded-btn border border-border/60 bg-base px-2.5 py-2 text-[10px] text-muted">
-                <span className="font-medium text-secondary">组合回测复核：</span>
-                {c.portfolio_review.status === 'ok' ? (
-                  <>
-                    {c.portfolio_review.window?.start} ~ {c.portfolio_review.window?.end} ｜
-                    绝对收益 {pct(c.portfolio_review.metrics?.total_return)} ｜
-                    年化 {pct(c.portfolio_review.metrics?.annualized_return)} ｜
-                    最大回撤 {pct(c.portfolio_review.metrics?.max_drawdown)} ｜
-                    夏普 {num(c.portfolio_review.metrics?.sharpe, 2)} ｜
-                    成交 {c.portfolio_review.metrics?.trades ?? 0} 次 ｜
-                    胜率 {pct(c.portfolio_review.metrics?.win_rate, 1)}
-                  </>
-                ) : (
-                  <span className="text-amber-600">未执行：{c.portfolio_review.reason || '原因未知'}</span>
-                )}
-              </div>
-            )}
-            {c.eval_window && (
-              <div className="mt-2 text-[10px] text-muted">
-                评估窗口：开发期 {String(c.eval_window.start)} ~ {String(c.eval_window.dev_end)} ｜ 留出期 {String(c.eval_window.holdout_start)} ~ {String(c.eval_window.end)} ｜ 数据成熟偏移 {c.eval_window.mature_offset} 日 ｜ 数据截至 {String(c.eval_window.data_end)}
-                {c.data_version?.digest && <> ｜ 数据版本 {c.data_version.digest}（{c.data_version.symbols} 只 / {c.data_version.rows} 行 / 复权因子 {c.data_version.adj_factor_rows} 条）</>}
-              </div>
-            )}
-            {c.reasons && c.reasons.length > 0 && (
-              <div className="mt-2 rounded-btn border border-amber-400/25 bg-amber-400/5 px-2.5 py-1.5 text-[11px] text-amber-600">
-                未达标原因：{c.reasons.join('；')}
-              </div>
-            )}
-            {c.correlation?.with_rule && (
-              <div className="mt-1 text-[10px] text-muted">与生效规则 {c.correlation.with_rule} 最高命中相关 {num(c.correlation.max_corr, 2)}</div>
-            )}
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
+  const disable = useMutation({
+    mutationFn: api.rulebookDisableRule,
+    onSuccess: () => { toast('已停用，历史评估与记录保留', 'success'); onChanged() },
+    onError: (e: Error) => toast(e.message, 'error'),
+  })
+  const remove = useMutation({
+    mutationFn: api.rulebookRemoveRule,
+    onSuccess: () => { toast('已移除', 'success'); onChanged() },
+    onError: (e: Error) => toast(e.message, 'error'),
+  })
+  const activeRules = rules.filter(r => !r.legacy && r.status === 'active')
+  const nonLegacy = rules.filter(r => !r.legacy)
+  const legacy = rules.filter(r => r.legacy)
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
 
-// ══════════════ 权重历史 ══════════════
-function WeightsTab() {
-  const qc = useQueryClient()
-  const versions = useQuery({ queryKey: QK.rulebookVersions, queryFn: api.rulebookVersions })
-  const [selected, setSelected] = useState<string>('')
-  const run = useMutation({
-    mutationFn: () => api.rulebookRunEvolution(),
-    onSuccess: (r) => { toast(`已生成权重版本 ${r.version.id}`, 'success'); qc.invalidateQueries({ queryKey: ['rulebook'] }); setSelected(r.version.id) },
-    onError: (e: Error) => toast(e.message, 'error'),
-  })
-  const rollback = useMutation({
-    mutationFn: (id: string) => api.rulebookRollback(id),
-    onSuccess: () => { toast('已回滚并生成新的变更记录', 'success'); qc.invalidateQueries({ queryKey: ['rulebook'] }) },
-    onError: (e: Error) => toast(e.message, 'error'),
-  })
-  const list = versions.data?.versions ?? []
-  const current: RulebookVersion | undefined = list.find(v => v.id === selected) ?? list[0]
-  const actionLabel: Record<string, string> = { up: '升权', down: '降权', hold: '不变', disabled: '停用', low_sample: '样本不足' }
+  if (loading) return <div className="space-y-3"><Skeleton className="h-12 w-full" /><Skeleton className="h-40 w-full" /></div>
+
   return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-[11px] text-muted">
-          每月最后一个交易日收盘后自动评估（主窗 60 日 + 辅窗 20 日，整体前移 5 日保证成熟）：单条独立按绝对收益排名；同一组内前 30% 且为正升 0.2、后 30% 且为负降 0.2，连续 2 个月同向确认；连续 2 月末位或单月极端亏损自动停用（硬规则可锁定保护）。评估结果自动生效并生成版本。
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
+          <Badge tone="ok">生效中 {activeRules.length}</Badge>
+          <span className="text-muted">过滤规则只引用信号库定义，不在此处创建或编辑条件；命中即剔除，不设池子数量上限、不评分、不调权。</span>
         </div>
-        <button type="button" onClick={() => { if (window.confirm('立即以当前数据执行一次权重评估并生效？')) run.mutate() }} disabled={run.isPending}
-          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-2.5 text-xs font-medium text-accent hover:bg-accent/20 disabled:opacity-40">
-          <Play size={12} /> {run.isPending ? '评估中…' : '立即评估调权'}
-        </button>
+        <div className="flex items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-muted">
+            <input type="checkbox" checked={showLegacy} onChange={e => setShowLegacy(e.target.checked)} /> 显示历史遗留
+          </label>
+          <button type="button" onClick={onOpenRegister}
+            className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-accent/30 bg-accent/10 px-3 text-xs font-medium text-accent hover:bg-accent/20">
+            <Plus size={14} /> 从信号库选择信号
+          </button>
+        </div>
       </div>
-      {versions.isLoading && <Skeleton h="h-32" />}
-      {!versions.isLoading && list.length === 0 && <EmptyBox title="还没有权重版本" desc="首次初始化会生成初始版本；每月末评估或手动点击“立即评估调权”后会产生新版本。" />}
-      {list.length > 0 && (
-        <div className="grid gap-3 lg:grid-cols-[260px_1fr]">
-          <div className="max-h-[70vh] space-y-1.5 overflow-y-auto pr-1">
-            {list.map(v => (
-              <button key={v.id} type="button" onClick={() => setSelected(v.id)}
-                className={`w-full rounded-btn border px-2.5 py-2 text-left text-xs ${current?.id === v.id ? 'border-accent/40 bg-accent/5' : 'border-border bg-surface hover:bg-elevated'}`}>
-                <div className="flex items-center justify-between gap-1">
-                  <span className="font-mono text-[11px]">{v.id}</span>
-                  <Badge tone={v.reason.startsWith('rollback') ? 'warn' : v.reason === 'initial' ? 'muted' : 'accent'}>{v.reason.split(':')[0]}</Badge>
+
+      {nonLegacy.length === 0 ? (
+        <EmptyBox
+          title="尚无过滤规则"
+          desc="规则库初始化不预置任何规则。需要过滤条件时，先在「信号库」创建原子或复合信号（需为日线信号），再从这里选择信号注册；注册后先后台评估，评估通过并人工确认才会生效。"
+          action={<button type="button" onClick={onOpenRegister} className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-btn border border-accent/30 bg-accent/10 px-3 text-xs font-medium text-accent hover:bg-accent/20"><Plus size={14} /> 从信号库选择信号</button>}
+        />
+      ) : (
+        <div className="space-y-2">
+          {nonLegacy.map(rule => {
+            const meta = STATUS_META[rule.status] || { label: rule.status, cls: 'bg-muted/10 text-muted border-border' }
+            const val = rule.validation
+            const signalName = rule.signal_snapshot?.signal?.name || rule.signal_id
+            const busy = rule.evaluation_status === 'evaluating' || rule.evaluation_status === 'pending'
+            return (
+              <div key={rule.rule_id} className="rounded-card border border-border bg-surface p-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h3 className="text-sm font-medium text-foreground">{signalName}</h3>
+                      <Badge tone={rule.status === 'active' ? 'ok' : rule.status === 'candidate' ? 'warn' : rule.status === 'rejected' ? 'danger' : 'muted'}>{meta?.label ?? rule.status}</Badge>
+                      {busy && <Badge tone="accent"><Loader2 size={10} className="mr-1 animate-spin" />{EVAL_STATUS_LABEL[rule.evaluation_status || ''] ?? rule.evaluation_status}</Badge>}
+                      {rule.snapshot_outdated && <Badge tone="warn" title="信号库中的信号定义已在注册后发生变化；已启用规则仍按注册时的快照执行"><AlertTriangle size={10} className="mr-0.5" />信号已更新 · 仍按快照执行</Badge>}
+                      {rule.signal_missing && <Badge tone="danger">信号库中已找不到原信号 · 仍按快照执行</Badge>}
+                      {rule.source && <span className="text-[10px] text-muted">来源 {SOURCE_LABEL[rule.source] ?? rule.source}</span>}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+                      <span className="font-mono">{rule.rule_id}</span>
+                      <span>信号 <span className="font-mono text-secondary">{rule.signal_id}</span></span>
+                      <span>快照版本 <span className="font-mono text-secondary">{shortHash(rule.signal_version)}</span></span>
+                      {rule.status === 'disabled' && <span className="text-muted">停用后恢复无需重新评估，继续按原快照生效</span>}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {rule.status === 'candidate' && (
+                      <button type="button" onClick={() => confirm.mutate(rule.rule_id)} disabled={!val?.passed || confirm.isPending || busy}
+                        title={val?.passed ? '评估已通过，人工确认后生效' : '需评估通过后才能确认生效'}
+                        className="inline-flex h-7 items-center gap-1 rounded-btn border border-emerald-500/30 bg-emerald-500/10 px-2 text-[11px] text-emerald-500 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-40">
+                        <Check size={12} /> 确认生效
+                      </button>
+                    )}
+                    {rule.status === 'active' && (
+                      <button type="button" onClick={() => disable.mutate(rule.rule_id)} disabled={disable.isPending}
+                        className="inline-flex h-7 items-center gap-1 rounded-btn border border-border bg-base px-2 text-[11px] text-secondary hover:text-foreground disabled:opacity-40">
+                        <Ban size={12} /> 停用
+                      </button>
+                    )}
+                    {rule.status === 'disabled' && (
+                      <button type="button" onClick={() => enable.mutate(rule.rule_id)} disabled={enable.isPending}
+                        className="inline-flex h-7 items-center gap-1 rounded-btn border border-emerald-500/30 bg-emerald-500/10 px-2 text-[11px] text-emerald-500 hover:bg-emerald-500/20 disabled:opacity-40">
+                        <RotateCcw size={12} /> 恢复
+                      </button>
+                    )}
+                    {!busy && (
+                      <button type="button" onClick={() => evaluate.mutate(rule.rule_id)} disabled={evaluate.isPending}
+                        className="inline-flex h-7 items-center gap-1 rounded-btn border border-border bg-base px-2 text-[11px] text-secondary hover:text-foreground disabled:opacity-40">
+                        <Play size={12} /> {val ? '重新评估' : '评估'}
+                      </button>
+                    )}
+                    <button type="button" onClick={() => onOpenDetail({ ...rule })}
+                      className="inline-flex h-7 items-center gap-1 rounded-btn border border-border bg-base px-2 text-[11px] text-secondary hover:text-foreground">
+                      <Eye size={12} /> 报告
+                    </button>
+                    {rule.status !== 'active' && (
+                      confirmRemove === rule.rule_id ? (
+                        <button type="button" onClick={() => { remove.mutate(rule.rule_id); setConfirmRemove(null) }} disabled={remove.isPending}
+                          className="inline-flex h-7 items-center gap-1 rounded-btn border border-red-500/40 bg-red-500/15 px-2 text-[11px] font-medium text-red-400">
+                          <Trash2 size={12} /> 确认移除
+                        </button>
+                      ) : (
+                        <button type="button" onClick={() => { setConfirmRemove(rule.rule_id); setTimeout(() => setConfirmRemove(cur => cur === rule.rule_id ? null : cur), 3000) }}
+                          className="inline-flex h-7 items-center gap-1 rounded-btn border border-border bg-base px-2 text-[11px] text-muted hover:text-red-400">
+                          <Trash2 size={12} /> 移除
+                        </button>
+                      )
+                    )}
+                  </div>
                 </div>
-                <div className="mt-1 text-[10px] text-muted">{v.created_at?.replace('T', ' ')}</div>
-                <div className="text-[10px] text-muted">{v.rows?.length ?? 0} 条调整记录</div>
-              </button>
+
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                  <MetricBox label="评估结论" value={val ? (val.passed ? '通过' : '未通过') : (busy ? '评估中' : '未评估')} />
+                  <MetricBox label="开发窗区分度" value={num(val?.dev?.main?.discrimination)} />
+                  <MetricBox label="留出窗区分度" value={num(val?.holdout?.main?.discrimination)} />
+                  <MetricBox label="日均剔除比例" value={pct(val?.dev?.removal?.avg_removal_ratio ?? rule.removal_ratio)} />
+                  <MetricBox label="最大日剔除" value={pct(val?.dev?.removal?.max_removal_ratio)} />
+                  <MetricBox label="顶部重叠率" value={pct(val?.dev?.redundancy?.max_overlap)} />
+                  <MetricBox label="日均池子" value={num(val?.dev?.pool?.combined_avg_pool_size, 1)} />
+                </div>
+                {val?.reasons && val.reasons.length > 0 && (
+                  <div className="mt-2 text-[11px] text-red-400">未通过原因：{val.reasons.join('；')}</div>
+                )}
+                {val?.warnings && val.warnings.length > 0 && (
+                  <div className="mt-2 text-[11px] text-amber-500">{val.warnings.join('；')}</div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {showLegacy && legacy.length > 0 && (
+        <section className="rounded-card border border-border bg-surface p-3">
+          <SectionTitle right={<span className="text-[10px] text-muted">已停用且不参与过滤，只保留只读记录与历史评估</span>}>历史遗留规则（旧规则库迁移）</SectionTitle>
+          <div className="space-y-2">
+            {legacy.map(rule => (
+              <div key={rule.rule_id} className="flex flex-wrap items-center justify-between gap-2 rounded-btn border border-border bg-base px-3 py-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-xs text-secondary">{rule.legacy_definition?.name || rule.signal_id || rule.rule_id}</span>
+                    <Badge tone="muted">已停用 · legacy</Badge>
+                    {rule.legacy_type && <Badge tone="muted">{rule.legacy_type}</Badge>}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10px] text-muted">{rule.rule_id} · 来源 {rule.source}</div>
+                </div>
+                <button type="button" onClick={() => onOpenDetail({ ...rule })}
+                  className="inline-flex h-7 items-center gap-1 rounded-btn border border-border bg-surface px-2 text-[11px] text-secondary hover:text-foreground">
+                  <Eye size={12} /> 历史记录
+                </button>
+              </div>
             ))}
           </div>
-          {current && (
-            <div className="rounded-card border border-border bg-surface/60 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-sm font-semibold">版本 {current.id}</div>
-                  <div className="text-[11px] text-muted">{current.reason} · {current.created_at?.replace('T', ' ')}</div>
-                  {current.window && <div className="mt-1 text-[10px] text-muted">窗口：主窗 {String(current.window.main_start)} ~ {String(current.window.end)} ｜ 辅窗 {String(current.window.aux_start)} ~ {String(current.window.end)} ｜ 数据截至 {String(current.window.data_end)}</div>}
-                </div>
-                {current.reason !== 'initial' && (
-                  <button type="button" onClick={() => { if (window.confirm(`确认把整个规则库权重/状态回滚到版本 ${current.id}？`)) rollback.mutate(current.id) }}
-                    className="inline-flex items-center gap-1 rounded-btn border border-border px-2.5 py-1 text-[11px] text-secondary hover:bg-elevated"><RotateCcw size={12} /> 回滚到此版本</button>
-                )}
-              </div>
-              {(!current.rows || current.rows.length === 0) ? (
-                <div className="mt-3 text-xs text-muted">该版本没有调整明细（初始化快照或全量不变）。</div>
-              ) : (
-                <div className="mt-3 overflow-x-auto rounded-btn border border-border">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-surface text-[11px] text-muted">
-                      <tr><th className="px-2.5 py-2">规则/信号</th><th className="px-2.5 py-2">类型</th><th className="px-2.5 py-2">主指标</th><th className="px-2.5 py-2">辅助窗</th><th className="px-2.5 py-2">排名</th><th className="px-2.5 py-2">样本</th><th className="px-2.5 py-2">权重变化</th><th className="px-2.5 py-2">动作</th><th className="px-2.5 py-2">说明</th></tr>
-                    </thead>
-                    <tbody>
-                      {(current.rows as RulebookWeightRow[]).map((row, i) => (
-                        <tr key={`${row.rule_id}-${i}`} className="border-t border-border/60">
-                          <td className="px-2.5 py-1.5"><span className="font-medium">{row.name ?? row.rule_id}</span><div className="font-mono text-[10px] text-muted">{row.rule_id}</div></td>
-                          <td className="px-2.5 py-1.5 text-[11px] text-muted">{TYPE_LABEL[row.type ?? ''] ?? row.type}</td>
-                          <td className="px-2.5 py-1.5 font-mono">{pct(row.primary)}</td>
-                          <td className="px-2.5 py-1.5 font-mono">{pct(row.aux_primary)}</td>
-                          <td className="px-2.5 py-1.5 font-mono">{row.rank ? `${row.rank}/${row.rank_total}` : '—'}</td>
-                          <td className="px-2.5 py-1.5 font-mono">{row.samples ?? '—'}</td>
-                          <td className="px-2.5 py-1.5 font-mono">{row.weight_before} → {row.weight_after}</td>
-                          <td className="px-2.5 py-1.5"><Badge tone={row.action === 'up' ? 'ok' : row.action === 'down' || row.action === 'disabled' ? 'danger' : row.action === 'low_sample' ? 'warn' : 'muted'}>{actionLabel[row.action] ?? row.action}</Badge></td>
-                          <td className="px-2.5 py-1.5 text-[11px] text-muted">{row.reason || '—'}{row.direction === 'up' || row.direction === 'down' ? `（连续${row.streak_count ?? 0}月确认中）` : ''}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        </section>
       )}
     </div>
   )
 }
 
-// ══════════════ 模拟组合 ══════════════
-function NavSpark({ nav }: { nav: RulebookPortfolio['nav'] }) {
-  if (!nav || nav.length < 2) return <div className="flex h-32 items-center justify-center text-xs text-muted">净值记录不足，至少运行两日后显示曲线</div>
-  const vals = nav.map(x => x.nav)
-  const min = Math.min(...vals)
-  const max = Math.max(...vals)
-  const w = 640, h = 120, pad = 6
-  const points = nav.map((x, i) => {
-    const px = pad + (i / (nav.length - 1)) * (w - pad * 2)
-    const py = h - pad - ((x.nav - min) / Math.max(max - min, 1e-9)) * (h - pad * 2)
-    return `${px.toFixed(1)},${py.toFixed(1)}`
-  }).join(' ')
+function RegisterModal({ existing, onClose, onDone }: {
+  existing: RulebookRule[]
+  onClose: () => void
+  onDone: (rule: RulebookRule) => void
+}) {
+  const [search, setSearch] = useState('')
+  const signals = useQuery({ queryKey: QK.customSignals, queryFn: api.customSignalsList })
+  const register = useMutation({
+    mutationFn: (signalId: string) => api.rulebookRegisterRule(signalId, true),
+    onSuccess: (rule) => onDone(rule),
+    onError: (e: Error) => toast(e.message, 'error'),
+  })
+  const registered = useMemo(() => {
+    const map = new Map<string, RulebookRule>()
+    for (const r of existing) {
+      if (r.legacy || r.status === 'rejected') continue
+      if (!map.has(r.signal_id)) map.set(r.signal_id, r)
+    }
+    return map
+  }, [existing])
+  const list = (signals.data?.signals ?? [])
+    .filter(s => !s.archived && (s.timeframe ?? 'daily') === 'daily')
+    .filter(s => !search.trim() || s.name.toLowerCase().includes(search.trim().toLowerCase()) || s.id.includes(search.trim()))
   return (
-    <div className="rounded-btn border border-border bg-surface p-2">
-      <svg viewBox={`0 0 ${w} ${h}`} className="h-32 w-full" preserveAspectRatio="none">
-        <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.5" className="text-accent" />
-      </svg>
-      <div className="flex justify-between px-1 text-[10px] text-muted"><span>{nav[0].date}</span><span>净值 {min.toFixed(0)} ~ {max.toFixed(0)}</span><span>{nav[nav.length - 1].date}</span></div>
-    </div>
+    <Modal onClose={onClose} ariaLabel="从信号库选择信号" panelClassName="w-[94vw] max-w-3xl max-h-[86vh] overflow-hidden rounded-card border border-border bg-surface shadow-xl">
+      <div className="flex items-center justify-between border-b border-border px-4 py-3">
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">从信号库选择信号</h2>
+          <p className="mt-0.5 text-[11px] text-muted">只注册信号引用与版本快照；不在规则库内创建或编辑条件。复合信号需先在信号库用 AND/OR/NOT 组合。</p>
+        </div>
+        <button type="button" onClick={onClose} className="rounded p-1 text-muted hover:text-foreground"><X size={16} /></button>
+      </div>
+      <div className="border-b border-border px-4 py-2">
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="搜索信号名称或 id"
+          className="h-8 w-full rounded-btn border border-border bg-base px-2.5 text-xs text-foreground placeholder:text-muted/60" />
+      </div>
+      <div className="max-h-[62vh] overflow-y-auto p-3">
+        {signals.isLoading && <div className="space-y-2"><Skeleton className="h-12 w-full" /><Skeleton className="h-12 w-full" /></div>}
+        {!signals.isLoading && list.length === 0 && (
+          <div className="py-10 text-center text-xs text-muted">信号库中没有可用的日线信号；请先到「信号库」创建原子或复合信号。</div>
+        )}
+        <div className="space-y-2">
+          {list.map(sig => {
+            const existingRule = registered.get(sig.id)
+            const activeOrPending = existingRule && existingRule.status !== 'disabled'
+            return (
+              <div key={sig.id} className="flex items-center justify-between gap-3 rounded-btn border border-border bg-base px-3 py-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-xs font-medium text-foreground">{sig.name}</span>
+                    <Badge tone="muted">{sig.type === 'composite' ? '复合信号' : '原子信号'}</Badge>
+                    {sig.kind && <Badge tone="muted">{sig.kind === 'entry' ? '入场' : sig.kind === 'exit' ? '出场' : '出入通用'}</Badge>}
+                    {existingRule && <Badge tone={existingRule.status === 'active' ? 'ok' : existingRule.status === 'disabled' ? 'muted' : 'warn'}>已注册 · {STATUS_META[existingRule.status]?.label ?? existingRule.status}</Badge>}
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-[10px] text-muted">{sig.id}</div>
+                </div>
+                <button type="button" disabled={!!activeOrPending || register.isPending} onClick={() => register.mutate(sig.id)}
+                  title={activeOrPending ? '该信号已有生效或候选中的过滤规则' : existingRule?.status === 'disabled' ? '将创建新的候选版本；旧停用记录保留' : '注册为过滤规则候选并开始评估'}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-2.5 text-[11px] font-medium text-accent hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-40">
+                  {register.isPending && register.variables === sig.id ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+                  {existingRule?.status === 'disabled' ? '注册新版快照' : '注册为过滤规则'}
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    </Modal>
   )
 }
 
-function PortfolioTab() {
-  const q = useQuery({ queryKey: QK.rulebookPortfolio, queryFn: api.rulebookPortfolio })
-  if (q.isLoading) return <Skeleton h="h-40" />
-  if (q.isError) return <EmptyBox title="模拟组合加载失败" desc={(q.error as Error)?.message} />
-  const p = q.data
-  if (!p) return <EmptyBox title="暂无模拟组合数据" />
-  const m = p.metrics ?? {}
-  const positions = Object.entries(p.positions ?? {})
-  const trades = p.trades ?? []
+function DetailModal({ rule, onClose, onChanged }: {
+  rule: RulebookRule
+  onClose: () => void
+  onChanged: (rule: RulebookRule) => void
+}) {
+  const history = useQuery({ queryKey: QK.rulebookEvaluations(rule.rule_id), queryFn: () => api.rulebookEvaluations(rule.rule_id) })
+  const [selectedId, setSelectedId] = useState<string>('latest')
+  const items = history.data?.evaluations ?? []
+  const selected = selectedId === 'latest' ? (items[0] || null) : (items.find(e => e.evaluation_id === selectedId) || null)
+  const live = useQuery({
+    queryKey: ['rulebook', 'rule-live', rule.rule_id],
+    queryFn: () => api.rulebookRule(rule.rule_id),
+    initialData: rule,
+    enabled: !rule.legacy,
+  })
+  const cur = live.data ?? rule
+  const evaluation = useMutation({
+    mutationFn: () => api.rulebookEvaluateRule(cur.rule_id, true),
+    onSuccess: (r) => { toast('已开始后台评估', 'success'); onChanged(r); void history.refetch() },
+    onError: (e: Error) => toast(e.message, 'error'),
+  })
+  const confirm = useMutation({
+    mutationFn: () => api.rulebookConfirmRule(cur.rule_id),
+    onSuccess: (r) => { toast('已确认生效', 'success'); onChanged(r) },
+    onError: (e: Error) => toast(e.message, 'error'),
+  })
+  const signal = cur.signal_snapshot?.signal
+  const validation = selected || cur.validation
   return (
-    <div className="space-y-4">
-      <div className="rounded-btn border border-border bg-surface/60 px-3 py-2 text-[11px] text-muted">{p.note}</div>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5">
-        <MetricBox label="初始资金 / 当前现金" value={`${Number(p.initial_cash).toLocaleString()} / ${Number(p.cash ?? 0).toLocaleString()}`} />
-        <MetricBox label="累计绝对收益" value={pct(m.total_return)} />
-        <MetricBox label="最大回撤" value={pct(m.max_drawdown)} />
-        <MetricBox label="年化波动率" value={pct(m.annualized_volatility)} />
-        <MetricBox label="夏普（无风险 0）" value={num(m.sharpe, 2)} />
-        <MetricBox label="平仓胜率" value={pct(m.win_rate, 1)} />
-        <MetricBox label="盈亏比" value={num(m.profit_loss_ratio, 2)} />
-        <MetricBox label="换手（成交额/均值净值）" value={num(m.turnover, 2)} />
-        <MetricBox label="累计费用" value={num(m.total_fee, 2)} />
-        <MetricBox label="额外 10bp 成本敏感性" value={pct(m.cost_sensitivity_extra_10bp)} hint="在现有收益基础上粗扣 (换手 × 0.1%) 的敏感性估算，非精确回测" />
+    <Modal onClose={onClose} ariaLabel="过滤规则评估报告" panelClassName="w-[96vw] max-w-5xl max-h-[90vh] flex flex-col rounded-card border border-border bg-surface shadow-xl">
+      <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold text-foreground">{signal?.name || cur.signal_id}</h2>
+            {cur.legacy ? <Badge tone="muted">legacy · 已停用</Badge> : <Badge tone={cur.status === 'active' ? 'ok' : cur.status === 'candidate' ? 'warn' : cur.status === 'rejected' ? 'danger' : 'muted'}>{STATUS_META[cur.status]?.label ?? cur.status}</Badge>}
+            {cur.evaluation_status === 'evaluating' && <Badge tone="accent"><Loader2 size={10} className="mr-1 animate-spin" />评估中</Badge>}
+            {cur.snapshot_outdated && <Badge tone="warn">信号库已更新 · 当前仍按注册快照</Badge>}
+          </div>
+          <div className="mt-1 font-mono text-[10px] text-muted">
+            {cur.rule_id} · 信号 {cur.signal_id} · 快照 {shortHash(cur.signal_version)}{cur.created_at ? ` · 创建 ${cur.created_at.replace('T', ' ')}` : ''}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!cur.legacy && cur.evaluation_status !== 'evaluating' && (
+            <button type="button" onClick={() => evaluation.mutate()} disabled={evaluation.isPending}
+              className="inline-flex h-7 items-center gap-1 rounded-btn border border-border bg-base px-2 text-[11px] text-secondary hover:text-foreground disabled:opacity-40"><Play size={12} /> 重新评估</button>
+          )}
+          {!cur.legacy && cur.status === 'candidate' && (
+            <button type="button" onClick={() => confirm.mutate()} disabled={!cur.validation?.passed || confirm.isPending || cur.evaluation_status === 'evaluating'}
+              className="inline-flex h-7 items-center gap-1 rounded-btn border border-emerald-500/30 bg-emerald-500/10 px-2 text-[11px] text-emerald-500 hover:bg-emerald-500/20 disabled:opacity-40"><Check size={12} /> 确认生效</button>
+          )}
+          <button type="button" onClick={onClose} className="rounded p-1 text-muted hover:text-foreground"><X size={16} /></button>
+        </div>
       </div>
-      <section>
-        <h2 className="mb-2 text-sm font-semibold">净值曲线</h2>
-        <NavSpark nav={p.nav} />
-      </section>
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section>
-          <h2 className="mb-2 text-sm font-semibold">当前持仓（{positions.length}）</h2>
-          {positions.length === 0 ? <EmptyBox title="暂无持仓" desc="每日清单产生买入信号后，会按次日开盘价在满足 T+1/涨跌停/流动性等约束下成交。" /> : (
-            <div className="overflow-x-auto rounded-card border border-border">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-surface text-[11px] text-muted"><tr><th className="px-2.5 py-2">股票</th><th className="px-2.5 py-2">数量</th><th className="px-2.5 py-2">成本</th><th className="px-2.5 py-2">买入日</th><th className="px-2.5 py-2 text-right">最新价</th></tr></thead>
-                <tbody>{positions.map(([sym, pos]) => (
-                  <tr key={sym} className="border-t border-border/60"><td className="px-2.5 py-1.5"><span className="font-mono">{sym}</span> <span className="text-muted">{pos.name}</span></td><td className="px-2.5 py-1.5 font-mono">{pos.qty}</td><td className="px-2.5 py-1.5 font-mono">{num(pos.avg_cost, 3)}</td><td className="px-2.5 py-1.5 font-mono">{pos.buy_date}</td><td className="px-2.5 py-1.5 text-right font-mono">{num(pos.last_price ?? pos.avg_cost, 2)}</td></tr>
-                ))}</tbody>
-              </table>
-            </div>
-          )}
-          {(p.pending_buys?.length ?? 0) + (p.pending_sells?.length ?? 0) > 0 && (
-            <div className="mt-2 rounded-btn border border-border bg-surface/60 p-2 text-[11px] text-muted">
-              次日挂单：{p.pending_buys?.length ?? 0} 笔买入（{(p.pending_buys ?? []).map((x: any) => `${x.symbol} ${pct(x.suggested_weight, 1)}`).join('、') || '无'}）
-              ｜ {p.pending_sells?.length ?? 0} 笔卖出（{(p.pending_sells ?? []).map((x: any) => `${x.symbol}：${x.reason}`).join('、') || '无'}）
-            </div>
-          )}
-        </section>
-        <section>
-          <h2 className="mb-2 text-sm font-semibold">按月收益切片</h2>
-          {p.monthly.length === 0 ? <EmptyBox title="暂无月度数据" /> : (
-            <div className="overflow-x-auto rounded-card border border-border">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-surface text-[11px] text-muted"><tr><th className="px-2.5 py-2">月份</th><th className="px-2.5 py-2 text-right">月初净值</th><th className="px-2.5 py-2 text-right">月末净值</th><th className="px-2.5 py-2 text-right">当月收益</th></tr></thead>
-                <tbody>{p.monthly.map(x => (
-                  <tr key={x.month} className="border-t border-border/60"><td className="px-2.5 py-1.5 font-mono">{x.month}</td><td className="px-2.5 py-1.5 text-right font-mono">{x.start_nav}</td><td className="px-2.5 py-1.5 text-right font-mono">{x.end_nav}</td><td className={`px-2.5 py-1.5 text-right font-mono ${(x.return ?? 0) >= 0 ? 'text-emerald-500' : 'text-red-400'}`}>{pct(x.return)}</td></tr>
-                ))}</tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      </div>
-      <section>
-        <h2 className="mb-2 text-sm font-semibold">成交记录（最近 {trades.length} 条）</h2>
-        {trades.length === 0 ? <EmptyBox title="暂无成交记录" /> : (
-          <div className="max-h-72 overflow-auto rounded-card border border-border">
-            <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 bg-surface text-[11px] text-muted"><tr><th className="px-2.5 py-2">日期</th><th className="px-2.5 py-2">股票</th><th className="px-2.5 py-2">方向</th><th className="px-2.5 py-2 text-right">数量</th><th className="px-2.5 py-2 text-right">价格</th><th className="px-2.5 py-2 text-right">费用</th><th className="px-2.5 py-2 text-right">盈亏</th><th className="px-2.5 py-2">状态/原因</th></tr></thead>
-              <tbody>{[...trades].reverse().map((t, i) => (
-                <tr key={i} className="border-t border-border/60"><td className="px-2.5 py-1.5 font-mono">{t.date}</td><td className="px-2.5 py-1.5 font-mono">{t.symbol}</td><td className="px-2.5 py-1.5">{t.side === 'buy' ? '买入' : '卖出'}</td><td className="px-2.5 py-1.5 text-right font-mono">{t.qty}</td><td className="px-2.5 py-1.5 text-right font-mono">{t.price ?? '—'}</td><td className="px-2.5 py-1.5 text-right font-mono">{t.fee ?? 0}</td><td className={`px-2.5 py-1.5 text-right font-mono ${(t.pnl ?? 0) >= 0 ? 'text-emerald-500' : 'text-red-400'}`}>{t.pnl === null || t.pnl === undefined ? '—' : num(t.pnl, 2)}</td><td className="px-2.5 py-1.5 text-[11px] text-muted">{t.status === 'unfilled' ? '未成交：' : ''}{t.reason}</td></tr>
-              ))}</tbody>
-            </table>
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        {items.length > 1 && (
+          <div className="mb-3 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-muted">评估历史</span>
+            <button type="button" onClick={() => setSelectedId('latest')} className={`rounded border px-2 py-0.5 text-[10px] ${selectedId === 'latest' ? 'border-accent/40 bg-accent/10 text-accent' : 'border-border text-secondary'}`}>最近一次</button>
+            {items.slice(0, 8).map((e, i) => (
+              <button key={e.evaluation_id || i} type="button" onClick={() => setSelectedId(e.evaluation_id || '')}
+                className={`rounded border px-2 py-0.5 font-mono text-[10px] ${selectedId === e.evaluation_id ? 'border-accent/40 bg-accent/10 text-accent' : 'border-border text-secondary'}`}
+                title={e.reasons?.join('；')}>
+                {e.evaluated_at?.slice(5, 16).replace('T', ' ')} · {e.passed ? '通过' : '未通过'}
+              </button>
+            ))}
           </div>
         )}
-      </section>
-    </div>
+        {cur.legacy && (
+          <div className="mb-3 rounded-card border border-border bg-base p-3 text-xs text-secondary">
+            <div className="font-medium text-foreground">旧规则库定义（历史只读）</div>
+            <pre className="mt-2 max-h-52 overflow-auto whitespace-pre-wrap rounded bg-elevated/50 p-2 font-mono text-[10px] text-muted">{JSON.stringify(cur.legacy_definition || {}, null, 2)}</pre>
+          </div>
+        )}
+        <ValidationView val={validation as RulebookValidation | null | undefined} evalWindow={cur.validation?.eval_window} />
+        {history.isLoading && <div className="mt-3 text-xs text-muted">加载评估历史…</div>}
+      </div>
+    </Modal>
   )
 }
 
-// ══════════════ 参数设置抽屉 ══════════════
-const SETTING_FIELDS: { key: string; label: string; group: string }[] = [
-  { key: 'pool_threshold', label: '软规则入池分数线', group: '选池与仓位' },
-  { key: 'top_n', label: '入池数量上限 N（0=不限）', group: '选池与仓位' },
-  { key: 'buy_threshold', label: '买入信号加权门槛', group: '选池与仓位' },
-  { key: 'sell_threshold', label: '普通卖出信号加权门槛', group: '选池与仓位' },
-  { key: 'max_positions', label: '最大持仓数', group: '选池与仓位' },
-  { key: 'single_position_cap', label: '单票上限（比例）', group: '选池与仓位' },
-  { key: 'max_exposure', label: '总仓上限（比例）', group: '选池与仓位' },
-  { key: 'industry_cap', label: '行业集中度上限（当前快照）', group: '选池与仓位' },
-  { key: 'cash_floor', label: '现金底仓（比例）', group: '选池与仓位' },
-  { key: 'drawdown_brake', label: '回撤制动阈值', group: '选池与仓位' },
-  { key: 'vol_target', label: '波动率反向缩放目标（年化）', group: '选池与仓位' },
-  { key: 'liquidity_min_amount', label: '日均成交额流动性门槛（元）', group: '成交与费用' },
-  { key: 'amount_participation', label: '单票买入 ≤ 当日成交额比例', group: '成交与费用' },
-  { key: 'commission_pct', label: '佣金率（双边）', group: '成交与费用' },
-  { key: 'min_commission', label: '最低佣金（元）', group: '成交与费用' },
-  { key: 'stamp_tax_pct', label: '卖出印花税率', group: '成交与费用' },
-  { key: 'slippage_pct', label: '滑点比例', group: '成交与费用' },
-  { key: 'initial_cash', label: '模拟组合初始资金', group: '成交与费用' },
-  { key: 'risk_stop_loss_pct', label: '默认止损比例', group: '成交与费用' },
-  { key: 'risk_take_profit_pct', label: '默认止盈比例', group: '成交与费用' },
-  { key: 'risk_max_hold_days', label: '默认最长持有（交易日）', group: '成交与费用' },
-  { key: 'eval_years', label: '评估年数（默认 5，最短 3）', group: '评估与进化' },
-  { key: 'mature_offset', label: '持有期成熟偏移（交易日）', group: '评估与进化' },
-  { key: 'main_window', label: '月末主评估窗口（交易日）', group: '评估与进化' },
-  { key: 'aux_window', label: '月末辅助窗口（交易日）', group: '评估与进化' },
-  { key: 'holdout_months', label: '候选留出窗口（自然月，6~12）', group: '评估与进化' },
-  { key: 'min_eval_samples', label: '准入最小样本量', group: '评估与进化' },
-  { key: 'min_signal_samples', label: '信号最小样本门槛', group: '评估与进化' },
-  { key: 'min_discrimination', label: '最小区分度', group: '评估与进化' },
-  { key: 'min_rank_ic', label: '最小 RankIC', group: '评估与进化' },
-  { key: 'min_monotonicity', label: '最小分层单调性', group: '评估与进化' },
-  { key: 'min_win_rate', label: '最小胜率', group: '评估与进化' },
-  { key: 'min_net_return', label: '最小扣费后收益', group: '评估与进化' },
-  { key: 'min_t_stat', label: '最小 t 统计量（基础）', group: '评估与进化' },
-  { key: 'min_portfolio_return', label: '组合复核最小绝对收益', group: '评估与进化' },
-  { key: 'min_portfolio_sharpe', label: '组合复核最小夏普', group: '评估与进化' },
-  { key: 'multiple_testing_base_t', label: '多重检验基础 t 门槛', group: '评估与进化' },
-  { key: 'correlation_threshold', label: '规则相关性阈值', group: '评估与进化' },
-  { key: 'top_pct', label: '调权前比例（默认 0.30）', group: '评估与进化' },
-  { key: 'bottom_pct', label: '调权后比例（默认 0.30）', group: '评估与进化' },
-  { key: 'confirm_months', label: '连续同向确认月数', group: '评估与进化' },
-  { key: 'disable_tail_months', label: '连续末位停用月数', group: '评估与进化' },
-  { key: 'extreme_drop_pct', label: '单月极端亏损停用阈值', group: '评估与进化' },
-  { key: 'feishu_push_enabled', label: '飞书推送（0 关闭 / 1 开启）', group: '通知' },
+const SETTING_FIELDS: Array<{ key: string; label: string; kind: 'int' | 'float' | 'pct' }> = [
+  { key: 'eval_years', label: '评估历史年数', kind: 'int' },
+  { key: 'holdout_months', label: '留出窗口（自然月）', kind: 'int' },
+  { key: 'main_horizon', label: '主判定持有期（交易日）', kind: 'int' },
+  { key: 'min_eval_samples', label: '最小有效剔除样本', kind: 'int' },
+  { key: 'min_discrimination', label: '最小区分度（保留−剔除）', kind: 'float' },
+  { key: 'max_negative_month_ratio', label: '负区分度月份占比上限', kind: 'pct' },
+  { key: 'max_removal_ratio', label: '日均剔除比例上限', kind: 'pct' },
+  { key: 'min_pool_size', label: '叠加后日均池子只数下限', kind: 'int' },
+  { key: 'min_pool_ratio', label: '叠加后日均池子占比下限', kind: 'pct' },
+  { key: 'redundancy_threshold', label: '命中重叠率冗余阈值', kind: 'pct' },
 ]
 
-function SettingsDrawer({ settings, onClose, onSaved }: { settings: Record<string, any>; onClose: () => void; onSaved: () => void }) {
-  const [vals, setVals] = useState<Record<string, string>>({})
-  useEffect(() => {
-    const init: Record<string, string> = {}
-    for (const f of SETTING_FIELDS) init[f.key] = String(settings[f.key] ?? '')
-    setVals(init)
-  }, [settings])
+function SettingsModal({ settings, onClose, onSaved }: {
+  settings: Record<string, any>
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const [draft, setDraft] = useState<Record<string, string>>(() => Object.fromEntries(
+    SETTING_FIELDS.map(f => [f.key, String(settings[f.key] ?? '')]),
+  ))
   const save = useMutation({
     mutationFn: () => {
-      const updates: Record<string, number> = {}
+      const updates: Record<string, unknown> = {}
       for (const f of SETTING_FIELDS) {
-        const raw = vals[f.key]
-        if (raw !== undefined && raw !== '' && !Number.isNaN(Number(raw))) updates[f.key] = Number(raw)
+        const raw = draft[f.key]
+        if (raw === '' || raw === undefined) continue
+        const n = Number(raw)
+        if (!Number.isFinite(n)) throw new Error(`${f.label} 必须是数字`)
+        updates[f.key] = f.kind === 'int' ? Math.round(n) : n
       }
       return api.rulebookUpdateSettings(updates)
     },
-    onSuccess: () => { toast('参数已保存，后续评估/调权/选池使用新参数', 'success'); onSaved() },
+    onSuccess: () => { toast('评估参数已保存，下次评估生效', 'success'); onSaved() },
     onError: (e: Error) => toast(e.message, 'error'),
   })
-  const groups = [...new Set(SETTING_FIELDS.map(f => f.group))]
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-sm" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="flex h-full w-[94vw] max-w-md flex-col border-l border-border bg-surface shadow-xl">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <div><div className="text-sm font-semibold">参数设置</div><div className="text-[10px] text-muted">改动保存后立即用于后续选池、评估与调权</div></div>
-          <button type="button" onClick={onClose} className="rounded p-1 text-muted hover:bg-elevated">✕</button>
+    <Modal onClose={onClose} ariaLabel="评估参数设置" panelClassName="w-[92vw] max-w-2xl max-h-[86vh] overflow-y-auto rounded-card border border-border bg-surface shadow-xl">
+      <div className="flex items-center justify-between border-b border-border px-4 py-3">
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">评估参数</h2>
+          <p className="mt-0.5 text-[11px] text-muted">所有评估门槛均可调整；仅影响后续评估与准入结论，不自动启用或停用规则。</p>
         </div>
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-          {groups.map(g => (
-            <div key={g}>
-              <div className="mb-2 text-xs font-semibold text-secondary">{g}</div>
-              <div className="space-y-1.5">
-                {SETTING_FIELDS.filter(f => f.group === g).map(f => (
-                  <label key={f.key} className="flex items-center justify-between gap-3 text-[11px]">
-                    <span className="text-muted">{f.label}</span>
-                    <input value={vals[f.key] ?? ''} onChange={e => setVals({ ...vals, [f.key]: e.target.value })}
-                      className="h-7 w-32 rounded border border-border bg-surface px-2 text-right font-mono text-xs" />
-                  </label>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-        <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
-          <button type="button" onClick={onClose} className="h-8 rounded-btn border border-border px-3 text-xs text-secondary hover:bg-elevated">取消</button>
-          <button type="button" onClick={() => save.mutate()} disabled={save.isPending} className="h-8 rounded-btn bg-accent px-4 text-xs font-medium text-white disabled:opacity-40">{save.isPending ? '保存中…' : '保存'}</button>
-        </div>
+        <button type="button" onClick={onClose} className="rounded p-1 text-muted hover:text-foreground"><X size={16} /></button>
       </div>
-    </div>
+      <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2">
+        {SETTING_FIELDS.map(f => (
+          <label key={f.key} className="block text-xs">
+            <span className="text-secondary">{f.label}</span>
+            <input type="number" step={f.kind === 'float' ? '0.0001' : f.kind === 'pct' ? '0.01' : '1'}
+              value={draft[f.key] ?? ''} onChange={e => setDraft(d => ({ ...d, [f.key]: e.target.value }))}
+              className="mt-1 h-8 w-full rounded-btn border border-border bg-base px-2 font-mono text-xs text-foreground" />
+            <span className="mt-0.5 block font-mono text-[10px] text-muted">{f.key}{f.kind === 'pct' ? ' · 小数形式，如 0.6 表示 60%' : ''}</span>
+          </label>
+        ))}
+      </div>
+      <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
+        <button type="button" onClick={onClose} className="h-8 rounded-btn border border-border px-3 text-xs text-secondary hover:text-foreground">取消</button>
+        <button type="button" onClick={() => save.mutate()} disabled={save.isPending}
+          className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-accent/30 bg-accent/10 px-3 text-xs font-medium text-accent hover:bg-accent/20 disabled:opacity-40">
+          <Check size={13} /> {save.isPending ? '保存中…' : '保存参数'}
+        </button>
+      </div>
+    </Modal>
   )
 }

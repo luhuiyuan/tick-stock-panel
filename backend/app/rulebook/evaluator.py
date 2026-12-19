@@ -1,20 +1,14 @@
-"""规则/信号评估：单规则统计、交易可行性、流动性、留出验证与准入门槛判定。"""
+"""过滤规则评估：剔除组 vs 保留组、误杀成本、月度稳定性、池子影响、边际贡献与冗余判定。"""
 from __future__ import annotations
 
-import itertools
 import math
+from collections import defaultdict
 from datetime import date
-from statistics import NormalDist
 
+import numpy as np
 import polars as pl
 
-from app.rulebook.dsl import (
-    hard_rule_pass_expr,
-    rule_hit_expr,
-    rule_score_expr,
-)
-
-ROUNDTRIP_BASE_COST = 0.00225  # 默认佣金双边+印花税约 0.15% + 滑点 0.2% 近似（仅用于统计）
+from app.rulebook.defaults import DEFAULT_SETTINGS
 
 
 def _safe_float(x) -> float | None:
@@ -27,11 +21,18 @@ def _safe_float(x) -> float | None:
     return f if math.isfinite(f) else None
 
 
-def _mean(series: pl.Series) -> float | None:
-    if series is None or series.len() == 0:
-        return None
-    s = series.drop_nulls()
-    return _safe_float(s.mean()) if s.len() else None
+def sanitize(obj):
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: sanitize(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [sanitize(v) for v in obj]
+    if isinstance(obj, (np.floating,)):
+        return sanitize(float(obj))
+    if isinstance(obj, (np.integer,)):
+        return int(obj)
+    return obj
 
 
 def _tstat(values: list[float]) -> float | None:
@@ -47,394 +48,408 @@ def _tstat(values: list[float]) -> float | None:
     return mean / std * math.sqrt(n)
 
 
-def _spearman(xs: list[float], ys: list[float]) -> float | None:
-    pairs = [(x, y) for x, y in zip(xs, ys, strict=False) if x is not None and y is not None
-             and math.isfinite(x) and math.isfinite(y)]
-    n = len(pairs)
-    if n < 3:
-        return None
+class FilterWindowAccumulator:
+    """单窗口流式累计。
 
-    def _rank(vals: list[float]) -> list[float]:
-        order = sorted(range(n), key=lambda i: vals[i])
-        ranks = [0.0] * n
-        i = 0
-        while i < n:
-            j = i
-            while j + 1 < n and vals[order[j + 1]] == vals[order[i]]:
-                j += 1
-            avg = (i + j) / 2.0 + 1
-            for k in range(i, j + 1):
-                ranks[order[k]] = avg
-            i = j + 1
-        return ranks
+    candidate_expr: 候选规则命中表达式（True=剔除）。
+    active_exprs: 已启用规则 {rule_id: 表达式}（不含候选自身，用于重叠率与边际贡献）。
+    """
 
-    rx, ry = _rank([p[0] for p in pairs]), _rank([p[1] for p in pairs])
-    mx, my = sum(rx) / n, sum(ry) / n
-    num = sum((a - mx) * (b - my) for a, b in zip(rx, ry, strict=False))
-    dx = math.sqrt(sum((a - mx) ** 2 for a in rx))
-    dy = math.sqrt(sum((b - my) ** 2 for b in ry))
-    return num / (dx * dy) if dx > 0 and dy > 0 else None
+    def __init__(
+        self,
+        candidate_expr: pl.Expr,
+        active_exprs: dict[str, pl.Expr],
+        cfg: dict,
+        *,
+        start: date | None,
+        end: date | None,
+        horizons: list[int],
+        main_horizon: int,
+    ):
+        self.candidate_expr = candidate_expr
+        self.active_exprs = active_exprs
+        self.cfg = cfg
+        self.start = start
+        self.end = end
+        self.horizons = horizons
+        self.main_horizon = main_horizon
+        self.main_col = f"fwd_{main_horizon}"
+        # horizon -> sums/counts
+        self.h: dict[int, dict] = {
+            h: {"removed_sum": 0.0, "removed_n": 0, "kept_sum": 0.0, "kept_n": 0}
+            for h in horizons
+        }
+        self.daily_rows: list[dict] = []
+        self.overlap_counts: dict[str, int] = {rid: 0 for rid in active_exprs}
+        self.candidate_hits = 0
+        # 边际（在其余启用规则保留组内）：候选再剔除组 vs 仍保留组
+        self.marginal_hit_sum = 0.0
+        self.marginal_hit_n = 0
+        self.marginal_keep_sum = 0.0
+        self.marginal_keep_n = 0
+        # 误杀成本
+        self.removed_values: list[np.ndarray] = []
+        self.strong_gain_n = 0
+        self.strong_gain_sum = 0.0
+        self.main_valid_n = 0
 
-
-def _daily_corr(rows: list[tuple[float, float]]) -> float | None:
-    return _spearman([r[0] for r in rows], [r[1] for r in rows])
-
-
-def _turnover(dates_sets: list[set[str]]) -> float:
-    if len(dates_sets) < 2:
-        return 0.0
-    changes = []
-    for prev, cur in itertools.pairwise(dates_sets):
-        if not cur:
-            continue
-        changes.append(1.0 - (len(prev & cur) / len(cur)))
-    return sum(changes) / len(changes) if changes else 0.0
-
-
-def _window_filter(df: pl.DataFrame, start: date | None, end: date | None) -> pl.DataFrame:
-    if df.is_empty():
-        return df
-    out = df
-    if start is not None:
-        out = out.filter(pl.col("date") >= start)
-    if end is not None:
-        out = out.filter(pl.col("date") <= end)
-    return out
-
-
-def evaluate_rule(
-    df: pl.DataFrame,
-    rule: dict,
-    cfg: dict,
-    *,
-    start: date | None = None,
-    end: date | None = None,
-    horizon: int = 5,
-) -> dict:
-    """在给定特征+前向收益面板上评估单条规则/信号（绝对收益口径）。"""
-    fwd = f"fwd_{horizon}"
-    rtype = rule.get("type")
-    result: dict = {
-        "rule_id": rule.get("id"), "type": rtype, "horizon": horizon,
-        "window_start": str(start) if start else None, "window_end": str(end) if end else None,
-        "data_note": cfg.get("data_note", ""),
-        "data_limits": {
-            "no_historical_st_or_delist": True,
-            "limit_pct": "板块默认幅度（10%/20%/30%），不识别历史 ST 5%",
-            "adjustment": "复权价用于指标与收益计算；绝对价格阈值使用不复权原始价；涨跌停使用不复权价",
-        },
-    }
-    if rtype == "risk_sell" or df.is_empty() or fwd not in df.columns:
-        result.update({"sample_count": 0, "passed": False, "reasons": ["风控类不参与统计排名或数据为空"]})
-        return result
-    w = _window_filter(df, start, end)
-    if w.is_empty():
-        result.update({"sample_count": 0, "reasons": ["评估窗口无数据"]})
-        return result
-
-    # 规则求值
-    if rtype == "hard_rule":
-        kept = hard_rule_pass_expr(rule)
-        w = w.with_columns(kept.alias("_kept"), kept.alias("_hit"), pl.lit(1.0).alias("_score"))
-    else:
-        w = w.with_columns(
-            rule_hit_expr(rule).alias("_hit"),
-            rule_score_expr(rule).alias("_score"),
-        )
-    raw_hits = w.filter(pl.col("_hit")).height
-
-    # 流动性门槛（单规则统计口径：过滤流动性不足样本）
-    min_amount = float(cfg.get("liquidity_min_amount", 0.0) or 0.0)
-    if "avg_amount_5d" in w.columns and min_amount > 0:
-        w = w.with_columns((pl.col("avg_amount_5d").fill_null(0.0) >= min_amount).alias("_liquid"))
-    else:
-        w = w.with_columns(pl.lit(True).alias("_liquid"))
-    liquid_hits = w.filter(pl.col("_hit") & pl.col("_liquid")).height
-
-    valid = w.filter(pl.col(fwd).is_not_null())
-    tradable_hits = valid.filter(pl.col("_hit") & pl.col("_liquid")).height
-    result["raw_hit_count"] = raw_hits
-    result["feasible_ratio"] = round(tradable_hits / raw_hits, 4) if raw_hits else None
-    result["liquid_hit_ratio"] = round(liquid_hits / raw_hits, 4) if raw_hits else None
-
-    if rtype in ("buy_signal", "sell_signal"):
-        hit_rows = valid.filter(pl.col("_hit") & pl.col("_liquid"))
-        nonhit_rows = valid.filter(~pl.col("_hit") & pl.col("_liquid"))
-        sample = hit_rows.height
-        mean_ret = _mean(hit_rows[fwd]) if sample else None
-        nonhit_mean = _mean(nonhit_rows[fwd]) if nonhit_rows.height else None
-        if mean_ret is not None:
-            hit_win = hit_rows[fwd] > 0
-            win_rate = _safe_float(hit_win.mean())
-            wins = hit_rows.filter(pl.col(fwd) > 0)[fwd]
-            losses = hit_rows.filter(pl.col(fwd) < 0)[fwd]
-            avg_win = _mean(wins)
-            avg_loss = _mean(losses)
-            profit_factor = None
-            if avg_win is not None and avg_loss is not None and avg_loss != 0:
-                profit_factor = abs(avg_win / avg_loss)
+    def add(self, df: pl.DataFrame) -> None:
+        if df.is_empty() or self.main_col not in df.columns:
+            return
+        w = df
+        if self.start is not None:
+            w = w.filter(pl.col("date") >= self.start)
+        if self.end is not None:
+            w = w.filter(pl.col("date") <= self.end)
+        if w.is_empty():
+            return
+        active_ids = list(self.active_exprs)
+        exprs = [self.candidate_expr.fill_null(False).cast(pl.Boolean).alias("_hit")]
+        for i, rid in enumerate(active_ids):
+            exprs.append(self.active_exprs[rid].fill_null(False).cast(pl.Boolean).alias(f"_a{i}"))
+        w = w.with_columns(exprs)
+        if active_ids:
+            active_union = pl.any_horizontal([pl.col(f"_a{i}") for i in range(len(active_ids))])
         else:
-            win_rate = avg_win = avg_loss = profit_factor = None
-        if rtype == "sell_signal" and mean_ret is not None:
-            primary = -mean_ret
-            win_rate = _safe_float((hit_rows[fwd] < 0).mean())
-            contrast = (nonhit_mean - mean_ret) if nonhit_mean is not None else None
-        else:
-            primary = mean_ret
-            contrast = (mean_ret - nonhit_mean) if (mean_ret is not None and nonhit_mean is not None) else None
-        daily_hit = hit_rows.group_by("date").agg(pl.col(fwd).mean().alias("m")).sort("date")["m"].to_list()
-        t_stat = _tstat(daily_hit) if sample else None
-        cost = float(cfg.get("commission_pct", 0.00025)) * 2 + float(cfg.get("stamp_tax_pct", 0.001)) + float(cfg.get("slippage_pct", 0.002))
-        net = (primary - cost) if primary is not None else None
-        horizons: dict[str, dict] = {}
-        for h in cfg.get("horizons", [1, 5, 10, 20]):
-            fh = f"fwd_{h}"
-            if fh in valid.columns:
-                hr = valid.filter(pl.col("_hit") & pl.col("_liquid"))
-                horizons[str(h)] = {"mean_return": _mean(hr[fh]) if hr.height else None, "samples": hr.height}
-        result.update({
-            "sample_count": sample,
-            "mean_return": mean_ret,
-            "primary_return": primary,
-            "nonhit_mean": nonhit_mean,
-            "contrast": contrast,
-            "win_rate": win_rate,
-            "avg_win": avg_win,
-            "avg_loss": avg_loss,
-            "profit_factor": profit_factor,
-            "t_stat": t_stat,
-            "net_return": net,
-            "gross_return": mean_ret,
-            "turnover": 0.0,
-            "horizons": horizons,
-            "direction": -1 if rtype == "sell_signal" else 1,
-        })
-        return result
+            active_union = pl.lit(False)
 
-    # 选股规则（硬/软）
-    high_rows = valid.filter(pl.col("_hit") & pl.col("_liquid")) if rtype == "soft_rule" else valid.filter(pl.col("_kept") & pl.col("_liquid"))
-    low_rows = valid.filter(~pl.col("_hit") & pl.col("_liquid")) if rtype == "soft_rule" else valid.filter(~pl.col("_kept") & pl.col("_liquid"))
-    sample = high_rows.height
-    high_mean = _mean(high_rows[fwd]) if high_rows.height else None
-    low_mean = _mean(low_rows[fwd]) if low_rows.height else None
-    discrimination = (high_mean - low_mean) if (high_mean is not None and low_mean is not None) else None
-    win_rate = _safe_float((high_rows[fwd] > 0).mean()) if sample else None
-    # 每日多空差序列 t 统计（重叠样本按日聚合，不把重叠持有当独立样本）
-    daily_diff = (
-        valid.filter(pl.col("_liquid"))
-        .with_columns(pl.when(pl.col("_hit") if rtype == "soft_rule" else pl.col("_kept"))
-                      .then(pl.col(fwd)).otherwise(None).alias("_hi"),
-                      pl.when(~(pl.col("_hit") if rtype == "soft_rule" else pl.col("_kept")))
-                      .then(pl.col(fwd)).otherwise(None).alias("_lo"))
-        .group_by("date").agg((pl.col("_hi").mean() - pl.col("_lo").mean()).alias("d"))
-        .sort("date")["d"].to_list()
-    )
-    t_stat = _tstat(daily_diff) if sample else None
-    # 换手与扣费
-    if rtype == "soft_rule":
-        sel = valid.filter(pl.col("_hit") & pl.col("_liquid"))
-    else:
-        sel = valid.filter(pl.col("_kept") & pl.col("_liquid"))
-    daily_sets = [set(sel.filter(pl.col("date") == d)["symbol"].to_list())
-                  for d in sel["date"].unique().sort().to_list()] if sel.height else []
-    turnover = _turnover(daily_sets)
-    cost = float(cfg.get("commission_pct", 0.00025)) * 2 + float(cfg.get("stamp_tax_pct", 0.001)) + float(cfg.get("slippage_pct", 0.002))
-    # 5 日持有期的日均换手成本近似：turnover(日) * 成本 * horizon
-    net_return = (high_mean - turnover * cost * horizon) if high_mean is not None else None
+        # 多窗口：剔除组 / 保留组平均绝对收益
+        for h in self.horizons:
+            fwd = f"fwd_{h}"
+            if fwd not in w.columns:
+                continue
+            acc = self.h[h]
+            agg = w.filter(pl.col(fwd).is_not_null()).select(
+                pl.when(pl.col("_hit")).then(pl.col(fwd)).otherwise(None).sum().alias("rs"),
+                pl.col("_hit").sum().alias("rn"),
+                pl.when(~pl.col("_hit")).then(pl.col(fwd)).otherwise(None).sum().alias("ks"),
+                (~pl.col("_hit")).sum().alias("kn"),
+            ).to_dicts()[0]
+            acc["removed_sum"] += float(agg["rs"] or 0.0)
+            acc["removed_n"] += int(agg["rn"] or 0)
+            acc["kept_sum"] += float(agg["ks"] or 0.0)
+            acc["kept_n"] += int(agg["kn"] or 0)
 
-    rank_ic = icir = monotonicity = None
-    layer_returns: list[float] | None = None
-    if rtype == "soft_rule":
-        ic_rows = valid.filter(pl.col("_liquid"))
-        # 每日 RankIC：按日对 score 与 fwd 做 Spearman
-        ics: list[float] = []
-        for d in ic_rows["date"].unique().sort().to_list():
-            day = ic_rows.filter(pl.col("date") == d)
-            if day.height >= 3:
-                ic = _spearman(day["_score"].to_list(), day[fwd].to_list())
-                if ic is not None:
-                    ics.append(ic)
-        rank_ic = sum(ics) / len(ics) if ics else None
-        if len(ics) >= 2:
-            m = rank_ic or 0.0
-            sd = math.sqrt(sum((v - m) ** 2 for v in ics) / (len(ics) - 1))
-            icir = m / sd if sd > 1e-12 else None
-        # 5 层分层：按日 score 百分位分桶后汇总平均收益
-        ranked = ic_rows.with_columns(
-            ((pl.col("_score").rank(method="average").over("date") / pl.col("_score").count().over("date")) * 5)
-            .ceil().clip(1, 5).cast(pl.Int8).alias("_bucket")
+        valid = w.filter(pl.col(self.main_col).is_not_null())
+        if valid.is_empty():
+            return
+        self.main_valid_n += valid.height
+        self.candidate_hits += int(valid.filter(pl.col("_hit")).height)
+
+        # 日度聚合（月度稳定性、每日剔除比例、池子规模）
+        with_active = valid.with_columns(
+            active_union.alias("_active_hit"),
+        ).with_columns(
+            (pl.col("_active_hit") | pl.col("_hit")).alias("_combined_hit"),
+            (~pl.col("_active_hit")).alias("_active_kept"),
         )
-        buckets = ranked.group_by("_bucket").agg(pl.col(fwd).mean().alias("r")).sort("_bucket")
-        layer_returns = [_safe_float(x) or 0.0 for x in buckets["r"].to_list()]
-        if len(layer_returns) == 5:
-            monotonicity = _spearman([float(i) for i in range(5)], layer_returns)
-        elif discrimination is not None and abs(discrimination) > 1e-12:
-            # 二值软规则（如单条件命中/不命中）分层退化：按多空方向给出 ±1 的单调性
-            monotonicity = 1.0 if discrimination > 0 else -1.0
-    elif rtype == "hard_rule":
-        # 硬规则：保留组相对剔除组的区分度；分层无连续得分，设为符号一致 ±1
-        monotonicity = 1.0 if discrimination and discrimination > 0 else (-1.0 if discrimination and discrimination < 0 else None)
+        daily = with_active.group_by("date").agg(
+            pl.len().alias("total"),
+            pl.col("_hit").sum().alias("hit_n"),
+            pl.when(pl.col("_hit")).then(pl.col(self.main_col)).otherwise(None).sum().alias("hit_sum"),
+            pl.when(~pl.col("_hit")).then(pl.col(self.main_col)).otherwise(None).sum().alias("kept_sum"),
+            (~pl.col("_hit")).sum().alias("kept_n"),
+            pl.col("_active_hit").sum().alias("active_hit_n"),
+            pl.col("_active_kept").sum().alias("active_kept_n"),
+            (~pl.col("_combined_hit")).sum().alias("combined_kept_n"),
+        ).sort("date")
+        self.daily_rows.extend(daily.to_dicts())
 
-    # 新进名单：每天相对前一日新进入的标的数量与后续收益
-    newly_entered: list[float] = []
-    if sel.height:
-        sel_dates = sel["date"].unique().sort().to_list()
-        sel_by_date = {d: sel.filter(pl.col("date") == d) for d in sel_dates}
-        for prev_d, cur_d in itertools.pairwise(sel_dates):
-            prev_syms = set(sel_by_date[prev_d]["symbol"].to_list())
-            new_rows = sel_by_date[cur_d].filter(~pl.col("symbol").is_in(list(prev_syms)))
-            if new_rows.height:
-                newly_entered.extend([v for v in new_rows[fwd].to_list() if v is not None])
+        # 与每条启用规则的命中重叠计数
+        for i, rid in enumerate(active_ids):
+            n = int(valid.filter(pl.col("_hit") & pl.col(f"_a{i}")).height)
+            self.overlap_counts[rid] += n
 
-    horizons: dict[str, dict] = {}
-    for h in cfg.get("horizons", [1, 5, 10, 20]):
-        fh = f"fwd_{h}"
-        if fh in valid.columns:
-            hi = _mean(valid.filter(pl.col("_hit") & pl.col("_liquid"))[fh]) if rtype == "soft_rule" else _mean(valid.filter(pl.col("_kept") & pl.col("_liquid"))[fh])
-            lo = _mean(valid.filter(~pl.col("_hit") & pl.col("_liquid"))[fh]) if rtype == "soft_rule" else _mean(valid.filter(~pl.col("_kept") & pl.col("_liquid"))[fh])
-            horizons[str(h)] = {
-                "high_mean": hi, "low_mean": lo,
-                "discrimination": (hi - lo) if (hi is not None and lo is not None) else None,
+        # 边际贡献：在已启用规则保留组内，再看候选剔除/不剔除的收益
+        active_kept = with_active.filter(pl.col("_active_kept"))
+        if active_kept.height:
+            m = active_kept.select(
+                pl.when(pl.col("_hit")).then(pl.col(self.main_col)).otherwise(None).sum().alias("hs"),
+                pl.col("_hit").sum().alias("hn"),
+                pl.when(~pl.col("_hit")).then(pl.col(self.main_col)).otherwise(None).sum().alias("ks"),
+                (~pl.col("_hit")).sum().alias("kn"),
+            ).to_dicts()[0]
+            self.marginal_hit_sum += float(m["hs"] or 0.0)
+            self.marginal_hit_n += int(m["hn"] or 0)
+            self.marginal_keep_sum += float(m["ks"] or 0.0)
+            self.marginal_keep_n += int(m["kn"] or 0)
+
+        # 误杀成本：保留剔除组主窗口收益样本
+        removed = valid.filter(pl.col("_hit")).select(self.main_col).to_series().to_numpy()
+        if removed.size:
+            self.removed_values.append(np.asarray(removed, dtype=np.float64))
+        threshold = float(self.cfg.get("strong_gain_threshold", 0.10))
+        sg = valid.filter(pl.col("_hit") & (pl.col(self.main_col) >= threshold)).select(self.main_col)
+        if sg.height:
+            self.strong_gain_n += sg.height
+            self.strong_gain_sum += float(sg.to_series().sum())
+
+    def _horizon_metrics(self) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for h in self.horizons:
+            acc = self.h[h]
+            rmean = acc["removed_sum"] / acc["removed_n"] if acc["removed_n"] else None
+            kmean = acc["kept_sum"] / acc["kept_n"] if acc["kept_n"] else None
+            disc = (kmean - rmean) if (kmean is not None and rmean is not None) else None
+            out[str(h)] = {
+                "horizon": h,
+                "removed_mean": rmean,
+                "kept_mean": kmean,
+                "discrimination": disc,
+                "removed_samples": acc["removed_n"],
+                "kept_samples": acc["kept_n"],
             }
+        return out
 
-    result.update({
-        "sample_count": sample,
-        "high_mean": high_mean,
-        "low_mean": low_mean,
-        "selected_return": high_mean,
-        "discrimination": discrimination,
-        "win_rate": win_rate,
-        "t_stat": t_stat,
-        "rank_ic": rank_ic,
-        "icir": icir,
-        "monotonicity": monotonicity,
-        "layer_returns": layer_returns,
-        "turnover": turnover,
-        "gross_return": high_mean,
-        "net_return": net_return,
-        "newly_entered_mean": (sum(newly_entered) / len(newly_entered)) if newly_entered else None,
-        "newly_entered_samples": len(newly_entered),
-        "horizons": horizons,
-        "direction": 1,
-    })
-    return result
+    def finalize(self, *, window_label: str, data_note: str = "") -> dict:
+        horizons = self._horizon_metrics()
+        main = horizons.get(str(self.main_horizon)) or {}
+        total_rows = len(self.daily_rows)
+        total_universe = sum(int(r.get("total") or 0) for r in self.daily_rows)
+        total_removed = sum(int(r.get("hit_n") or 0) for r in self.daily_rows)
+        avg_removal = (total_removed / total_universe) if total_universe else None
+        max_removal = None
+        if self.daily_rows:
+            ratios = [int(r.get("hit_n") or 0) / int(r["total"]) for r in self.daily_rows if int(r.get("total") or 0) > 0]
+            max_removal = max(ratios) if ratios else None
 
+        # t 统计：每日 (保留组均值 - 剔除组均值)
+        daily_diffs: list[float] = []
+        for r in self.daily_rows:
+            hn, kn = int(r.get("hit_n") or 0), int(r.get("kept_n") or 0)
+            if hn and kn:
+                rm = float(r.get("hit_sum") or 0.0) / hn
+                km = float(r.get("kept_sum") or 0.0) / kn
+                daily_diffs.append(km - rm)
+        t_stat = _tstat(daily_diffs)
 
-def required_t_threshold(cfg: dict, total_attempts: int) -> float:
-    base = max(float(cfg.get("multiple_testing_base_t", 1.2)), float(cfg.get("min_t_stat", 0.5)))
-    extra = 0.25 * math.log(max(1, total_attempts))
-    # 双侧显著性正态分位数随累计尝试次数做 Bonferroni 收紧；不再被上限封顶。
-    z = NormalDist().inv_cdf(1 - 0.05 / (2 * max(1, total_attempts)))
-    return round(max(base + extra, z), 3)
+        # 月度稳定性：按自然月汇总后计算 保留均值 − 剔除均值
+        monthly: dict[str, dict] = defaultdict(lambda: {"rsum": 0.0, "rn": 0, "ksum": 0.0, "kn": 0})
+        for r in self.daily_rows:
+            d = r.get("date")
+            key = d.strftime("%Y-%m") if isinstance(d, date) else str(d)[:7]
+            m = monthly[key]
+            m["rsum"] += float(r.get("hit_sum") or 0.0)
+            m["rn"] += int(r.get("hit_n") or 0)
+            m["ksum"] += float(r.get("kept_sum") or 0.0)
+            m["kn"] += int(r.get("kept_n") or 0)
+        month_rows = []
+        for key in sorted(monthly):
+            m = monthly[key]
+            if m["rn"] and m["kn"]:
+                rm, km = m["rsum"] / m["rn"], m["ksum"] / m["kn"]
+                month_rows.append({"month": key, "discrimination": km - rm,
+                                   "removed_mean": rm, "kept_mean": km,
+                                   "removed_samples": m["rn"]})
+        neg_months = sum(1 for m in month_rows if m["discrimination"] < 0)
+        neg_ratio = (neg_months / len(month_rows)) if month_rows else None
 
-
-def judge_candidate(
-    rule: dict, metrics: dict, holdout: dict, cfg: dict, total_attempts: int,
-    portfolio: dict | None = None,
-) -> tuple[bool, list[str], dict]:
-    """按准入门槛判定；返回 (passed, reasons, thresholds)。"""
-    rtype = rule.get("type")
-    if rtype == "risk_sell":
-        return False, ["风控类不参与统计准入"], {}
-    thresholds = {
-        "min_samples": float(cfg.get("min_eval_samples", 30)),
-        "min_discrimination": float(cfg.get("min_discrimination", 0.001)),
-        "min_rank_ic": float(cfg.get("min_rank_ic", 0.005)),
-        "min_icir": float(cfg.get("min_icir", 0.0)),
-        "min_t_stat": float(cfg.get("min_t_stat", 0.5)),
-        "min_monotonicity": float(cfg.get("min_monotonicity", 0.3)),
-        "min_win_rate": float(cfg.get("min_win_rate", 0.48)),
-        "min_net_return": float(cfg.get("min_net_return", 0.0)),
-        "required_t": max(required_t_threshold(cfg, total_attempts), float(cfg.get("min_t_stat", 0.5))),
-        "total_attempts": int(total_attempts),
-        "min_portfolio_return": float(cfg.get("min_portfolio_return", -0.10)),
-        "min_portfolio_sharpe": float(cfg.get("min_portfolio_sharpe", -1.0)),
-    }
-    reasons: list[str] = []
-    s = int(metrics.get("sample_count") or 0)
-    if s < thresholds["min_samples"]:
-        reasons.append(f"样本量不足({s}<{int(thresholds['min_samples'])})")
-    t = metrics.get("t_stat")
-    if t is None or t < thresholds["required_t"]:
-        reasons.append(f"t 统计量不显著({t if t is None else round(t, 2)}<{thresholds['required_t']})")
-    if rtype == "hard_rule":
-        d = metrics.get("discrimination")
-        if d is None or d <= thresholds["min_discrimination"]:
-            reasons.append(f"区分度不足({d})")
-        net = metrics.get("net_return")
-        if net is None or net < thresholds["min_net_return"]:
-            reasons.append(f"扣费后收益不达标({net}<{thresholds['min_net_return']})")
-        hd = holdout.get("discrimination")
-        if hd is None or hd <= 0:
-            reasons.append("留出窗口区分度未转正")
-    elif rtype == "soft_rule":
-        d = metrics.get("discrimination")
-        if d is None or d <= thresholds["min_discrimination"]:
-            reasons.append(f"区分度不足({d})")
-        ic = metrics.get("rank_ic")
-        if ic is None or ic < thresholds["min_rank_ic"]:
-            reasons.append(f"RankIC 不足({ic})")
-        icir = metrics.get("icir")
-        # 二值软规则 IC 序列可能方差为 0，ICIR 无定义；仅当显式设置正门槛时才要求 ICIR 存在。
-        if (icir is not None and icir < thresholds["min_icir"]) or (
-            icir is None and thresholds["min_icir"] > 0
-        ):
-            reasons.append(f"ICIR 不足({icir})")
-        mono = metrics.get("monotonicity")
-        if mono is None or mono < thresholds["min_monotonicity"]:
-            reasons.append(f"分层单调性不足({mono})")
-        net = metrics.get("net_return")
-        if net is None or net < thresholds["min_net_return"]:
-            reasons.append(f"扣费后收益为负({net})")
-        hd = holdout.get("discrimination")
-        if hd is None or hd <= 0:
-            reasons.append("留出窗口区分度未转正")
-    elif rtype in ("buy_signal", "sell_signal"):
-        pr = metrics.get("primary_return")
-        if pr is None or pr <= 0:
-            reasons.append(f"触发后主指标为负({pr})")
-        wr = metrics.get("win_rate")
-        if wr is None or wr < thresholds["min_win_rate"]:
-            reasons.append(f"胜率不足({wr})")
-        c = metrics.get("contrast")
-        if c is None or c <= 0:
-            reasons.append(f"未跑赢同池未命中组({c})")
-        net = metrics.get("net_return")
-        if net is None or net < thresholds["min_net_return"]:
-            reasons.append(f"扣费后主指标不达标({net}<{thresholds['min_net_return']})")
-        hp = holdout.get("primary_return")
-        if hp is None or hp <= 0:
-            reasons.append("留出窗口主指标为负或缺失")
-        hnet = holdout.get("net_return")
-        if hnet is not None and hnet < thresholds["min_net_return"]:
-            reasons.append(f"留出窗口扣费后主指标不达标({hnet}<{thresholds['min_net_return']})")
-    # 组合回测复核（开发窗口内以「生效规则 + 候选」跑带成本组合模拟）
-    if portfolio is not None and rtype != "risk_sell":
-        pm = portfolio.get("metrics") or {}
-        if portfolio.get("status") != "ok":
-            reasons.append(f"组合回测复核未执行({portfolio.get('reason') or '未知原因'})")
+        # 误杀机会成本
+        removed_all = np.concatenate(self.removed_values) if self.removed_values else np.array([], dtype=np.float64)
+        false_kill: dict = {
+            "removed_samples": int(removed_all.size),
+            "strong_gain_threshold": float(self.cfg.get("strong_gain_threshold", 0.10)),
+            "strong_gain_count": self.strong_gain_n,
+            "strong_gain_ratio": (self.strong_gain_n / int(removed_all.size)) if removed_all.size else None,
+            "strong_gain_mean_return": (self.strong_gain_sum / self.strong_gain_n) if self.strong_gain_n else None,
+        }
+        top_pct = float(self.cfg.get("false_kill_top_pct", 0.10))
+        if removed_all.size:
+            cutoff = float(np.quantile(removed_all, max(0.0, 1.0 - top_pct)))
+            top_vals = removed_all[removed_all >= cutoff]
+            false_kill.update({
+                "top_pct": top_pct,
+                "top_decile_cutoff": cutoff,
+                "top_decile_mean_return": float(np.mean(top_vals)) if top_vals.size else None,
+                "top_decile_count": int(top_vals.size),
+            })
         else:
-            pret = pm.get("total_return")
-            if pret is None or float(pret) < thresholds["min_portfolio_return"]:
-                reasons.append(f"组合回测复核收益不达标({pret}<{thresholds['min_portfolio_return']})")
-            psh = pm.get("sharpe")
-            if psh is None or float(psh) < thresholds["min_portfolio_sharpe"]:
-                reasons.append(f"组合回测复核夏普不达标({psh}<{thresholds['min_portfolio_sharpe']})")
-    return len(reasons) == 0, reasons, thresholds
+            false_kill.update({"top_pct": top_pct, "top_decile_cutoff": None,
+                               "top_decile_mean_return": None, "top_decile_count": 0})
+
+        # 池子影响（叠加其余启用规则）
+        active_pool_sizes = [int(r.get("active_kept_n") or 0) for r in self.daily_rows]
+        combined_pool_sizes = [int(r.get("combined_kept_n") or 0) for r in self.daily_rows]
+        active_removed = sum(int(r.get("active_hit_n") or 0) for r in self.daily_rows)
+        combined_removed = total_universe - sum(int(r.get("combined_kept_n") or 0) for r in self.daily_rows)
+        pool = {
+            "avg_universe_size": (total_universe / total_rows) if total_rows else None,
+            "active_avg_pool_size": (sum(active_pool_sizes) / total_rows) if total_rows else None,
+            "active_avg_removal_ratio": (active_removed / total_universe) if total_universe else None,
+            "combined_avg_pool_size": (sum(combined_pool_sizes) / total_rows) if total_rows else None,
+            "combined_min_pool_size": min(combined_pool_sizes) if combined_pool_sizes else None,
+            "combined_max_pool_size": max(combined_pool_sizes) if combined_pool_sizes else None,
+            "combined_avg_pool_ratio": (sum(combined_pool_sizes) / total_universe) if total_universe else None,
+            "combined_avg_removal_ratio": (combined_removed / total_universe) if total_universe else None,
+            "pool_delta": ((sum(active_pool_sizes) - sum(combined_pool_sizes)) / total_rows) if total_rows else None,
+        }
+
+        # 边际贡献与重叠/冗余
+        marginal_keep_mean = (self.marginal_keep_sum / self.marginal_keep_n) if self.marginal_keep_n else None
+        marginal_hit_mean = (self.marginal_hit_sum / self.marginal_hit_n) if self.marginal_hit_n else None
+        if self.active_exprs:
+            marginal_disc = (
+                marginal_keep_mean - marginal_hit_mean
+                if (marginal_keep_mean is not None and marginal_hit_mean is not None) else None
+            )
+            marginal_removed_ratio = (
+                self.marginal_hit_n / (self.marginal_hit_n + self.marginal_keep_n)
+                if (self.marginal_hit_n + self.marginal_keep_n) else None
+            )
+        else:
+            # 没有已启用规则时，边际即规则自身区分度
+            marginal_disc = main.get("discrimination")
+            marginal_removed_ratio = avg_removal
+        overlap = {
+            rid: (n / self.candidate_hits if self.candidate_hits else None)
+            for rid, n in self.overlap_counts.items()
+        }
+        max_overlap = max((v for v in overlap.values() if v is not None), default=None)
+        max_overlap_rule = None
+        if max_overlap is not None:
+            for rid, v in overlap.items():
+                if v is not None and v == max_overlap:
+                    max_overlap_rule = rid
+                    break
+        redundancy = {
+            "overlap_by_rule": overlap,
+            "max_overlap": max_overlap,
+            "max_overlap_rule": max_overlap_rule,
+            "marginal_discrimination": marginal_disc,
+            "marginal_removed_ratio": marginal_removed_ratio,
+            "marginal_kept_mean": marginal_keep_mean,
+            "marginal_removed_mean": marginal_hit_mean,
+            "marginal_pool_delta": pool["pool_delta"],
+        }
+
+        result = {
+            "window": window_label,
+            "window_start": str(self.start) if self.start else None,
+            "window_end": str(self.end) if self.end else None,
+            "main_horizon": self.main_horizon,
+            "universe_samples": self.main_valid_n,
+            "candidate_hits": self.candidate_hits,
+            "horizons": horizons,
+            "main": main,
+            "t_stat": t_stat,
+            "removal": {
+                "avg_removal_ratio": avg_removal,
+                "max_removal_ratio": max_removal,
+                "trading_days": total_rows,
+                "avg_universe_size": pool["avg_universe_size"],
+            },
+            "monthly": {
+                "months": month_rows,
+                "negative_months": neg_months,
+                "month_count": len(month_rows),
+                "negative_month_ratio": neg_ratio,
+            },
+            "false_kill": false_kill,
+            "pool": pool,
+            "redundancy": redundancy,
+            "data_note": data_note,
+            "data_limits": {
+                "no_historical_st_or_delist": True,
+                "no_historical_suspension_status": True,
+                "no_historical_new_listing_status": True,
+                "adjustment": "复权价用于指标与收益计算；绝对价格阈值使用不复权原始价；涨跌停使用不复权价",
+            },
+        }
+        return sanitize(result)
 
 
-def holdout_check_passed(rule: dict, metrics: dict, holdout: dict, cfg: dict) -> bool:
-    """样本外留出窗口复核，与 judge_candidate 的留出判定口径保持一致。"""
-    rtype = rule.get("type")
-    if rtype == "risk_sell" or not isinstance(holdout, dict):
-        return False
-    if rtype in ("hard_rule", "soft_rule"):
-        hd = holdout.get("discrimination")
-        return hd is not None and hd > 0
-    if rtype in ("buy_signal", "sell_signal"):
-        hp = holdout.get("primary_return")
-        if hp is None or hp <= 0:
-            return False
-        hnet = holdout.get("net_return")
-        return hnet is None or hnet >= float(cfg.get("min_net_return", 0.0))
-    return False
+def judge_filter_candidate(
+    dev: dict | None,
+    holdout: dict | None,
+    cfg: dict | None = None,
+    *,
+    active_rule_ids: set[str] | None = None,
+) -> tuple[bool, list[str], dict]:
+    """按配置门槛判定过滤规则是否准入；返回 (passed, reasons, checks)。仅检查，不自动启用。"""
+    cfg = {**DEFAULT_SETTINGS, **(cfg or {})}
+    reasons: list[str] = []
+    checks: dict = {}
+    if not dev or not holdout:
+        return False, ["评估结果缺失"], checks
+
+    main = dev.get("main") or {}
+    samples = int(main.get("removed_samples") or 0)
+    min_samples = int(cfg.get("min_eval_samples", 100))
+    checks["samples"] = {"value": samples, "threshold": min_samples, "passed": samples >= min_samples}
+    if samples < min_samples:
+        reasons.append(f"开发窗口有效剔除样本不足（{samples} < {min_samples}）")
+
+    disc = main.get("discrimination")
+    min_disc = float(cfg.get("min_discrimination", 0.0))
+    passed_disc = disc is not None and disc >= min_disc
+    checks["discrimination"] = {"value": disc, "threshold": min_disc, "passed": passed_disc}
+    if not passed_disc:
+        reasons.append(f"开发窗口主持有期区分度未达标（{disc} < {min_disc}，区分度=保留组均值−剔除组均值）")
+
+    neg_ratio = (dev.get("monthly") or {}).get("negative_month_ratio")
+    max_neg = float(cfg.get("max_negative_month_ratio", 0.4))
+    if neg_ratio is None:
+        checks["monthly_stability"] = {"value": None, "threshold": max_neg, "passed": False}
+        reasons.append("开发窗口无有效月度区分度数据，无法判断稳定性")
+    else:
+        ok = neg_ratio <= max_neg
+        checks["monthly_stability"] = {"value": neg_ratio, "threshold": max_neg, "passed": ok}
+        if not ok:
+            reasons.append(f"按月稳定性不足：负区分度月份占比 {neg_ratio:.2%} > {max_neg:.2%}")
+
+    h_disc = (holdout.get("main") or {}).get("discrimination")
+    h_samples = int((holdout.get("main") or {}).get("removed_samples") or 0)
+    ok_hold = h_disc is not None and h_disc > 0 and h_samples > 0
+    checks["holdout"] = {"value": h_disc, "threshold": 0.0, "samples": h_samples, "passed": ok_hold}
+    if not ok_hold:
+        reasons.append(f"留出窗口未通过：区分度 {h_disc}（需为正且样本有效，样本 {h_samples}）")
+
+    avg_removal = (dev.get("removal") or {}).get("avg_removal_ratio")
+    max_removal = float(cfg.get("max_removal_ratio", 0.6))
+    ok_removal = avg_removal is not None and avg_removal <= max_removal
+    checks["removal_ratio"] = {"value": avg_removal, "threshold": max_removal, "passed": ok_removal}
+    if not ok_removal:
+        reasons.append(f"剔除比例超限：日均剔除 {avg_removal} > {max_removal:.0%}")
+
+    pool = dev.get("pool") or {}
+    avg_pool = pool.get("combined_avg_pool_size")
+    min_pool = int(cfg.get("min_pool_size", 200))
+    pool_ratio = pool.get("combined_avg_pool_ratio")
+    min_pool_ratio = float(cfg.get("min_pool_ratio", 0.05))
+    ok_pool_size = avg_pool is not None and avg_pool >= min_pool
+    ok_pool_ratio = pool_ratio is not None and pool_ratio >= min_pool_ratio
+    checks["pool_size"] = {"value": avg_pool, "threshold": min_pool, "passed": ok_pool_size}
+    checks["pool_ratio"] = {"value": pool_ratio, "threshold": min_pool_ratio, "passed": ok_pool_ratio}
+    if not ok_pool_size:
+        reasons.append(f"叠加已启用规则后日均池子规模过窄（{avg_pool} < {min_pool}）")
+    if not ok_pool_ratio:
+        reasons.append(f"叠加后日均池子占全市场比例过低（{pool_ratio} < {min_pool_ratio:.1%}）")
+
+    redundancy = dev.get("redundancy") or {}
+    max_overlap = redundancy.get("max_overlap")
+    overlap_rule = redundancy.get("max_overlap_rule")
+    marginal_disc = redundancy.get("marginal_discrimination")
+    red_th = float(cfg.get("redundancy_threshold", 0.8))
+    redundant = (
+        max_overlap is not None and max_overlap >= red_th
+        and (marginal_disc is None or marginal_disc <= min_disc)
+    )
+    checks["redundancy"] = {
+        "value": max_overlap, "threshold": red_th,
+        "marginal_discrimination": marginal_disc, "with_rule": overlap_rule,
+        "passed": not redundant,
+    }
+    if redundant:
+        reasons.append(
+            f"与已启用规则 {overlap_rule} 命中重叠率 {max_overlap:.2%} 且边际区分度未改善（{marginal_disc}），判定冗余"
+        )
+
+    warnings: list[str] = []
+    fk = dev.get("false_kill") or {}
+    if fk.get("top_decile_mean_return") is not None and fk.get("top_decile_mean_return") > 0:
+        warnings.append(
+            f"误杀风险：剔除组内后续涨幅前 {fk.get('top_pct', 0.1):.0%} 样本平均收益 "
+            f"{fk.get('top_decile_mean_return'):.2%}，可能系统性错过强势标的"
+        )
+    checks["warnings"] = warnings
+    return len(reasons) == 0, reasons, checks

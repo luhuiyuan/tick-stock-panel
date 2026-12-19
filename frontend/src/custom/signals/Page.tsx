@@ -52,6 +52,17 @@ function SignalsBody({ highlight }: { highlight: string }) {
   const qc = useQueryClient()
   const list = useQuery({ queryKey: QK.customSignals, queryFn: api.customSignalsList, staleTime: 60_000 })
   const options = useQuery({ queryKey: QK.customSignalsOptions, queryFn: api.customSignalsOptions, staleTime: 60_000 })
+  const filterRules = useQuery({
+    queryKey: QK.rulebookRules(false),
+    queryFn: () => api.rulebookRules({ include_legacy: false }),
+    staleTime: 30_000,
+  })
+  const filterStatusBySignal = new Map<string, { status: string; ruleId: string }>()
+  for (const r of filterRules.data?.rules ?? []) {
+    if (!r.legacy && !filterStatusBySignal.has(r.signal_id)) {
+      filterStatusBySignal.set(r.signal_id, { status: r.status, ruleId: r.rule_id })
+    }
+  }
 
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState<CustomSignal | null>(null)
@@ -181,6 +192,22 @@ function SignalsBody({ highlight }: { highlight: string }) {
                       )}
                       {!sig.enabled && <span className="rounded bg-muted/10 px-1.5 py-0.5 text-[10px] text-muted">已停用</span>}
                       {sig.archived && <span className="rounded bg-muted/15 px-1.5 py-0.5 text-[10px] text-muted">已归档</span>}
+                      {(() => {
+                        const fr = filterStatusBySignal.get(sig.id)
+                        if (!fr) return null
+                        const meta: Record<string, { label: string; cls: string }> = {
+                          active: { label: '全局过滤 · 生效中', cls: 'bg-red-500/10 text-red-400' },
+                          candidate: { label: '全局过滤 · 候选中', cls: 'bg-amber-400/10 text-amber-500' },
+                          disabled: { label: '全局过滤 · 已停用', cls: 'bg-muted/10 text-muted' },
+                          rejected: { label: '全局过滤 · 未达标', cls: 'bg-muted/15 text-muted' },
+                        }
+                        const m = meta[fr.status] ?? { label: `全局过滤 · ${fr.status}`, cls: 'bg-muted/10 text-muted' }
+                        return (
+                          <span title={`已在「过滤规则」注册（${fr.ruleId}），状态只读；命中即剔除`} className={`rounded px-1.5 py-0.5 text-[10px] ${m.cls}`}>
+                            {m.label}
+                          </span>
+                        )
+                      })()}
                     </div>
                     <p className="mt-1 truncate font-mono text-[11px] text-muted">{sig.column ?? `csg_${sig.id}`}</p>
                     {sig.archived && sig.archived_at && (

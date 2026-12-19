@@ -172,7 +172,7 @@ def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], st
         token, source, client = caller
         return {"accepted": invoke(tasks.cancel, token, job_id, client_ip=source, client=client)}
 
-    # ── 规则库扩展（只读 + 候选提交） ──
+    # ── 过滤规则扩展（只读 + 提交候选；生命周期操作统一拒绝） ──
     @router.get("/rulebook/overview")
     def rulebook_overview(caller: caller_dep):
         token, source, client = caller
@@ -183,13 +183,26 @@ def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], st
         token, source, client = caller
         return invoke(tasks.rulebook_fields, token, client_ip=source, client=client)
 
-    @router.get("/rulebook/rules")
-    def rulebook_rules(caller: caller_dep, status: str | None = None, type: str | None = None):
+    @router.get("/rulebook/signals")
+    def rulebook_signals(caller: caller_dep, include_archived: bool = False):
         token, source, client = caller
-        return invoke(tasks.rulebook_rules, token, status=status, type=type, client_ip=source, client=client)
+        return invoke(tasks.rulebook_signals, token, include_archived=include_archived,
+                      client_ip=source, client=client)
+
+    @router.get("/rulebook/rules")
+    def rulebook_rules(caller: caller_dep, status: str | None = None, include_legacy: bool = False):
+        token, source, client = caller
+        return invoke(tasks.rulebook_rules, token, status=status, include_legacy=include_legacy,
+                      client_ip=source, client=client)
+
+    @router.get("/rulebook/rules/{rule_id}/evaluations")
+    def rulebook_evaluations(rule_id: str, caller: caller_dep):
+        token, source, client = caller
+        return invoke(tasks.rulebook_evaluations, token, rule_id, client_ip=source, client=client)
 
     @router.get("/rulebook/candidates")
-    def rulebook_candidates(caller: caller_dep, status: str | None = None, source_filter: str | None = Query(None, alias="source")):
+    def rulebook_candidates(caller: caller_dep, status: str | None = None,
+                            source_filter: str | None = Query(None, alias="source")):
         token, source, client = caller
         return invoke(tasks.rulebook_candidates, token, status=status, source=source_filter,
                       client_ip=source, client=client)
@@ -197,8 +210,10 @@ def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], st
     @router.post("/rulebook/candidates")
     def rulebook_submit_candidate(body: dict[str, Any], caller: caller_dep):
         token, source, client = caller
-        rule = body.get("rule") if isinstance(body.get("rule"), dict) else body
-        return invoke(tasks.rulebook_submit_candidate, token, rule, client_ip=source, client=client)
+        signal_id = body.get("signal_id")
+        if not signal_id and isinstance(body.get("rule"), dict):
+            signal_id = body["rule"].get("signal_id")
+        return invoke(tasks.rulebook_submit_candidate, token, signal_id, client_ip=source, client=client)
 
     @router.get("/rulebook/candidates/{candidate_id}")
     def rulebook_candidate(candidate_id: str, caller: caller_dep):
@@ -207,15 +222,42 @@ def make_research_router(tasks: ResearchTasks, client_ip: Callable[[Request], st
 
     @router.get("/rulebook/daily")
     def rulebook_daily(caller: caller_dep, date: str | None = None, sort_by: str | None = None,
-                       reason: str | None = None):
+                       reason: str | None = None, symbol: str | None = None):
         token, source, client = caller
         return invoke(tasks.rulebook_daily, token, date=date, sort_by=sort_by, reason=reason,
-                      client_ip=source, client=client)
+                      symbol=symbol, client_ip=source, client=client)
 
-    @router.get("/rulebook/portfolio")
-    def rulebook_portfolio(caller: caller_dep):
+    @router.get("/rulebook/daily-trend")
+    def rulebook_daily_trend(caller: caller_dep, limit: int = Query(120, ge=1, le=500)):
         token, source, client = caller
-        return invoke(tasks.rulebook_portfolio, token, client_ip=source, client=client)
+        return invoke(tasks.rulebook_daily_trend, token, limit=limit, client_ip=source, client=client)
+
+    # 以下 MCP 生命周期操作明确拒绝：只能由用户在面板确认/启停/移除，信号定义只能在信号库修改。
+    @router.post("/rulebook/rules/{rule_id}/enable")
+    def rulebook_enable_rejected(rule_id: str, caller: caller_dep):
+        token, source, client = caller
+        return invoke(tasks.rulebook_forbidden_operation, token, "启用", client_ip=source, client=client)
+
+    @router.post("/rulebook/rules/{rule_id}/confirm")
+    def rulebook_confirm_rejected(rule_id: str, caller: caller_dep):
+        token, source, client = caller
+        return invoke(tasks.rulebook_forbidden_operation, token, "确认", client_ip=source, client=client)
+
+    @router.post("/rulebook/rules/{rule_id}/disable")
+    def rulebook_disable_rejected(rule_id: str, caller: caller_dep):
+        token, source, client = caller
+        return invoke(tasks.rulebook_forbidden_operation, token, "停用", client_ip=source, client=client)
+
+    @router.delete("/rulebook/rules/{rule_id}")
+    def rulebook_remove_rejected(rule_id: str, caller: caller_dep):
+        token, source, client = caller
+        return invoke(tasks.rulebook_forbidden_operation, token, "移除", client_ip=source, client=client)
+
+    @router.put("/rulebook/signals/{signal_id}")
+    def rulebook_modify_signal_rejected(signal_id: str, caller: caller_dep):
+        token, source, client = caller
+        return invoke(tasks.rulebook_forbidden_operation, token, "修改信号定义",
+                      client_ip=source, client=client)
 
     return router
 

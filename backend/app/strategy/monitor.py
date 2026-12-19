@@ -403,7 +403,6 @@ class MonitorRuleEngine:
     def set_data_dir(self, data_dir) -> None:
         """注入数据目录, 用于加载策略的用户覆盖配置。"""
         self._data_dir = data_dir
-        self._rulebook_hist_cache: dict = {}
 
     def _signal_label(self, field: str) -> str:
         """信号/字段 → 中文名: 信号列 (csg_/csgi_/signal_*) 查用户定义, 其余查 _SIGNAL_CN。
@@ -1190,8 +1189,8 @@ class MonitorRuleEngine:
 
         rtype = rule.get("type", "signal")
         if rtype == "rulebook":
-            # 规则池买入信号盘中监控: 最新每日清单入池股票 × 生效买入信号加权
-            return self._evaluate_rulebook(scoped, rule, now)
+            # 规则库盘中监控已下线：过滤规则只用于每日标的池，不做盘中交易信号提醒
+            return []
         if rtype == "strategy":
             # 策略类型: 跑策略, 同时产出所选的信号和结果池变更事件
             hit_rows = self._match_strategy(scoped, rule)
@@ -1268,73 +1267,6 @@ class MonitorRuleEngine:
                 except Exception as e:
                     logger.warning("alert handler failed: %s", e)
 
-        return events
-
-    def _evaluate_rulebook(self, df: pl.DataFrame, rule: dict, now: float) -> list[dict]:
-        """规则池买入信号盘中监控（独立事件结构）。"""
-        if self._data_dir is None:
-            return []
-        from app.rulebook.intraday import evaluate_live_buy_signals
-
-        try:
-            hits = evaluate_live_buy_signals(
-                self._data_dir, df, cache=getattr(self, "_rulebook_hist_cache", None),
-            )
-        except Exception as e:  # noqa: BLE001
-            logger.warning("规则池盘中信号评估失败: %s", e)
-            return []
-        if not hits:
-            return []
-        cooldown = int(rule.get("cooldown_seconds", 1800) or 0)
-        severity = rule.get("severity", "info")
-        events: list[dict] = []
-        for hit in hits:
-            sym = str(hit.get("symbol") or "")
-            if not sym:
-                continue
-            ev_type = "rulebook_buy"
-            key = (rule["id"], sym, ev_type)
-            last = self._last_fire.get(key)
-            if last is not None and (now - last) < cooldown:
-                continue
-            self._last_fire[key] = now
-            name = hit.get("name") or self._name_map.get(sym, "")
-            fired = hit.get("fired") or []
-            sig_ids = [str(f.get("rule_id")) for f in fired]
-            fired_text = "、".join(str(f.get("name") or f.get("rule_id")) for f in fired)
-            pct = hit.get("change_pct")
-            price = hit.get("price")
-            quote = format_alert_quote(price, pct)
-            msg = rule.get("message", "") or (
-                f"规则池买入信号：{name or sym} 命中 {len(fired)} 条"
-                f"（加权分 {hit.get('total_score')} ≥ {hit.get('threshold')}）：{fired_text}"
-                + (f" · {quote}" if quote else "")
-            )
-            ev = {
-                "ts": int(now * 1000),
-                "rule_id": rule["id"],
-                "rule_name": rule.get("name", ""),
-                "strategy_id": None,
-                "source": "rulebook",
-                "type": ev_type,
-                "symbol": sym,
-                "name": name,
-                "message": msg,
-                "price": price,
-                "change_pct": pct,
-                "signals": sig_ids,
-                "severity": severity,
-                "conditions": [],
-                "logic": "and",
-                "rulebook_score": hit.get("total_score"),
-                "rulebook_threshold": hit.get("threshold"),
-            }
-            events.append(ev)
-            if self._alert_handler:
-                try:
-                    self._alert_handler(ev)
-                except Exception as e:  # noqa: BLE001
-                    logger.warning("alert handler failed: %s", e)
         return events
 
     @staticmethod
