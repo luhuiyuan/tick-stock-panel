@@ -112,7 +112,7 @@ _CATEGORY_ORDER = (
 _NAME_RE = re.compile(r"^[\w\-]{1,128}$", re.UNICODE)
 
 # 导入后需要上层 (API 层) 触发重载的状态类别。
-_RELOAD_HINT_KEYS = ("strategies", "custom_signals", "monitor_rules", "data_sources", "watchlist")
+_RELOAD_HINT_KEYS = ("strategies", "custom_signals", "monitor_rules", "data_sources", "watchlist", "ext_data")
 
 
 class ConfigBackupError(ValueError):

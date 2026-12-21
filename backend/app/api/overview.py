@@ -2,17 +2,14 @@
 from __future__ import annotations
 
 import math
-import re
 import threading
 import time
 from concurrent.futures import Future
 from datetime import date
 from typing import Any
 
-import polars as pl
 from fastapi import APIRouter, Request
 
-from app.services.ext_data import ExtConfig, ExtConfigStore
 from app.services.index_const import CORE_INDEX_NAMES, CORE_INDEX_SYMBOLS
 from app.services.screener import ScreenerService
 
@@ -42,146 +39,17 @@ def invalidate_overview_cache() -> None:
         _cache_generation += 1
 
 
-_DIMENSION_SEP = re.compile(r"[、,，;；|/\s]+")
+def _dimension_rank(
+    rows: list[dict],
+    request: Request,
+    kind: str,
+    limit: int = 5,
+    level: int | None = None,
+) -> dict:
+    """维度领涨/领跌聚合 — 统一委托 market_overview_builder (只读生效数据源表)。"""
+    from app.services.market_overview_builder import _dimension_rank as builder_dimension_rank
 
-
-def _dimension_field(config: ExtConfig, kind: str) -> str | None:
-    candidates = ["概念", "concept", "theme"] if kind == "concept" else ["行业", "industry", "sector"]
-    for candidate in candidates:
-        needle = candidate.lower()
-        for field in config.fields:
-            haystack = f"{field.name} {field.label}".lower()
-            if needle in haystack:
-                return field.name
-    return None
-
-
-def _ext_files(data_dir, config: ExtConfig) -> list[str]:
-    base = data_dir / "ext_data" / config.id
-    if config.mode == "timeseries":
-        root = base / "timeseries"
-        return [str(p) for p in sorted(root.rglob("*.parquet")) if p.is_file()]
-    return [str(p) for p in sorted(base.glob("*.parquet")) if p.is_file()]
-
-
-def _read_ext_rows(data_dir, config: ExtConfig, dimension_field: str) -> list[dict]:
-    files = _ext_files(data_dir, config)
-    if not files:
-        return []
-    try:
-        df = pl.read_parquet(files, glob=False, hive_partitioning=True)
-    except TypeError:
-        try:
-            df = pl.read_parquet(files, glob=False)
-        except Exception:  # noqa: BLE001
-            return []
-    except Exception:  # noqa: BLE001
-        return []
-    if df.is_empty() or dimension_field not in df.columns:
-        return []
-
-    if config.mode == "timeseries" and "date" in df.columns:
-        latest = df.get_column("date").max()
-        if latest is not None:
-            df = df.filter(pl.col("date") == latest)
-
-    symbol_cols = ["symbol", "code", "股票代码", "代码"]
-    for mapping in (config.symbol_map, config.code_map):
-        if isinstance(mapping, dict) and mapping.get("type") == "mapped" and mapping.get("col"):
-            symbol_cols.append(str(mapping["col"]))
-    cols = []
-    for col in [dimension_field, *symbol_cols]:
-        if col in df.columns and col not in cols:
-            cols.append(col)
-    return df.select(cols).to_dicts()
-
-
-def _dimension_values(raw: Any) -> list[str]:
-    if raw is None:
-        return []
-    values = [v.strip() for v in _DIMENSION_SEP.split(str(raw).strip()) if v.strip()]
-    return values
-
-
-def _symbol_keys(row: dict, config: ExtConfig) -> list[str]:
-    fields = ["symbol", "code", "股票代码", "代码"]
-    for mapping in (config.symbol_map, config.code_map):
-        if isinstance(mapping, dict) and mapping.get("type") == "mapped" and mapping.get("col"):
-            fields.append(str(mapping["col"]))
-
-    keys: list[str] = []
-    for field in fields:
-        raw = row.get(field)
-        if raw is None:
-            continue
-        text = str(raw).strip().upper()
-        if not text:
-            continue
-        keys.append(text)
-        if "." in text:
-            keys.append(text.split(".", 1)[0])
-    return keys
-
-
-def _dimension_rank(rows: list[dict], request: Request, kind: str, limit: int = 5, level: int | None = None) -> dict:
-    if not rows:
-        return {"leading": [], "lagging": []}
-
-    quote_map: dict[str, dict] = {}
-    for row in rows:
-        symbol = str(row.get("symbol") or "").strip().upper()
-        if not symbol:
-            continue
-        quote_map[symbol] = row
-        quote_map[symbol.split(".", 1)[0]] = row
-
-    store = ExtConfigStore(request.app.state.repo.store.data_dir)
-    groups: dict[str, dict[str, dict]] = {}
-    for config in store.load_all():
-        field = _dimension_field(config, kind)
-        if not field:
-            continue
-        for ext_row in _read_ext_rows(request.app.state.repo.store.data_dir, config, field):
-            quote = None
-            for key in _symbol_keys(ext_row, config):
-                quote = quote_map.get(key)
-                if quote:
-                    break
-            if not quote:
-                continue
-            symbol = str(quote.get("symbol") or "")
-            for value in _dimension_values(ext_row.get(field)):
-                # 行业按 "-" 拆分级: "银行-银行-股份制银行" → level=2 取"银行"(二级)
-                if level is not None and "-" in value:
-                    parts = value.split("-")
-                    value = parts[level - 1] if level <= len(parts) else parts[-1]
-                groups.setdefault(value, {})[symbol] = quote
-
-    items = []
-    for name, by_symbol in groups.items():
-        stocks = list(by_symbol.values())
-        changes = [_finite(s.get("change_pct")) for s in stocks]
-        changes = [v for v in changes if v is not None]
-        if not changes:
-            continue
-        leader = max(stocks, key=lambda s: _finite(s.get("change_pct")) or -999)
-        items.append({
-            "name": name,
-            "count": len(stocks),
-            "avg_pct": sum(changes) / len(changes),
-            "up_count": sum(1 for v in changes if v > 0),
-            "down_count": sum(1 for v in changes if v < 0),
-            "amount": sum(_finite(s.get("amount")) or 0 for s in stocks),
-            "leader": {
-                "symbol": leader.get("symbol"),
-                "name": leader.get("name"),
-                "change_pct": _finite(leader.get("change_pct")),
-            },
-        })
-
-    leading = sorted(items, key=lambda x: x["avg_pct"], reverse=True)[:limit]
-    lagging = sorted(items, key=lambda x: x["avg_pct"])[:limit]
-    return {"leading": leading, "lagging": lagging}
+    return builder_dimension_rank(rows, request.app.state.repo, kind, limit=limit, level=level)
 
 
 def _finite(v: Any) -> float | None:

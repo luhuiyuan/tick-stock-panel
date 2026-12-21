@@ -330,6 +330,29 @@ def _refresh_after_restore(app, result: dict) -> None:
 
         with suppress(Exception):
             strategy_cache.clear_cache(data_dir)
+    if "ext_data" in tables:
+        # 扩展表 (概念/行业/自定义) 恢复后清掉所有维度消费方缓存
+        with suppress(Exception):
+            from app.services.ext_dimension import clear_dimension_cache
+
+            clear_dimension_cache()
+        with suppress(Exception):
+            from app.services import rps_rotation
+
+            rps_rotation.invalidate_dimension_cache()
+            rps_rotation.invalidate_cache()
+        with suppress(Exception):
+            from app.api.overview import invalidate_overview_cache
+
+            invalidate_overview_cache()
+        with suppress(Exception):
+            from app.factors import relative_strength
+
+            relative_strength.clear_caches()
+        svc = getattr(app.state, "sector_monitor_service", None)
+        if svc is not None and hasattr(svc, "invalidate_catalog"):
+            with suppress(Exception):
+                svc.invalidate_catalog()
     from app.api.data import invalidate_storage_cache
 
     with suppress(Exception):

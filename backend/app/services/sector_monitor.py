@@ -14,7 +14,11 @@ from typing import Any
 import polars as pl
 
 from app.services import preferences
-from app.services.ext_data import ExtConfig, ExtConfigStore
+from app.services.ext_data import ExtConfig
+from app.services.ext_dimension import (
+    load_dimension_preferences,
+    resolve_dimension_source,
+)
 from app.services.index_const import CORE_INDEX_NAMES as CORE_INDICES
 
 logger = logging.getLogger(__name__)
@@ -44,10 +48,72 @@ def _dimension_kind(field_name: str, field_label: str) -> str | None:
     return None
 
 
-def _target_key(kind: str, source_id: str, field: str, value: str, level: int | None) -> str:
-    raw = f"{kind}\0{source_id}\0{field}\0{level or 0}\0{value}"
+def _target_key(kind: str, value: str, level: int | None) -> str:
+    """板块监控目标 key — 与数据源无关 (kind + value + level)。
+
+    同一概念/行业在切换数据源 (如 ext_gn_ths ↔ ext_gn_tdx) 后 key 保持不变,
+    已配置的监控规则不会因切源失效。
+    """
+    raw = f"{kind}\0{level or 0}\0{value}"
     digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
     return f"{kind}:{digest}"
+
+
+def migrate_rule_target_keys(rules: list[dict]) -> tuple[list[dict], list[str]]:
+    """旧版 key (含 source_id/field) → 数据源无关 key 的一次性迁移。
+
+    旧 target 自带 kind/value/level, 直接重算 key; 缺 value/level 的极老目标保持原样
+    (由 missing_target_keys 提示用户重选)。返回 (新规则列表, 改动规则 id 列表)。
+    """
+    changed_ids: list[str] = []
+    out: list[dict] = []
+    for rule in rules:
+        targets = rule.get("sector_targets")
+        if rule.get("type") != "sector" or not isinstance(targets, list) or not targets:
+            out.append(rule)
+            continue
+        changed = False
+        new_targets: list[dict] = []
+        for target in targets:
+            if not isinstance(target, dict):
+                new_targets.append(target)
+                continue
+            kind = target.get("kind")
+            value = target.get("value")
+            if kind in ("concept", "industry") and isinstance(value, str) and value.strip():
+                new_key = _target_key(kind, value, target.get("level"))
+                if new_key != target.get("key"):
+                    target = {**target, "key": new_key}
+                    changed = True
+            new_targets.append(target)
+        if changed:
+            rule = {**rule, "sector_targets": new_targets}
+            changed_ids.append(str(rule.get("id") or ""))
+        out.append(rule)
+    return out, changed_ids
+
+
+def migrate_saved_rules(data_dir) -> tuple[list[dict], int]:
+    """加载监控规则并迁移旧版板块 target key, 有改动则逐条落盘。
+
+    启动 (lifespan) 与配置备份恢复共用: 恢复旧备份后无需重启即可匹配新目录。
+    返回 (迁移后的规则列表, 改动规则数)。
+    """
+    from app.strategy import monitor_rules as mr_store
+
+    rules = mr_store.load_all(data_dir)
+    rules, migrated_ids = migrate_rule_target_keys(rules)
+    if migrated_ids:
+        changed = set(migrated_ids)
+        for rule in rules:
+            if str(rule.get("id") or "") in changed:
+                try:
+                    mr_store.save_one(data_dir, rule)
+                except Exception as e:  # noqa: BLE001 — 单条落盘失败不阻断其余规则
+                    logger.warning(
+                        "sector target key migration save failed %s: %s", rule.get("id"), e
+                    )
+    return rules, len(migrated_ids)
 
 
 class SectorMonitorService:
@@ -56,7 +122,7 @@ class SectorMonitorService:
     def __init__(self, repo) -> None:
         self._repo = repo
         self._data_dir: Path = repo.store.data_dir
-        self._catalog_signature: tuple[tuple[str, int, int], ...] | None = None
+        self._catalog_signature: tuple[Any, ...] | None = None
         # 目录三元组以单一 _view 属性整体发布 (GIL 下原子): 读方一次属性读取
         # 即拿到配套的 (catalog, targets_by_key, members_by_key), 不会出现
         # 分离字段交错下的混合视图。
@@ -169,40 +235,41 @@ class SectorMonitorService:
             targets_by_key[target["key"]] = target
         catalog["index"].sort(key=lambda item: (not item["available"], item["symbol"]))
 
-        for config in ExtConfigStore(self._data_dir).load_all():
+        # 概念/行业各只取当前生效的一张表 (ext_dimension 统一解析), 不再遍历合并
+        for kind in ("concept", "industry"):
+            source = resolve_dimension_source(self._data_dir, kind)
+            if source is None:
+                continue
+            config, field_name = source.config, source.field
             df = self._read_ext_dataframe(config)
-            if df.is_empty():
+            if df.is_empty() or field_name not in df.columns:
                 continue
             symbol_col = self._symbol_column(config, df)
             if not symbol_col:
                 continue
-            for field in config.fields:
-                kind = _dimension_kind(field.name, field.label)
-                if kind is None or field.name not in df.columns:
+            for row in df.select([symbol_col, field_name]).iter_rows(named=True):
+                symbol = str(row.get(symbol_col) or "").strip().upper()
+                if not symbol:
                     continue
-                for row in df.select([symbol_col, field.name]).iter_rows(named=True):
-                    symbol = str(row.get(symbol_col) or "").strip().upper()
-                    if not symbol:
-                        continue
-                    for raw_value in self._dimension_values(row.get(field.name)):
-                        paths = self._industry_paths(raw_value) if kind == "industry" else [(raw_value, None, raw_value)]
-                        for value, level, name in paths:
-                            key = _target_key(kind, config.id, field.name, value, level)
-                            members_by_key.setdefault(key, set()).add(symbol)
-                            if key not in targets_by_key:
-                                target = {
-                                    "key": key,
-                                    "kind": kind,
-                                    "name": name,
-                                    "source_id": config.id,
-                                    "field": field.name,
-                                    "source_field": f"{config.id}.{field.name}",
-                                    "value": value,
-                                    "level": level,
-                                    "available": True,
-                                }
-                                targets_by_key[key] = target
-                                catalog[kind].append(target)
+                for raw_value in self._dimension_values(row.get(field_name)):
+                    paths = self._industry_paths(raw_value) if kind == "industry" else [(raw_value, None, raw_value)]
+                    for value, level, name in paths:
+                        key = _target_key(kind, value, level)
+                        members_by_key.setdefault(key, set()).add(symbol)
+                        if key not in targets_by_key:
+                            target = {
+                                "key": key,
+                                "kind": kind,
+                                "name": name,
+                                "source_id": config.id,
+                                "field": field_name,
+                                "source_field": f"{config.id}.{field_name}",
+                                "value": value,
+                                "level": level,
+                                "available": True,
+                            }
+                            targets_by_key[key] = target
+                            catalog[kind].append(target)
 
         for kind in ("concept", "industry"):
             for target in catalog[kind]:
@@ -216,21 +283,33 @@ class SectorMonitorService:
             self._view = (catalog, targets_by_key, members_by_key)
             self._history.clear()
 
-    def _data_signature(self) -> tuple[tuple[str, int, int], ...]:
-        base = self._data_dir / "ext_data"
-        paths: list[Path] = []
-        for config in ExtConfigStore(self._data_dir).load_all():
-            if not any(_dimension_kind(field.name, field.label) for field in config.fields):
-                continue
-            config_dir = base / config.id
-            paths.extend(config_dir.rglob("config.json"))
-            paths.extend(config_dir.rglob("*.parquet"))
-        signature = [
-            (str(path), path.stat().st_mtime_ns, path.stat().st_size)
-            for path in sorted(paths)
-            if path.is_file()
+    def invalidate_catalog(self) -> None:
+        """强制下一次访问重建目录 (切换维度数据源后调用)。"""
+        self._catalog_signature = None
+
+    def _data_signature(self) -> tuple[Any, ...]:
+        # 偏好变化 (切换数据源) 或生效表数据变化都触发目录重建
+        prefs = load_dimension_preferences(self._data_dir)
+        entries: list[Any] = [
+            ("prefs", prefs.get("concept", "auto"), prefs.get("industry", "auto")),
         ]
-        return tuple(signature)
+        base = self._data_dir / "ext_data"
+        for kind in ("concept", "industry"):
+            source = resolve_dimension_source(self._data_dir, kind)
+            if source is None:
+                continue
+            config_dir = base / source.config.id
+            # 只认当前快照/时序分区, 不把 history 归档算进目录签名
+            paths: list[Path] = [config_dir / "config.json"]
+            if source.config.mode == "timeseries":
+                paths.extend((config_dir / "timeseries").rglob("*.parquet"))
+            else:
+                paths.extend(config_dir.glob("*.parquet"))
+            for path in sorted(paths):
+                if path.is_file():
+                    st = path.stat()
+                    entries.append((str(path), st.st_mtime_ns, st.st_size))
+        return tuple(entries)
 
     def _read_ext_dataframe(self, config: ExtConfig) -> pl.DataFrame:
         base = self._data_dir / "ext_data" / config.id

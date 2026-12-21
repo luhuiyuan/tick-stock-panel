@@ -14,7 +14,6 @@ from starlette.concurrency import run_in_threadpool
 from app.api.auth import require_management
 from app.data_providers.custom import loader as custom_loader
 from app.services import config_backup
-from app.strategy import monitor_rules
 
 logger = logging.getLogger(__name__)
 
@@ -93,24 +92,52 @@ def _apply_backup(request: Request, data: bytes, allow_overwrite: bool, categori
         )
     except config_backup.ConfigBackupError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    reload_backup_states(request, result.get("reload_hints") or {})
+    reload_backup_states(
+        request,
+        result.get("reload_hints") or {},
+        preferences_merged=bool(result.get("preferences_merged")),
+    )
     return result
 
 
-def reload_backup_states(request: Request, hints: dict) -> None:
+def reload_backup_states(request: Request, hints: dict, *, preferences_merged: bool = False) -> None:
     """按导入结果刷新进程内状态 (与 monitor_rules API 的 _sync_engine 同模式)。"""
+    state = request.app.state
+    repo = getattr(state, "repo", None)
+    data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
     if hints.get("custom_signals"):
         from app.api.definitions import refresh_resource_state
 
         refresh_resource_state(request)
     if hints.get("strategies"):
-        engine = getattr(request.app.state, "strategy_engine", None)
+        engine = getattr(state, "strategy_engine", None)
         if engine is not None:
             engine.reload()
     if hints.get("monitor_rules"):
-        monitor_engine = getattr(request.app.state, "monitor_engine", None)
-        if monitor_engine is not None:
-            rules = monitor_rules.load_all(request.app.state.repo.store.data_dir)
+        monitor_engine = getattr(state, "monitor_engine", None)
+        if monitor_engine is not None and data_dir is not None:
+            # 恢复旧备份后立即迁移板块监控 target key, 无需重启即可匹配新目录
+            from app.services.sector_monitor import migrate_saved_rules
+
+            rules, migrated = migrate_saved_rules(data_dir)
+            if migrated:
+                logger.info("sector monitor target keys migrated after restore: %d rules", migrated)
             monitor_engine.set_rules(rules)
     if hints.get("data_sources"):
         custom_loader.load_all()
+    if hints.get("ext_data") and data_dir is not None:
+        # 恢复的扩展表配置可能新增/改动了调度 → 立即重建定时拉取任务
+        try:
+            from app.services.ext_pull import pull_scheduler
+
+            pull_scheduler.refresh(data_dir)
+        except Exception as exc:  # noqa: BLE001 — 刷新失败不阻断导入结果返回
+            logger.warning("恢复扩展表配置后刷新拉取调度失败: %s", exc)
+    if (hints.get("ext_data") or preferences_merged) and repo is not None:
+        # 扩展表配置或维度偏好 (ext_dimension_sources) 变化 → 清下游缓存
+        try:
+            from app.api.ext_data import _invalidate_dimension_consumers
+
+            _invalidate_dimension_consumers(request)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("恢复后清理维度消费方缓存失败: %s", exc)

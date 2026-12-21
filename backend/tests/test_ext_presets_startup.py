@@ -20,6 +20,8 @@ from app.services.ext_presets import (
     _RETIRED_FACTORY_PULLS,
     _concept_preset,
     _industry_preset,
+    _tdx_concept_preset,
+    _tdx_industry_preset,
     ensure_builtin_presets,
 )
 
@@ -180,3 +182,153 @@ def test_ensure_builtin_presets_syncs_retired_factory_description(tmp_path: Path
     final = ExtConfigStore(tmp_path).get("ext_gn_ths")
     assert final is not None
     assert final.description == "我自己的概念表, 别动"
+
+
+# ------------------------------------------------------- QAtdx 通达信概念预设
+def test_tdx_concept_preset_uses_qatdx_collector() -> None:
+    """ext_gn_tdx 走 QAtdx 板块采集器, 字段结构与同花顺概念表一致。"""
+    preset = _tdx_concept_preset()
+    assert preset.id == "ext_gn_tdx"
+    assert preset.mode == "snapshot"
+    assert preset.pull is not None
+    assert preset.pull.collector == "qatdx.blocks"
+    assert (preset.pull.collector_params or {}).get("block_type") == "concept"
+    assert preset.pull.enabled is True
+    names = {f.name for f in preset.fields}
+    assert {"symbol", "code", "股票代码", "所属概念"} <= names
+
+
+def test_legacy_empty_marker_seeds_new_preset_once(tmp_path: Path) -> None:
+    """老库空标记 (历史两张已播种) → 升级时补建一次 ext_gn_tdx, 删除后不复活。"""
+    marker = tmp_path / "ext_data" / ".builtin_presets_seeded"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("", encoding="utf-8")
+    store = ExtConfigStore(tmp_path)
+    store.upsert(_concept_preset())
+    store.upsert(_industry_preset())
+
+    asyncio.run(ensure_builtin_presets(tmp_path))
+    assert store.get("ext_gn_tdx") is not None, "老库升级未补建 QAtdx 概念预设"
+    assert marker.read_text(encoding="utf-8").strip().splitlines() == [
+        "ext_gn_ths", "ext_hy_ths", "ext_gn_tdx", "ext_hy_tdx",
+    ]
+
+    assert store.delete("ext_gn_tdx") is True
+    asyncio.run(ensure_builtin_presets(tmp_path))
+    assert store.get("ext_gn_tdx") is None, "已补建后删除的预设又被复活"
+
+
+def test_legacy_empty_marker_does_not_resurrect_deleted_legacy_preset(tmp_path: Path) -> None:
+    """老库空标记且用户已删除同花顺概念表 → 升级只补 ext_gn_tdx, 不复活旧表。"""
+    marker = tmp_path / "ext_data" / ".builtin_presets_seeded"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("", encoding="utf-8")
+    store = ExtConfigStore(tmp_path)
+    store.upsert(_industry_preset())
+
+    asyncio.run(ensure_builtin_presets(tmp_path))
+    assert store.get("ext_gn_ths") is None, "老库删除过的预设被复活"
+    assert store.get("ext_gn_tdx") is not None
+    assert store.get("ext_hy_ths") is not None
+    assert store.get("ext_hy_tdx") is not None
+
+
+def test_custom_collector_pull_not_overwritten(tmp_path: Path) -> None:
+    """采集器配方 (collector 非空、url 为空) 视为完整配置, 不被出厂配方覆盖。"""
+    asyncio.run(ensure_builtin_presets(tmp_path))
+    store = ExtConfigStore(tmp_path)
+    config = store.get("ext_gn_tdx")
+    assert config is not None and config.pull is not None
+    config.pull.collector_params = {"block_type": "style"}
+    store.upsert(config)
+
+    asyncio.run(ensure_builtin_presets(tmp_path))
+    refreshed = ExtConfigStore(tmp_path).get("ext_gn_tdx")
+    assert refreshed is not None and refreshed.pull is not None
+    assert refreshed.pull.collector == "qatdx.blocks"
+    assert refreshed.pull.collector_params == {"block_type": "style"}, "用户改过的采集器参数被覆盖"
+
+
+# ------------------------------------------------------- QAtdx 通达信行业预设
+def test_tdx_industry_preset_uses_qatdx_collector() -> None:
+    """ext_hy_tdx 走 QAtdx 行业采集器, 字段含通用「所属行业」。"""
+    preset = _tdx_industry_preset()
+    assert preset.id == "ext_hy_tdx"
+    assert preset.mode == "snapshot"
+    assert preset.pull is not None
+    assert preset.pull.collector == "qatdx.industry"
+    assert preset.pull.enabled is True
+    names = {f.name for f in preset.fields}
+    assert {"symbol", "code", "股票代码", "股票简称", "所属行业"} <= names
+
+
+def test_existing_seed_marker_with_three_ids_adds_tdx_industry_once(tmp_path: Path) -> None:
+    """已升级过 ext_gn_tdx 的老库 (标记含三行) → 补建一次 ext_hy_tdx, 删除后不复活。"""
+    marker = tmp_path / "ext_data" / ".builtin_presets_seeded"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("ext_gn_ths\next_hy_ths\next_gn_tdx\n", encoding="utf-8")
+    store = ExtConfigStore(tmp_path)
+    store.upsert(_concept_preset())
+    store.upsert(_industry_preset())
+    store.upsert(_tdx_concept_preset())
+
+    asyncio.run(ensure_builtin_presets(tmp_path))
+    assert store.get("ext_hy_tdx") is not None, "老库升级未补建 QAtdx 行业预设"
+    assert marker.read_text(encoding="utf-8").strip().splitlines() == [
+        "ext_gn_ths", "ext_hy_ths", "ext_gn_tdx", "ext_hy_tdx",
+    ]
+
+    assert store.delete("ext_hy_tdx") is True
+    asyncio.run(ensure_builtin_presets(tmp_path))
+    assert store.get("ext_hy_tdx") is None, "已补建后删除的行业预设又被复活"
+
+
+# ------------------------------------------------------- 固定盘后调度
+def test_presets_default_to_fixed_after_close_schedule() -> None:
+    """四张内置预设默认每日 17:30 (仅交易日) 固定时刻拉取。"""
+    for preset in (_concept_preset(), _industry_preset(), _tdx_concept_preset(), _tdx_industry_preset()):
+        pull = preset.pull
+        assert pull is not None
+        assert pull.enabled is True
+        assert pull.schedule_time == "17:30"
+        assert pull.schedule_period == "daily"
+        assert pull.schedule_trading_only is True
+
+
+def test_factory_schedule_migrated_once_and_user_changes_preserved(tmp_path: Path) -> None:
+    """存量出厂间隔制配置 → 一次性迁移到 17:30; 用户改过的不动, 迁移后不反复改回。"""
+    store = ExtConfigStore(tmp_path)
+    legacy = _tdx_concept_preset()
+    assert legacy.pull is not None
+    legacy.pull.schedule_time = None
+    legacy.pull.schedule_period = None
+    legacy.pull.schedule_trading_only = False
+    legacy.pull.schedule_minutes = 1440
+    store.upsert(legacy)
+
+    custom = _tdx_industry_preset()
+    assert custom.pull is not None
+    custom.pull.schedule_time = None
+    custom.pull.schedule_period = None
+    custom.pull.schedule_trading_only = False
+    custom.pull.schedule_minutes = 720  # 用户自定义间隔 → 不迁移
+    store.upsert(custom)
+
+    asyncio.run(ensure_builtin_presets(tmp_path))
+
+    migrated = ExtConfigStore(tmp_path).get("ext_gn_tdx")
+    assert migrated is not None and migrated.pull is not None
+    assert migrated.pull.schedule_time == "17:30"
+    assert migrated.pull.schedule_period == "daily"
+    assert migrated.pull.schedule_trading_only is True
+
+    untouched = ExtConfigStore(tmp_path).get("ext_hy_tdx")
+    assert untouched is not None and untouched.pull is not None
+    assert untouched.pull.schedule_time is None
+    assert untouched.pull.schedule_minutes == 720
+
+    # 迁移标记存在后, 用户手动清空 schedule_time 不会被再次改回
+    migrated.pull.schedule_time = None
+    ExtConfigStore(tmp_path).upsert(migrated)
+    asyncio.run(ensure_builtin_presets(tmp_path))
+    assert ExtConfigStore(tmp_path).get("ext_gn_tdx").pull.schedule_time is None

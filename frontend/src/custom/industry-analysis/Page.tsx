@@ -18,7 +18,7 @@ import { AnalysisConfigDialog, DimensionHeatmap, PresetFetchState, type Analysis
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { toNavItems, type NavItem } from '@/lib/listNav'
 import { RpsRotationDialog } from '@/components/RpsRotationDialog'
-import { api, type MarketSnapshotRow } from '@/lib/api'
+import { api, type ExtDataConfig, type MarketSnapshotRow } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { storage } from '@/lib/storage'
 import { fmtBigNum, fmtPct, priceColorClass } from '@/lib/format'
@@ -32,8 +32,13 @@ const PAGE_LIMIT = 12000
 const MAX_RENDERED_INDUSTRIES = 120
 const MAX_RENDERED_STOCKS = 160
 
-/** 内置行业预设 id — 本页的数据来源与「未获取」引导按钮都锚定它 */
-const PRESET_INDUSTRY_ID = 'ext_hy_ths'
+/** 内置行业预设 id — QAtdx 通达信行业优先 (免 Key), 同花顺行业兜底 */
+const PRESET_INDUSTRY_IDS = ['ext_hy_tdx', 'ext_hy_ths'] as const
+const PRESET_INDUSTRY_ID = PRESET_INDUSTRY_IDS[0]
+const PRESET_FETCH_HINTS: Record<string, string> = {
+  ext_hy_tdx: '通过 QAtdx 获取通达信行业分类数据',
+  ext_hy_ths: '从同花顺获取行业分类数据',
+}
 
 type SortMode = 'heat' | 'avgPct' | 'leader' | 'amount' | 'down'
 type IndustryLevel = 1 | 2 | 3
@@ -81,13 +86,19 @@ function saveConfig(c: AnalysisFieldConfig) {
 
 // ===== 自动选取最佳数据源 =====
 
-function pickBestConfig(
-  configs: { id: string; label: string; description?: string; fields: { name: string; label: string }[] }[],
-): string {
+function pickBestConfig(configs: ExtDataConfig[]): string {
   // 内置预设优先: 关键词打分会被「描述里互相提及对方」污染 —— 概念表描述含
   // "概念/行业页", 行业表描述含"板块", 导致本页可能选中概念表 (拿不到数据,
-  // 且「未获取」引导按钮因 id 不匹配而不渲染)。预设存在时直接用它。
-  if (configs.some(c => c.id === PRESET_INDUSTRY_ID)) return PRESET_INDUSTRY_ID
+  // 且「未获取」引导按钮因 id 不匹配而不渲染)。
+  // 多张行业预设并存时: 先选已有数据的 (QAtdx 通达信优先, 同花顺兜底),
+  // 都没有数据时优先 QAtdx 预设 (免 API Key, 可一键拉取)。
+  for (const id of PRESET_INDUSTRY_IDS) {
+    const c = configs.find(item => item.id === id)
+    if (c?.latest_sync_date) return id
+  }
+  for (const id of PRESET_INDUSTRY_IDS) {
+    if (configs.some(c => c.id === id)) return id
+  }
   let best = '', bestScore = 0
   for (const c of configs) {
     const haystack = [c.id, c.label, c.description ?? '', ...c.fields.flatMap(f => [f.name, f.label])].join(' ').toLowerCase()
@@ -292,36 +303,67 @@ export function IndustryAnalysis() {
     setPreviewNavList(navList ?? [])
   }, [])
   const [showRps, setShowRps] = useState(false)
+  const [historyDate, setHistoryDate] = useState<string | null>(null)
 
   const configsQuery = useQuery({ queryKey: QK.extData, queryFn: api.extDataList })
   const availableConfigs = configsQuery.data?.items ?? []
-  // 用户配置的 configId 可能已失效 (扩展数据被删除), 此时回退到自动选择,
-  // 避免用失效 ID 请求接口报错; 用户仍可点配置按钮重新选择。
-  const preferredConfigId = fieldConfig.configId || pickBestConfig(availableConfigs)
-  const preferredConfig = availableConfigs.find(c => c.id === preferredConfigId)
-  const activeConfigId = preferredConfig ? preferredConfigId : pickBestConfig(availableConfigs)
+  // 数据源以后端统一解析为准 (全站生效表: 显式首选 / QAtdx 优先的自动顺序);
+  // localStorage 里的 configId 仅在后端不可用时兜底。
+  const dimensionQuery = useQuery({
+    queryKey: QK.dimensionSources,
+    queryFn: api.extDimensionSources,
+    staleTime: 30_000,
+  })
+  const backendSource = dimensionQuery.data?.industry
+  const resolvedSourceId = backendSource?.resolved?.id
+  const fallbackConfigId = fieldConfig.configId || pickBestConfig(availableConfigs)
+  const activeConfigId =
+    resolvedSourceId && availableConfigs.some(c => c.id === resolvedSourceId)
+      ? resolvedSourceId
+      : (availableConfigs.some(c => c.id === fallbackConfigId) ? fallbackConfigId : pickBestConfig(availableConfigs))
   const activeConfig = availableConfigs.find(c => c.id === activeConfigId)
 
+  const historyQuery = useQuery({
+    queryKey: QK.extDataHistory(activeConfigId),
+    queryFn: () => api.extDataHistory(activeConfigId),
+    enabled: !!activeConfigId,
+    staleTime: 30_000,
+  })
+  const historyDates = historyQuery.data?.dates ?? []
+  // 仅当所选日期仍在新数据源的历史列表里才生效 (切换数据源后自动回到最新)
+  const activeHistoryDate = historyDate && historyDates.includes(historyDate) ? historyDate : undefined
   const rowsQuery = useQuery({
-    queryKey: QK.extDataRows(activeConfigId, undefined, PAGE_LIMIT),
-    queryFn: () => api.extDataRows(activeConfigId, { limit: PAGE_LIMIT }),
+    queryKey: QK.extDataRows(activeConfigId, activeHistoryDate, PAGE_LIMIT),
+    queryFn: () => api.extDataRows(activeConfigId, { date: activeHistoryDate, limit: PAGE_LIMIT }),
     enabled: !!activeConfigId,
   })
 
-  // 内置行业预设 (ext_hy_ths) 无数据时的一键拉取: 走通用拉取端点
+  // 内置行业预设无数据时的一键拉取: 走通用拉取端点
   // (与「数据」页扩展表的「执行」同一路径, 配方由表的 pull 配置决定)
   const queryClient = useQueryClient()
+  const fetchTargetId = activeConfigId || PRESET_INDUSTRY_ID
   const fetchMutation = useMutation({
-    mutationFn: () => api.extDataPullRun(PRESET_INDUSTRY_ID),
+    mutationFn: () => api.extDataPullRun(fetchTargetId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: QK.extData })
-      queryClient.invalidateQueries({ queryKey: QK.extDataRows(PRESET_INDUSTRY_ID, undefined, PAGE_LIMIT) })
+      queryClient.invalidateQueries({ queryKey: QK.extDataHistory(fetchTargetId) })
+      queryClient.invalidateQueries({ queryKey: QK.extDataRows(fetchTargetId) })
+    },
+  })
+  // 分析页改选数据源 → 写后端偏好 (全站生效), 并刷新列表/行数据
+  const switchSource = useMutation({
+    mutationFn: (configId: string) => api.extSetDimensionSource('industry', configId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: QK.dimensionSources })
+      queryClient.invalidateQueries({ queryKey: QK.extData })
     },
   })
   // 是否处于「内置行业预设存在但无数据」状态 → 显示获取按钮
+  const isPresetIndustry = (PRESET_INDUSTRY_IDS as readonly string[]).includes(activeConfigId)
   const needsIndustryFetch =
-    !!activeConfig && activeConfig.id === PRESET_INDUSTRY_ID &&
+    !!activeConfig && isPresetIndustry &&
     !rowsQuery.isLoading && (rowsQuery.data?.total ?? 0) === 0
+  const fetchHint = PRESET_FETCH_HINTS[activeConfigId] ?? '从行业数据源获取行业分类数据'
 
   const marketQuery = useQuery({
     queryKey: QK.marketSnapshot,
@@ -386,9 +428,13 @@ export function IndustryAnalysis() {
     setFieldConfig(c)
     saveConfig(c)
     setSelectedKey(null)
+    // 只有改选了数据源才写后端偏好; 仅调整字段/层级时保持当前数据源 (含 auto) 不变
+    if (c.configId && c.configId !== activeConfigId) {
+      switchSource.mutate(c.configId)
+    }
   }
 
-  if (configsQuery.isLoading) {
+  if (configsQuery.isLoading || dimensionQuery.isLoading) {
     return <div className="flex h-full items-center justify-center"><RefreshCw className="h-5 w-5 animate-spin text-muted" /></div>
   }
 
@@ -407,7 +453,7 @@ export function IndustryAnalysis() {
           />
           <PresetFetchState
             title="暂无行业数据"
-            hint="从同花顺获取行业分类数据后即可使用行业板块"
+            hint="从行业数据源获取行业分类数据后即可使用行业板块"
             isLoading={fetchMutation.isPending}
             error={fetchMutation.error}
             onFetch={() => fetchMutation.mutate()}
@@ -426,9 +472,20 @@ export function IndustryAnalysis() {
     <>
       <PageHeader
         title="行业板块"
-        subtitle={`${industryLevelLabel} · ${marketQuery.data?.as_of ?? rowsQuery.data?.date ?? '最新'} · ${stats.length} 个行业 · ${totalSymbols} 只标的`}
+        subtitle={`${industryLevelLabel} · ${activeHistoryDate ? `归属 ${activeHistoryDate} · 行情 ${marketQuery.data?.as_of ?? '最新'}` : (marketQuery.data?.as_of ?? rowsQuery.data?.date ?? '最新')} · ${stats.length} 个行业 · ${totalSymbols} 只标的`}
         right={
           <div className="flex items-center gap-1">
+            {historyDates.length > 0 && (
+              <select
+                value={activeHistoryDate ?? ''}
+                onChange={e => { setHistoryDate(e.target.value || null); setSelectedKey(null) }}
+                className="rounded-btn border border-border bg-surface px-2 py-1 text-[11px] text-muted hover:text-fg"
+                title="切换行业归属快照日期（行情始终为最新快照）"
+              >
+                <option value="">最新归属</option>
+                {historyDates.map(d => <option key={d} value={d}>{d}</option>)}
+              </select>
+            )}
             {/* RPS 轮动: 打开行业涨幅轮动矩阵对话框 */}
             <button
               onClick={() => setShowRps(true)}
@@ -496,7 +553,7 @@ export function IndustryAnalysis() {
           ) : needsIndustryFetch ? (
             <PresetFetchState
               title="未获取行业数据"
-              hint="内置行业数据源已就绪,点击下方按钮从同花顺获取行业分类数据"
+              hint={`内置行业数据源已就绪, 点击下方按钮${fetchHint}`}
               isLoading={fetchMutation.isPending}
               error={fetchMutation.error}
               onFetch={() => fetchMutation.mutate()}
@@ -508,7 +565,7 @@ export function IndustryAnalysis() {
       </div>
 
       <AnimatePresence>
-        {showConfig && <AnalysisConfigDialog currentConfig={fieldConfig} onSave={handleSaveConfig} onClose={() => setShowConfig(false)} showHierarchyLevel />}
+        {showConfig && <AnalysisConfigDialog currentConfig={{ ...fieldConfig, configId: activeConfigId }} onSave={handleSaveConfig} onClose={() => setShowConfig(false)} showHierarchyLevel />}
       </AnimatePresence>
 
       {previewSymbol && (

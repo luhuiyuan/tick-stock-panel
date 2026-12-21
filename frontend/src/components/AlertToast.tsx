@@ -106,10 +106,8 @@ export function AlertToastContainer() {
   const navigate = useNavigate()
   const { data: prefs } = usePreferences()
   const customNames = useCustomSignalNames()
-  const extFields = prefs?.monitor_ext_fields ?? {
-    concept: { field: 'ext_gn_ths.所属概念' },
-    industry: { field: 'ext_hy_ths.所属同花顺行业' },
-  }
+  // 默认字段由后端按当前生效概念/行业数据源解析 (不再写死同花顺表)
+  const extFields = prefs?.monitor_ext_fields ?? { concept: null, industry: null }
 
   const sub = useCallback(() => {
     _listeners.add(setItems)

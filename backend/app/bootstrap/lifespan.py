@@ -491,7 +491,12 @@ def _bootstrap_strategies_and_monitors(
         log.warning("strategy monitor migration failed: %s", e)
 
     try:
-        rules = mr_store.load_all(store.data_dir)
+        # 板块监控目标 key 迁移: 旧 key 含数据源 id/字段, 切源后会失效 → 统一为数据源无关 key
+        from app.services.sector_monitor import migrate_saved_rules
+
+        rules, migrated_count = migrate_saved_rules(store.data_dir)
+        if migrated_count:
+            log.info("sector monitor target keys migrated: %d rules", migrated_count)
         monitor_engine.set_rules(rules)
         log.info("monitor engine loaded: %d rules", monitor_engine.rule_count)
     except Exception as e:  # noqa: BLE001

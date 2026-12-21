@@ -13,13 +13,14 @@ from pathlib import Path
 from typing import Literal
 
 import polars as pl
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.market_time import CN_TZ, cn_today
 from app.parquet import parquet_glob
 from app.repository.minute_mixin import read_minute_partition
+from app.api.auth import require_management
 from app.services import ext_config_transfer
 from app.services.ext_data import (
     ExtConfig,
@@ -281,6 +282,14 @@ def _read_ext_dataframe(
     if config.mode == "snapshot":
         if start_date or end_date:
             raise HTTPException(400, "快照模式无历史分区, 不支持日期范围查询")
+        if snapshot_date:
+            day = _partition_date(snapshot_date)
+            from app.services.ext_history import history_path
+
+            path = history_path(data_dir, config.id, date.fromisoformat(day))
+            if not path.exists():
+                raise HTTPException(404, f"该日期无历史快照: {day}")
+            return collect(pl.scan_parquet(path, glob=False)), day
         path = cfg_dir / "part.parquet"
         if not path.exists():
             return pl.DataFrame(), None
@@ -418,9 +427,15 @@ def _latest_sync_from_partitions(base: Path) -> str | None:
 
 
 def _list_partition_dates_desc(config: ExtConfig, data_dir: Path) -> list[str]:
-    """返回时序表已有分区的日期列表 (按日期倒序 YYYY-MM-DD); 快照表返回空列表。"""
-    if config.mode != "timeseries":
-        return []
+    """返回可用历史日期列表 (倒序 YYYY-MM-DD)。
+
+    - timeseries: timeseries/date=xxx 分区日期
+    - snapshot: history/date=xxx 逐日归档日期 (概念/行业快照)
+    """
+    if config.mode == "snapshot":
+        from app.services.ext_history import list_history_dates
+
+        return list_history_dates(data_dir, config.id)
     base = _ext_data_dir(config, data_dir)
     if not base.exists():
         return []
@@ -529,6 +544,73 @@ def _granularity_effective(config: ExtConfig, data_dir: Path) -> str | None:
     if stats is None:
         return "intraday"
     return stats["granularity"]
+
+
+# ---------------------------------------------------------------------------
+# 概念/行业维度数据源优先级 (全站统一生效表)
+# ---------------------------------------------------------------------------
+
+class DimensionSourceReq(BaseModel):
+    kind: Literal["concept", "industry"]
+    config_id: str = Field(min_length=1, max_length=64)
+
+
+def _invalidate_dimension_consumers(request: Request) -> None:
+    """切换维度数据源后清掉所有下游缓存, 让新表立即生效。"""
+    from app.services.ext_dimension import clear_dimension_cache
+
+    clear_dimension_cache()
+    try:
+        from app.services import rps_rotation
+
+        rps_rotation.invalidate_dimension_cache()
+        rps_rotation.invalidate_cache()
+    except Exception as exc:  # noqa: BLE001 — 缓存清理失败不应阻断切换
+        logger.warning("维度数据源切换: 清理轮动缓存失败: %s", exc)
+    try:
+        from app.api.overview import invalidate_overview_cache
+
+        invalidate_overview_cache()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("维度数据源切换: 清理总览缓存失败: %s", exc)
+    try:
+        from app.factors import relative_strength
+
+        relative_strength.clear_caches()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("维度数据源切换: 清理因子缓存失败: %s", exc)
+    service = getattr(request.app.state, "sector_monitor_service", None)
+    if service is not None and hasattr(service, "invalidate_catalog"):
+        service.invalidate_catalog()
+
+
+@router.get("/dimension-sources")
+def get_dimension_sources(request: Request) -> dict:
+    """各维度 (概念/行业) 当前生效数据源、候选表与告警。"""
+    from app.services.ext_dimension import describe_dimension_sources
+
+    return describe_dimension_sources(_data_dir(request))
+
+
+@router.put("/dimension-sources", dependencies=[Depends(require_management)])
+def update_dimension_source(req: DimensionSourceReq, request: Request) -> dict:
+    """切换概念/行业生效数据源 ("auto" 或具体扩展表 id)。"""
+    from app.services import preferences
+    from app.services.ext_dimension import (
+        describe_dimension_sources,
+        dimension_field,
+    )
+
+    data_dir = _data_dir(request)
+    if req.config_id != "auto":
+        config = _store(request).get(req.config_id)
+        if config is None:
+            raise HTTPException(404, "扩展表不存在")
+        if not dimension_field(config, req.kind):
+            raise HTTPException(400, "该扩展表不包含对应的概念/行业字段")
+    preferences.set_ext_dimension_source(req.kind, req.config_id)
+    _invalidate_dimension_consumers(request)
+    return describe_dimension_sources(data_dir)
 
 
 @router.get("/collectors")
@@ -670,6 +752,27 @@ def _apply_row_sort(df: pl.DataFrame, sort: str | None) -> pl.DataFrame:
 
 # 模块级常量避免 B008 (参数默认值内的函数调用); 语义与行内 Query(...) 完全一致
 _ROW_FILTER_QUERY = Query(None, description="过滤 条件`字段:值1|值2`, 可重复多条 (AND)")
+
+
+@router.get("/{config_id}/history")
+def list_history_dates_ep(request: Request, config_id: str):
+    """返回扩展表可用历史日期列表 (倒序 YYYY-MM-DD)。
+
+    - snapshot: 逐日归档的 history/date=xxx (概念/行业快照)
+    - timeseries: timeseries/date=xxx 分区
+    具体某天的数据用 ``GET /{config_id}/rows?date=YYYY-MM-DD`` 读取。
+    """
+    config = _store(request).get(config_id)
+    if not config:
+        raise HTTPException(404, f"配置 '{config_id}' 不存在")
+    data_dir = _data_dir(request)
+    return {
+        "id": config.id,
+        "label": config.label,
+        "mode": config.mode,
+        "dates": _list_partition_dates_desc(config, data_dir),
+        "current": _latest_sync_date(config, data_dir),
+    }
 
 
 @router.get("/{config_id}/rows")

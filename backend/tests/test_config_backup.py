@@ -542,6 +542,7 @@ def test_apply_into_fresh_env_roundtrip(src_env, tmp_path_factory, monkeypatch):
     assert all(not c["failed"] for c in result["categories"])
     assert result["reload_hints"] == {
         "strategies": True, "custom_signals": True, "monitor_rules": True, "data_sources": True, "watchlist": True,
+        "ext_data": True,
     }
 
     assert (root / "strategies" / "custom" / "custom_demo.py").read_text(encoding="utf-8") == SAFE_STRATEGY
@@ -837,6 +838,7 @@ def test_apply_category_selection(src_env, tmp_path_factory, monkeypatch):
     assert by_key["monitor_rules"]["imported"] == 1
     assert result["reload_hints"] == {
         "strategies": False, "custom_signals": False, "monitor_rules": True, "data_sources": False, "watchlist": False,
+        "ext_data": False,
     }
     # 未勾选的类别确实没有落盘
     assert (root / "user_data" / "monitor_rules" / "mr_demo.json").is_file()

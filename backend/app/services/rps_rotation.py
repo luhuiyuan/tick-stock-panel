@@ -6,8 +6,8 @@
 数据来源全部复用现有资产, 不引入新数据源:
   - 个股历史涨跌幅: repo.get_enriched_range(..., columns=["symbol","date","change_pct"])
     命中启动时构建的 _enriched_history_cache (0ms, 含 change_pct 小数列)
-  - 概念成分股映射: 复用 market_overview_builder 的 _dimension_field / _read_ext_rows /
-    _symbol_keys / _dimension_values, 与看板/复盘的概念聚合口径完全一致
+  - 概念成分股映射: 复用 ext_dimension 的统一数据源解析与读取, 与看板/复盘口径一致
+    (每个维度只读一张生效表, 不再遍历合并所有扩展表)
 
 性能: 387 概念 × 30 天的 group_by + sort 是 polars 内存操作, 实测 <50ms;
 另加进程级结果缓存 (_CACHE_TTL=120s), 重复请求 <1ms。
@@ -20,13 +20,12 @@ from datetime import date, timedelta
 
 import polars as pl
 
-from app.services.market_overview_builder import (
-    _dimension_field,
-    _dimension_values,
-    _read_ext_rows,
-    _symbol_keys,
+from app.services.ext_dimension import (
+    dimension_values as _dimension_values,
+    load_dimension_rows,
+    resolve_dimension_source,
+    symbol_keys as _symbol_keys,
 )
-from app.services.ext_data import ExtConfigStore
 
 logger = logging.getLogger(__name__)
 
@@ -97,8 +96,8 @@ def _change_pct_range(repo, start: date, end: date) -> pl.DataFrame | None:
 def _load_concept_map_df(repo, kind: str = "concept") -> tuple[pl.DataFrame, int]:
     """构建并缓存 {symbol_upper → 维度成员} 的已展开 polars 映射表。
 
-    kind: "concept"(概念) 或 "industry"(行业)。复用 market_overview_builder 的
-    _dimension_field(config, kind) 识别维度 —— 该函数两种维度都支持。
+    kind: "concept"(概念) 或 "industry"(行业)。数据源由 ext_dimension 统一解析:
+    每个维度只取当前生效的一张扩展表 (偏好显式指定 / QAtdx 优先的自动顺序)。
 
     返回 (map_df, member_count):
       - map_df: 两列 (_sym_up: 大写 symbol, <kind>: 维度成员名), 已 explode。
@@ -113,19 +112,16 @@ def _load_concept_map_df(repo, kind: str = "concept") -> tuple[pl.DataFrame, int
         return cached
 
     data_dir = repo.store.data_dir
-    store = ExtConfigStore(data_dir)
     pairs: list[tuple[str, str]] = []
     members_seen: set[str] = set()
 
-    for config in store.load_all():
-        field = _dimension_field(config, kind)
-        if not field:
-            continue
-        for ext_row in _read_ext_rows(data_dir, config, field):
-            members = _dimension_values(ext_row.get(field))
+    source = resolve_dimension_source(data_dir, kind)
+    if source is not None:
+        for ext_row in load_dimension_rows(data_dir, source):
+            members = _dimension_values(ext_row.get(source.field))
             if not members:
                 continue
-            keys = _symbol_keys(ext_row, config)
+            keys = _symbol_keys(ext_row, source.config)
             for key in keys:
                 for m in members:
                     pairs.append((key, m))
@@ -149,6 +145,12 @@ def _load_concept_map_df(repo, kind: str = "concept") -> tuple[pl.DataFrame, int
 # 维度映射缓存: {kind: (map_df, count)}。按 kind 隔离(概念/行业分别缓存)。
 _map_cache: dict[str, tuple[pl.DataFrame, int]] = {}
 _map_ts: dict[str, float] = {}
+
+
+def invalidate_dimension_cache() -> None:
+    """清空维度映射缓存 (切换数据源后调用, 避免 600s 内继续用旧表)。"""
+    _map_cache.clear()
+    _map_ts.clear()
 
 
 def build_rps_rotation(repo, days: int = 12, kind: str = "concept", level: int | None = None) -> dict:

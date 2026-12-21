@@ -994,15 +994,24 @@ def write_ext_parquet(
     # and a later integer/float observation still belong to the same field.
     df = cast_df_to_schema(df, config.fields)
     if config.mode == "snapshot":
-        # 行业快照点时归档 (RPS 行业相对因子的 PIT 来源): 每次写入同步落 history/date=snap;
-        # 归档失败不阻断快照写入 (因子侧回退快照 + 结果注记偏差)。
+        # 维度快照点时归档 (概念/行业统一路径): 每次写入生效表同步落 history/date=snap,
+        # 供 RPS 行业 PIT 与前端历史日期切换使用; 归档失败不阻断快照写入。
         try:
-            from app.factors.relative_strength import INDUSTRY_CONFIG_ID, archive_industry_snapshot
+            from app.services.ext_dimension import resolve_dimension_source
+            from app.services.ext_history import archive_snapshot
 
-            if config.id == INDUSTRY_CONFIG_ID:
-                archive_industry_snapshot(df, data_dir, snap)
+            seen_fields: set[str] = set()
+            for kind in ("concept", "industry"):
+                # extra_config=当前表: 首次写入时该表还没有 parquet, 仍应被识别为生效表
+                source = resolve_dimension_source(data_dir, kind, extra_config=config)
+                if source is None or source.config.id != config.id:
+                    continue
+                if source.field in seen_fields:
+                    continue
+                seen_fields.add(source.field)
+                archive_snapshot(df, data_dir, config.id, source.field, snap)
         except Exception as e:  # noqa: BLE001
-            logger.warning("行业归属归档失败 (不影响快照写入): %s", e)
+            logger.warning("维度快照归档失败 (不影响快照写入): %s", e)
     key = ["symbol" if "symbol" in df.columns else df.columns[0]]
     if tf and tf in df.columns and tf not in key:
         key.append(tf)

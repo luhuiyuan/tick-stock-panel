@@ -51,10 +51,17 @@ _FUYAO_BOARD_RETRIES = 1
 # 复用 fuyao 行情插件的凭据 (secrets.json: fuyao_api_key / 环境变量 FUYAO_API_KEY)
 _FUYAO_KEY_REF = "fuyao_api_key"
 
-_PRESET_IDS = ("ext_gn_ths", "ext_hy_ths")
+_PRESET_IDS = ("ext_gn_ths", "ext_hy_ths", "ext_gn_tdx", "ext_hy_tdx")
 
-# 播种标记: 出厂预设只在标记缺失 (首次安装/老库首次升级到播种机制) 时创建。
+# 出厂固定拉取时刻 (北京时间, 仅交易日): 收盘后统一拉取一次
+_PRESET_SCHEDULE_TIME = "17:30"
+# 一次性迁移标记: 存量出厂调度 (schedule_minutes=1440 间隔制) → 固定盘后时刻
+_SCHEDULE_MARKER = ".preset_schedule_v2"
+
+# 播种标记: 文件内容为已播种的预设 id (每行一个)。老版本标记是空文件,
+# 语义为「当时的两张预设 (同花顺概念/行业) 已播种」。
 _SEED_MARKER = ".builtin_presets_seeded"
+_LEGACY_SEEDED_IDS = frozenset(("ext_gn_ths", "ext_hy_ths"))
 
 
 # ---------------------------------------------------------------------------
@@ -94,6 +101,9 @@ def _concept_preset() -> ExtConfig:
             auth=_fuyao_auth(),
             timeout_seconds=int(_FUYAO_TIMEOUT_S),
             schedule_minutes=1440,
+            schedule_time=_PRESET_SCHEDULE_TIME,
+            schedule_period="daily",
+            schedule_trading_only=True,
             enabled=True,
             fanout={
                 "url": f"{_FUYAO_BASE}{_FUYAO_CONSTITUENTS_PATH}",
@@ -141,6 +151,9 @@ def _industry_preset() -> ExtConfig:
             auth=_fuyao_auth(),
             timeout_seconds=int(_FUYAO_TIMEOUT_S),
             schedule_minutes=1440,
+            schedule_time=_PRESET_SCHEDULE_TIME,
+            schedule_period="daily",
+            schedule_trading_only=True,
             enabled=True,
             fanout={
                 "url": f"{_FUYAO_BASE}{_FUYAO_CONSTITUENTS_PATH}",
@@ -161,8 +174,77 @@ def _industry_preset() -> ExtConfig:
     )
 
 
+def _tdx_concept_preset() -> ExtConfig:
+    """扩展概念 (ext_gn_tdx) — QAtdx 通达信板块数据, 免 API Key。
+
+    采集器 ``qatdx.blocks`` 读取 QAtdx 插件板块文件, 仅取 concept 类型并
+    聚合为「股票 → 所属概念」; 与同花顺概念表 (ext_gn_ths) 字段结构一致,
+    便于概念分析页/轮动等消费方无缝切换。
+    """
+    return ExtConfig(
+        id="ext_gn_tdx",
+        label="扩展概念 (通达信)",
+        mode="snapshot",
+        fields=[
+            ExtField("symbol", "string", "标的代码"),
+            ExtField("code", "string", "代码"),
+            ExtField("股票代码", "string", "股票代码"),
+            ExtField("股票简称", "string", "股票简称"),
+            ExtField("所属概念", "string", "所属概念"),
+        ],
+        description="通达信概念分类 (QAtdx 板块数据, 无需 API Key; 拉取配方见「拉取」页)",
+        symbol_map={"type": "mapped", "col": "股票代码"},
+        code_map={"type": "computed", "from": "symbol", "method": "strip_exchange"},
+        pull=PullConfig(
+            url="",
+            collector="qatdx.blocks",
+            collector_params={"block_type": "concept"},
+            timeout_seconds=120,
+            schedule_minutes=1440,
+            schedule_time=_PRESET_SCHEDULE_TIME,
+            schedule_period="daily",
+            schedule_trading_only=True,
+            enabled=True,
+        ),
+    )
+
+
+def _tdx_industry_preset() -> ExtConfig:
+    """扩展行业 (ext_hy_tdx) — QAtdx 通达信行业数据, 免 API Key。
+
+    采集器 ``qatdx.industry`` 读取 QAtdx 行业代码并经内置对照表转为
+    ``一级-二级-三级`` 中文路径 (如 能源-煤炭-煤炭开采), 与行业分析页的
+    层级切换口径一致。字段名用通用的 ``所属行业``。
+    """
+    return ExtConfig(
+        id="ext_hy_tdx",
+        label="扩展行业 (通达信)",
+        mode="snapshot",
+        fields=[
+            ExtField("symbol", "string", "标的代码"),
+            ExtField("code", "string", "代码"),
+            ExtField("股票代码", "string", "股票代码"),
+            ExtField("股票简称", "string", "股票简称"),
+            ExtField("所属行业", "string", "所属行业"),
+        ],
+        description="通达信行业分类 (QAtdx 行业数据 + 内置中文名映射, 无需 API Key; 拉取配方见「拉取」页)",
+        symbol_map={"type": "mapped", "col": "股票代码"},
+        code_map={"type": "computed", "from": "symbol", "method": "strip_exchange"},
+        pull=PullConfig(
+            url="",
+            collector="qatdx.industry",
+            timeout_seconds=120,
+            schedule_minutes=1440,
+            schedule_time=_PRESET_SCHEDULE_TIME,
+            schedule_period="daily",
+            schedule_trading_only=True,
+            enabled=True,
+        ),
+    )
+
+
 def _presets() -> list[ExtConfig]:
-    return [_concept_preset(), _industry_preset()]
+    return [_concept_preset(), _industry_preset(), _tdx_concept_preset(), _tdx_industry_preset()]
 
 
 def get_preset(config_id: str) -> ExtConfig | None:
@@ -191,6 +273,8 @@ _RETIRED_FACTORY_PULLS: dict[str, tuple[dict, ...]] = {
 _FACTORY_DESC_PREFIXES = (
     "同花顺概念分类",
     "同花顺行业分类",
+    "通达信概念分类",
+    "通达信行业分类",
 )
 
 
@@ -200,10 +284,13 @@ def _is_retired_factory_pull(config_id: str, pull: PullConfig | None) -> bool:
     True 的三种情形:
       - pull 为 None / 空 URL: 出厂空壳 (#199 之后、本次改动之前的形态)
       - URL 命中历代出厂源, 且未带 fanout (换源前的种子源 / 只有目录的过渡配方)
-    用户自定义过 URL 或已带 fanout 的配置一律 False (绝不覆盖)。
+    用户自定义过 URL、已带 fanout 或已配置采集器 (collector) 的配置一律 False
+    (绝不覆盖)。
     """
     if pull is None:
         return True
+    if getattr(pull, "collector", None):
+        return False  # 采集器配方 (如 qatdx.blocks) 本身就是完整配置, 不碰
     url = (pull.url or "").strip()
     if not url:
         return True   # 空 URL 的空壳配置: 由出厂空壳演进而来, 需补齐
@@ -212,13 +299,61 @@ def _is_retired_factory_pull(config_id: str, pull: PullConfig | None) -> bool:
     return any(url == retired["url"] for retired in _RETIRED_FACTORY_PULLS.get(config_id, ()))
 
 
+def _read_seeded_ids(marker: Path) -> set[str] | None:
+    """读取播种标记: 缺失 → None(首次安装); 空文件(老版本标记) → 历史两张预设已播种。"""
+    if not marker.exists():
+        return None
+    try:
+        text = marker.read_text(encoding="utf-8")
+    except OSError:
+        return set(_LEGACY_SEEDED_IDS)
+    ids = {line.strip() for line in text.splitlines() if line.strip()}
+    return ids or set(_LEGACY_SEEDED_IDS)
+
+
+def _migrate_factory_schedule(store: ExtConfigStore, data_dir: Path) -> None:
+    """一次性把存量出厂调度 (间隔制 1440 分钟) 迁移为每日 17:30 固定时刻。
+
+    只迁移仍处于出厂调度形态的预设 (enabled / schedule_time 为空 / 无秒级间隔 /
+    schedule_minutes==1440); 用户改过间隔、改过时刻或已停用的一律不碰。
+    迁移完成后落标记, 之后用户再手动清空 schedule_time 也不会被反复改回。
+    """
+    marker = data_dir / "ext_data" / _SCHEDULE_MARKER
+    if marker.exists():
+        return
+    try:
+        for cid in _PRESET_IDS:
+            config = store.get(cid)
+            if config is None or config.pull is None:
+                continue
+            pull = config.pull
+            if (
+                not pull.enabled
+                or pull.schedule_time is not None
+                or pull.schedule_seconds is not None
+                or pull.schedule_minutes != 1440
+            ):
+                continue
+            pull.schedule_time = _PRESET_SCHEDULE_TIME
+            pull.schedule_period = "daily"
+            pull.schedule_trading_only = True
+            store.upsert(config)
+            logger.info(
+                "内置扩展表 %s 调度已迁移为每日 %s (仅交易日)", cid, _PRESET_SCHEDULE_TIME
+            )
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(marker, "v2\n")
+    except Exception as e:  # noqa: BLE001 — 启动契约: 迁移失败不阻断
+        logger.warning("内置预设固定调度迁移失败 (下次启动重试): %s", e)
+
+
 async def ensure_builtin_presets(data_dir: Path) -> None:
     """启动时: 首次安装创建预设配置, 并把历代出厂空壳/旧配方补齐为当前配方。
 
     安全保证:
-      - 创建仅发生在播种标记缺失时 (全新数据目录, 或老库首次升级到本机制);
-        已播种后预设缺失 = 用户删除过, 绝不复活 (用户可能已接自有源,
-        复活会叠加每日 710 次成分股调用)
+      - 创建仅发生在「预设 id 尚未出现在播种标记里」时 (全新数据目录, 或
+        老库升级后新增了预设); 已播种后预设缺失 = 用户删除过, 绝不复活
+        (用户可能已接自有源, 复活会叠加每日 710 次成分股调用)
       - 已存在且是用户自定义配置 → 跳过, 绝不覆盖用户数据
       - 仅当 pull 为空 / 命中历代出厂配方指纹时, 用当前完整配方替换
         (配方迁移不受播种标记限制, 存活表的出厂配方升级必须送达)
@@ -229,16 +364,24 @@ async def ensure_builtin_presets(data_dir: Path) -> None:
     """
     store = ExtConfigStore(data_dir)
     marker = data_dir / "ext_data" / _SEED_MARKER
-    first_install = not marker.exists()
+    seeded_ids = _read_seeded_ids(marker)
+    marker_dirty = seeded_ids is None
+    if seeded_ids is None:
+        seeded_ids = set()  # 首次安装: 全部预设按需创建并记入标记
     for config in _presets():
         try:
             existing = store.get(config.id)
             if existing is None:
-                if first_install:
+                if config.id not in seeded_ids:
                     store.upsert(config)
+                    seeded_ids.add(config.id)
+                    marker_dirty = True
                     logger.info("内置扩展表 %s 配置已就绪 (含出厂拉取配方)", config.id)
                 continue  # 已播种后缺失 = 用户删除过, 不复活
 
+            if config.id not in seeded_ids:
+                seeded_ids.add(config.id)
+                marker_dirty = True
             changed = False
             if _is_retired_factory_pull(config.id, existing.pull):
                 existing.pull = config.pull
@@ -254,10 +397,13 @@ async def ensure_builtin_presets(data_dir: Path) -> None:
                 logger.info("内置扩展表 %s 出厂配方已更新为当前版本", config.id)
         except Exception as e:  # noqa: BLE001 — 启动契约: 预设写入失败不阻断
             logger.warning("内置扩展表 %s 配置写入失败 (不影响启动): %s", config.id, e)
-    if first_install:
+    _migrate_factory_schedule(store, data_dir)
+    if marker_dirty:
         # 先建配置后落标记: 中途失败下次启动幂等重试 (已建的命中「已存在跳过」)
         try:
             marker.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(marker, "")
+            ordered = [cid for cid in _PRESET_IDS if cid in seeded_ids]
+            ordered.extend(sorted(seeded_ids - set(_PRESET_IDS)))
+            atomic_write_text(marker, "\n".join(ordered) + ("\n" if ordered else ""))
         except Exception as e:  # noqa: BLE001 — 启动契约: 标记失败不阻断
             logger.warning("内置预设播种标记写入失败 (下次启动会重试创建): %s", e)

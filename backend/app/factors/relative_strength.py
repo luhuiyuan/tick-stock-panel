@@ -19,8 +19,9 @@
   非 ST/退 (按当前维表名称, 非点时 → 结果携带注记)、在股票维表内、上市满 60 个交易日、
   且 N 日收益可计算 (至少 N+1 根 bar)。不合格 → null。excess/rs_line 是个股时序量, 不做资格过滤。
 - 基准: 按日期精确 join, 不前向填充; 基准缺日 → 当日及引用该日的窗口为 null。
-- 行业 (PIT): ext_hy_ths 为快照表。每次写入快照时同步归档
-  ext_data/ext_hy_ths/history/date=YYYY-MM-DD/part.parquet; bar 日期 → 最近一份 date ≤ bar 的归档
+- 行业 (PIT): 生效行业数据源 (ext_dimension 统一解析: 偏好显式指定 / QAtdx 优先) 为快照表。
+  每次写入快照时同步归档 ext_data/<生效表>/history/date=YYYY-MM-DD/part.parquet;
+  bar 日期 → 最近一份 date ≤ bar 的归档
   (按 symbol asof backward)。当前快照 part.parquet 以其文件 mtime (北京日期) 视作一份归档
   (mtime 只会晚于真实拉取, 保守)。早于首份归档的 bar 回退到最早一份并标记
   → 检验/回测结果携带「行业归属使用当前快照, 存在未来函数偏差」警告。
@@ -53,6 +54,7 @@ NEW_HIGH_WINDOW = 60
 RPS_DELTA_ID = "rps_20_delta_5"  # 截面 rps_20 的时序差分 (先截面后时序, 不能按 rps_ 前缀解析窗口)
 RPS_DELTA_LAG = 5
 SLOPE_WINDOW = 20
+# 兼容默认值: 仅当无法解析出任何生效行业数据源时回退使用 (旧数据目录/单测)
 INDUSTRY_CONFIG_ID = "ext_hy_ths"
 INDUSTRY_FIELD = "所属同花顺行业"
 INDUSTRY_LEVEL = 2
@@ -229,18 +231,34 @@ def load_instruments(data_dir: Path | None = None) -> pl.DataFrame | None:
     return _cached("instruments", root, _stat_sig([path]), _load)
 
 
-def _industry_history_dir(root: Path) -> Path:
-    return root / "ext_data" / INDUSTRY_CONFIG_ID / "history"
+def _industry_history_dir(root: Path, config_id: str | None = None) -> Path:
+    return root / "ext_data" / (config_id or INDUSTRY_CONFIG_ID) / "history"
 
 
-def _normalize_industry(df: pl.DataFrame, as_of: date) -> pl.DataFrame:
-    if "symbol" not in df.columns or INDUSTRY_FIELD not in df.columns:
+def _industry_source(data_dir: Path | None = None) -> tuple[str, str]:
+    """当前生效行业数据源 (扩展表 id, 行业字段名); 解析不到时回退兼容默认。"""
+    root = _resolve_dir(data_dir)
+    try:
+        from app.services.ext_dimension import resolve_dimension_source
+
+        source = resolve_dimension_source(root, "industry")
+    except Exception as exc:  # noqa: BLE001 — 解析失败不影响因子层按旧默认工作
+        logger.warning("RPS: 解析行业数据源失败, 回退默认 %s: %s", INDUSTRY_CONFIG_ID, exc)
+        source = None
+    if source is not None:
+        return source.config.id, source.field
+    return INDUSTRY_CONFIG_ID, INDUSTRY_FIELD
+
+
+def _normalize_industry(df: pl.DataFrame, as_of: date, field: str | None = None) -> pl.DataFrame:
+    field = field or INDUSTRY_FIELD
+    if "symbol" not in df.columns or field not in df.columns:
         return pl.DataFrame()
     return (
         df.select(
             pl.lit(as_of).cast(pl.Date).alias("as_of"),
             pl.col("symbol").cast(pl.Utf8),
-            industry_level_expr(pl.col(INDUSTRY_FIELD)).alias("industry"),
+            industry_level_expr(pl.col(field)).alias("industry"),
         )
         .filter(pl.col("symbol").is_not_null())
         .unique(subset=["symbol"], keep="last")
@@ -248,10 +266,15 @@ def _normalize_industry(df: pl.DataFrame, as_of: date) -> pl.DataFrame:
 
 
 def load_industry_archive(data_dir: Path | None = None) -> pl.DataFrame | None:
-    """全部历史归档 + 当前快照 → (as_of, symbol, industry); 无任何来源返回 None。"""
+    """全部历史归档 + 当前快照 → (as_of, symbol, industry); 无任何来源返回 None。
+
+    数据源跟随当前生效行业表 (ext_dimension 解析): 归档与当前快照都读该表目录,
+    字段名也取该表的行业字段。
+    """
     root = _resolve_dir(data_dir)
-    hist = _industry_history_dir(root)
-    current = root / "ext_data" / INDUSTRY_CONFIG_ID / "part.parquet"
+    config_id, field = _industry_source(root)
+    hist = _industry_history_dir(root, config_id)
+    current = root / "ext_data" / config_id / "part.parquet"
     parts = sorted(hist.glob("date=*/part.parquet")) if hist.exists() else []
     signature = _stat_sig([*parts, current])
 
@@ -260,7 +283,7 @@ def load_industry_archive(data_dir: Path | None = None) -> pl.DataFrame | None:
         for part in parts:
             try:
                 as_of = date.fromisoformat(part.parent.name.removeprefix("date="))
-                frames.append(_normalize_industry(pl.read_parquet(part), as_of))
+                frames.append(_normalize_industry(pl.read_parquet(part), as_of, field))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("RPS: 行业归档 %s 读取失败, 跳过: %s", part, exc)
         if current.exists():
@@ -268,7 +291,7 @@ def load_industry_archive(data_dir: Path | None = None) -> pl.DataFrame | None:
                 from app.market_time import CN_TZ
 
                 as_of = datetime.fromtimestamp(current.stat().st_mtime, CN_TZ).date()
-                frames.append(_normalize_industry(pl.read_parquet(current), as_of))
+                frames.append(_normalize_industry(pl.read_parquet(current), as_of, field))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("RPS: 行业快照读取失败: %s", exc)
         frames = [frame for frame in frames if not frame.is_empty()]
@@ -276,7 +299,7 @@ def load_industry_archive(data_dir: Path | None = None) -> pl.DataFrame | None:
             return None
         return pl.concat(frames).unique(subset=["as_of", "symbol"], keep="first").sort(["symbol", "as_of"])
 
-    return _cached("industry", root, signature, _load)
+    return _cached(f"industry:{config_id}:{field}", root, signature, _load)
 
 
 def load_benchmark(data_dir: Path | None = None, symbol: str = BENCHMARK_SYMBOL) -> pl.DataFrame | None:
@@ -669,7 +692,8 @@ def result_warnings(
             archive = load_industry_archive(data_dir)
         first = earliest_industry_date(archive)
         if first is None:
-            warnings.append("无行业归属数据 (ext_hy_ths 未拉取), 行业相对因子为空")
+            source_id, _ = _industry_source(data_dir)
+            warnings.append(f"无行业归属数据 ({source_id} 未拉取), 行业相对因子为空")
         elif start < first:
             warnings.append(f"{WARN_INDUSTRY_SNAPSHOT} ({start} ~ {first - timedelta(days=1)} 回退到 {first} 的归属)")
     cross = rs_names & (CROSS_SECTION_FACTOR_IDS | INDUSTRY_FACTOR_IDS)
@@ -684,27 +708,28 @@ def result_warnings(
 # ───────────────────────────── 归档写入 ─────────────────────────────
 
 
-def archive_industry_snapshot(df: pl.DataFrame, data_dir: Path, as_of: date) -> int:
-    """把本次拉取/上传的行业归属写入 history/date=as_of (同日覆盖, 幂等)。
+def archive_industry_snapshot(
+    df: pl.DataFrame,
+    data_dir: Path,
+    as_of: date,
+    *,
+    config_id: str | None = None,
+    field: str | None = None,
+) -> int:
+    """把本次拉取/上传的行业归属写入生效行业表的 history/date=as_of (同日覆盖, 幂等)。
 
     只存 (symbol, 原始行业串): 解析口径变化时历史归档可重算。失败只告警, 不影响快照写入。
+    config_id / field 未传时按当前生效行业数据源解析 (解析不到回退兼容默认)。
+    归档实现已通用化到 services.ext_history (概念/行业共用同一路径约定)。
     """
-    if "symbol" not in df.columns or INDUSTRY_FIELD not in df.columns or df.is_empty():
-        return 0
-    out = (
-        df.select(pl.col("symbol").cast(pl.Utf8), pl.col(INDUSTRY_FIELD).cast(pl.Utf8))
-        .filter(pl.col("symbol").is_not_null() & pl.col(INDUSTRY_FIELD).is_not_null())
-        .unique(subset=["symbol"], keep="last")
-    )
-    if out.is_empty():
-        return 0
-    from app.services.fs_utils import atomic_write_parquet
+    from app.services.ext_history import archive_snapshot
 
-    target = _industry_history_dir(Path(data_dir)) / f"date={as_of.isoformat()}" / "part.parquet"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_parquet(out, target)
-    logger.info("行业归属归档: %s (%d 行)", target, out.height)
-    return out.height
+    root = Path(data_dir)
+    if not config_id or not field:
+        resolved_id, resolved_field = _industry_source(root)
+        config_id = config_id or resolved_id
+        field = field or resolved_field
+    return archive_snapshot(df, root, config_id, field, as_of)
 
 
 # ───────────────────────────── 矩阵回测适配 ─────────────────────────────

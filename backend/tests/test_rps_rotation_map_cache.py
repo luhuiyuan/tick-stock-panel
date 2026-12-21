@@ -26,22 +26,25 @@ def _fake_repo(tmp_path):
     return types.SimpleNamespace(store=types.SimpleNamespace(data_dir=tmp_path))
 
 
-def _patch_ext(monkeypatch, rows: list[dict]) -> None:
-    """替身 ext 配置读取: 免落盘, 聚焦缓存契约本身。"""
-    config = types.SimpleNamespace(id="ext_gn_ths")
-    monkeypatch.setattr(rps_rotation.ExtConfigStore, "load_all", lambda self: [config])
-    monkeypatch.setattr(
-        rps_rotation, "_dimension_field",
-        lambda cfg, kind: "所属概念" if kind == "concept" else None,
-    )
-    monkeypatch.setattr(rps_rotation, "_read_ext_rows", lambda data_dir, cfg, field: rows)
-    monkeypatch.setattr(
-        rps_rotation, "_symbol_keys", lambda row, cfg: [row["symbol"].upper()]
-    )
+def _write_ext(tmp_path, rows: list[dict]) -> None:
+    """落一张真实的概念扩展表 (ext_gn_ths 预设, 默认 auto 会选中它)。"""
+    import json
+
+    import polars as pl
+
+    cfg_dir = tmp_path / "ext_data" / "ext_gn_ths"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    cfg_dir.joinpath("config.json").write_text(json.dumps({
+        "id": "ext_gn_ths",
+        "label": "扩展概念",
+        "mode": "snapshot",
+        "fields": [{"name": "所属概念", "dtype": "string", "label": "所属概念"}],
+    }, ensure_ascii=False), encoding="utf-8")
+    pl.DataFrame(rows).write_parquet(cfg_dir / "part.parquet")
 
 
 def test_map_cache_hit_returns_same_tuple(tmp_path, monkeypatch):
-    _patch_ext(monkeypatch, [
+    _write_ext(tmp_path, [
         {"symbol": "s1.SH", "所属概念": "人工智能"},
         {"symbol": "s2.SH", "所属概念": "芯片"},
     ])
@@ -49,7 +52,7 @@ def test_map_cache_hit_returns_same_tuple(tmp_path, monkeypatch):
     assert isinstance(first, tuple) and len(first) == 2
     map_df, count = first
     assert count == 2
-    assert sorted(map_df["_sym_up"].to_list()) == ["S1.SH", "S2.SH"]
+    assert sorted(map_df["_sym_up"].to_list()) == ["S1", "S1.SH", "S2", "S2.SH"]
 
     # 旧 bug: 命中缓存返回裸 DataFrame (只缓存了 map_df), 元组解包变两个 Series
     second = rps_rotation._load_concept_map_df(_fake_repo(tmp_path), "concept")
@@ -59,7 +62,7 @@ def test_map_cache_hit_returns_same_tuple(tmp_path, monkeypatch):
 
 
 def test_map_cache_isolated_by_kind(tmp_path, monkeypatch):
-    _patch_ext(monkeypatch, [
+    _write_ext(tmp_path, [
         {"symbol": "s1.SH", "所属概念": "人工智能"},
     ])
     repo = _fake_repo(tmp_path)

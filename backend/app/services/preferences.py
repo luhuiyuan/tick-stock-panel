@@ -415,9 +415,15 @@ def get_minute_intraday_refresh_interval() -> int:
 
 # 监控中心个股通知 ext 字段默认配置 (与 ext_presets 内置预设对齐)
 _MONITOR_EXT_FIELDS_DEFAULT = {
-    "concept": "ext_gn_ths.所属概念",
-    "industry": "ext_hy_ths.所属同话顺行业",
+    "concept": "auto",
+    "industry": "auto",
 }
+# 历代默认字段值 (含旧版后端错字 "同话顺"): 视为未自定义, 跟随当前生效数据源
+_LEGACY_MONITOR_EXT_FIELDS = frozenset({
+    "ext_gn_ths.所属概念",
+    "ext_hy_ths.所属同花顺行业",
+    "ext_hy_ths.所属同话顺行业",
+})
 
 
 def _normalize_ext_field(raw) -> dict | None:
@@ -443,24 +449,76 @@ def _normalize_ext_field(raw) -> dict | None:
     return None
 
 
+def _auto_monitor_field(kind: str) -> str | None:
+    """当前生效概念/行业数据源的字段标识 (configId.field)。"""
+    from app.config import settings
+    from app.services.ext_dimension import resolve_dimension_source
+
+    try:
+        source = resolve_dimension_source(settings.data_dir, kind)
+    except Exception as e:  # noqa: BLE001 — 字段解析失败不阻断偏好读取
+        logger.warning("监控 ext 字段自动解析失败 (%s): %s", kind, e)
+        return None
+    if source is None:
+        return None
+    return f"{source.config.id}.{source.field}"
+
+
+def _resolve_monitor_field(item: dict | None, kind: str) -> dict | None:
+    """auto / 历代默认值 → 当前生效数据源字段; 用户自定义字段原样保留。"""
+    if item is None:
+        return None
+    field = str(item.get("field") or "").strip()
+    if not field or field == "auto" or field in _LEGACY_MONITOR_EXT_FIELDS:
+        resolved = _auto_monitor_field(kind)
+        if resolved is None:
+            return None
+        return {**item, "field": resolved}
+    return item
+
+
 def get_monitor_ext_fields() -> dict:
     """监控中心个股通知要展示的 ext 字段 (concept/industry)。
 
     返回 {"concept": {"field", "maxTags", "hiddenIndices"} | None, ...}。
     后端只需读 .field 构建 ext_columns; maxTags/hiddenIndices 供前端渲染裁剪。
-    兼容旧字符串格式 ("id.field") 自动升级。
+    默认 (未配置 / 旧默认值 / "auto") 跟随当前生效的概念/行业数据源。
     """
     data = load()
     raw = data.get("monitor_ext_fields")
-    if raw is None:
-        return {
-            "concept": {"field": _MONITOR_EXT_FIELDS_DEFAULT["concept"]},
-            "industry": {"field": _MONITOR_EXT_FIELDS_DEFAULT["industry"]},
-        }
-    return {
-        "concept": _normalize_ext_field(raw.get("concept")),
-        "industry": _normalize_ext_field(raw.get("industry")),
-    }
+    raw = raw if isinstance(raw, dict) else {}
+    result: dict[str, dict | None] = {}
+    for kind in ("concept", "industry"):
+        item = _normalize_ext_field(raw.get(kind)) or {"field": _MONITOR_EXT_FIELDS_DEFAULT[kind]}
+        result[kind] = _resolve_monitor_field(item, kind)
+    return result
+
+
+# ===== 概念/行业维度数据源偏好 (全站生效表) =====
+
+_DIMENSION_KINDS = ("concept", "industry")
+
+
+def get_ext_dimension_sources() -> dict[str, str]:
+    """各维度当前数据源选择: {"concept": "auto"|<configId>, "industry": ...}。"""
+    raw = load().get("ext_dimension_sources")
+    result: dict[str, str] = {}
+    for kind in _DIMENSION_KINDS:
+        value = raw.get(kind) if isinstance(raw, dict) else None
+        result[kind] = value.strip() if isinstance(value, str) and value.strip() else "auto"
+    return result
+
+
+def set_ext_dimension_source(kind: str, config_id: str) -> dict[str, str]:
+    """设置某维度的生效数据源 ("auto" 或扩展表 id)。返回更新后的全部维度偏好。"""
+    if kind not in _DIMENSION_KINDS:
+        raise ValueError(f"未知维度: {kind}")
+    value = (config_id or "").strip() or "auto"
+    with mutation():
+        current = get_ext_dimension_sources()
+        current[kind] = value
+        save({"ext_dimension_sources": current})
+    return current
 
 
 def get_minute_sync_days() -> int:

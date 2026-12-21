@@ -1,7 +1,7 @@
 import { useRef, useState, useEffect } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Settings, Tag, Upload, Code, RefreshCw, CheckCircle2, Loader2, Pencil, ChevronDown, ChevronUp, AlertTriangle, Trash2 } from 'lucide-react'
+import { Settings, Star, Tag, Upload, Code, RefreshCw, CheckCircle2, Loader2, Pencil, ChevronDown, ChevronUp, AlertTriangle, Trash2 } from 'lucide-react'
 import { api, type ExtDataConfig } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { invalidateExtDataQueries } from '@/lib/ext-data-cache'
@@ -30,6 +30,29 @@ export function ExtDataStatCard({ config, onDelete, deleting, onEdit }: {
   const fieldsRef = useRef<HTMLDivElement>(null)
   const [fieldsOverflow, setFieldsOverflow] = useState(false)
   const [collapsedH, setCollapsedH] = useState(48)
+
+  // 概念/行业维度数据源: 显示当前生效源, 支持设为首选 / 恢复自动
+  const dimensionQuery = useQuery({
+    queryKey: QK.dimensionSources,
+    queryFn: api.extDimensionSources,
+    staleTime: 30_000,
+  })
+  const switchSource = useMutation({
+    mutationFn: (vars: { kind: 'concept' | 'industry'; configId: string }) =>
+      api.extSetDimensionSource(vars.kind, vars.configId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: QK.dimensionSources })
+      qc.invalidateQueries({ queryKey: QK.extData })
+    },
+  })
+  const dimensionKinds = (() => {
+    const text = config.fields.map(f => `${f.name} ${f.label ?? ''}`).join(' ').toLowerCase()
+    const kinds: Array<'concept' | 'industry'> = []
+    if (['概念', '题材', 'concept', 'theme'].some(k => text.includes(k))) kinds.push('concept')
+    if (['行业', '申万', '中信', 'industry', 'sector'].some(k => text.includes(k))) kinds.push('industry')
+    return kinds
+  })()
+  const dimensionKindLabel = (kind: 'concept' | 'industry') => (kind === 'concept' ? '概念' : '行业')
 
   useEffect(() => {
     const el = fieldsRef.current
@@ -142,6 +165,19 @@ export function ExtDataStatCard({ config, onDelete, deleting, onEdit }: {
                 多盘
               </span>
             )}
+            {dimensionKinds.map(kind => {
+              const state = dimensionQuery.data?.[kind]
+              if (!state || state.resolved?.id !== config.id) return null
+              return (
+                <span
+                  key={kind}
+                  className="whitespace-nowrap text-[10px] leading-none font-medium px-1.5 py-1 rounded-md bg-emerald-500/10 text-emerald-500 dark:text-emerald-400"
+                  title={state.resolved.reason === 'explicit' ? '已设为首选数据源' : '自动选择 (按内置优先级)'}
+                >
+                  当前{dimensionKindLabel(kind)}源
+                </span>
+              )
+            })}
           </div>
         </div>
         <button
@@ -225,6 +261,35 @@ export function ExtDataStatCard({ config, onDelete, deleting, onEdit }: {
           </dl>
         )}
         {noHistory && <p className="pb-1 text-secondary dark:text-muted">暂无历史数据</p>}
+        {dimensionKinds.map(kind => {
+          const state = dimensionQuery.data?.[kind]
+          if (!state) return null
+          const isSelected = state.selected === config.id
+          return (
+            <div key={kind} className="flex items-center justify-between gap-3">
+              <span className="text-muted shrink-0">{dimensionKindLabel(kind)}数据源</span>
+              {isSelected ? (
+                <button
+                  onClick={() => switchSource.mutate({ kind, configId: 'auto' })}
+                  disabled={switchSource.isPending}
+                  className="text-[10px] px-1.5 py-0.5 rounded border border-border text-secondary hover:text-foreground hover:border-border/80 disabled:opacity-50"
+                  title="恢复按内置优先级自动选择"
+                >
+                  恢复自动
+                </button>
+              ) : (
+                <button
+                  onClick={() => switchSource.mutate({ kind, configId: config.id })}
+                  disabled={switchSource.isPending}
+                  className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded border border-border text-secondary hover:text-foreground hover:border-border/80 disabled:opacity-50"
+                  title="设为全站生效的概念/行业数据源"
+                >
+                  <Star className="h-2.5 w-2.5" />设为首选
+                </button>
+              )}
+            </div>
+          )
+        })}
         <div className="flex items-baseline justify-between gap-3">
           <span className="text-muted shrink-0">标识</span>
           <span className="font-mono text-secondary/80 truncate" title={config.id}>{config.id}</span>

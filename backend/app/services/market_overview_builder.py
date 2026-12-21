@@ -11,25 +11,27 @@ quote_service,depth_service}` 的依赖改为显式参数。
 """
 from __future__ import annotations
 
-import copy
-import json
 import math
-import os
-import re
 from datetime import date
 from typing import Any
 
 import polars as pl
 
-from app.services.ext_data import ExtConfig, ExtConfigStore
+from app.services.ext_dimension import (
+    dimension_field as _dimension_field,
+    dimension_values as _dimension_values,
+    ext_files as _ext_files,
+    load_dimension_rows,
+    read_ext_rows as _read_ext_rows,
+    resolve_dimension_source,
+    symbol_keys as _symbol_keys,
+)
 from app.services.index_const import CORE_INDEX_NAMES, CORE_INDEX_SYMBOLS
 from app.services.screener import ScreenerService
 
 # ================================================================
 # 常量(核心指数清单单一权威: app.services.index_const)
 # ================================================================
-
-_DIMENSION_SEP = re.compile(r"[、,，;；|/\s]+")
 
 
 # ================================================================
@@ -157,113 +159,6 @@ def _index_quotes(repo, quote_service, as_of: date | None = None) -> list[dict]:
 # 扩展数据(行业 / 概念)维度聚合
 # ================================================================
 
-def _dimension_field(config: ExtConfig, kind: str) -> str | None:
-    candidates = ["概念", "concept", "theme"] if kind == "concept" else ["行业", "industry", "sector"]
-    for candidate in candidates:
-        needle = candidate.lower()
-        for field in config.fields:
-            haystack = f"{field.name} {field.label}".lower()
-            if needle in haystack:
-                return field.name
-    return None
-
-
-def _ext_files(data_dir, config: ExtConfig) -> list[str]:
-    base = data_dir / "ext_data" / config.id
-    if config.mode == "timeseries":
-        root = base / "timeseries"
-        return [str(p) for p in sorted(root.rglob("*.parquet")) if p.is_file()]
-    return [str(p) for p in sorted(base.glob("*.parquet")) if p.is_file()]
-
-
-# (文件集+mtime 签名, 维度字段) → 解析结果缓存 — 总览每次重建都重读 ext parquet,
-# 与 api/screener._load_ext_value_maps 同模式; 新导入/覆盖文件因 mtime 变化自动失效
-_EXT_ROWS_CACHE: dict[tuple, list[dict]] = {}
-_EXT_ROWS_CACHE_MAX = 64
-
-
-def _read_ext_rows(data_dir, config: ExtConfig, dimension_field: str) -> list[dict]:
-    files = _ext_files(data_dir, config)
-    if not files:
-        return []
-    try:
-        sig = (
-            tuple((f, os.stat(f).st_mtime_ns) for f in files),
-            config.mode,
-            json.dumps(config.symbol_map, sort_keys=True, default=str),
-            json.dumps(config.code_map, sort_keys=True, default=str),
-            dimension_field,
-        )
-    except OSError:
-        sig = None
-    if sig is not None:
-        cached = _EXT_ROWS_CACHE.get(sig)
-        if cached is not None:
-            return copy.deepcopy(cached)
-    try:
-        df = pl.read_parquet(files, glob=False, hive_partitioning=True)
-    except TypeError:
-        try:
-            df = pl.read_parquet(files, glob=False)
-        except Exception:  # noqa: BLE001
-            return []
-    except Exception:  # noqa: BLE001
-        return []
-    if df.is_empty() or dimension_field not in df.columns:
-        return []
-
-    if config.mode == "timeseries" and "date" in df.columns:
-        latest = df.get_column("date").max()
-        if latest is not None:
-            df = df.filter(pl.col("date") == latest)
-
-    symbol_cols = ["symbol", "code", "股票代码", "代码"]
-    for mapping in (config.symbol_map, config.code_map):
-        if isinstance(mapping, dict) and mapping.get("type") == "mapped" and mapping.get("col"):
-            symbol_cols.append(str(mapping["col"]))
-    cols = []
-    for col in [dimension_field, *symbol_cols]:
-        if col in df.columns and col not in cols:
-            cols.append(col)
-    rows = df.select(cols).to_dicts()
-    if sig is not None:
-        if len(_EXT_ROWS_CACHE) >= _EXT_ROWS_CACHE_MAX:
-            _EXT_ROWS_CACHE.clear()
-        _EXT_ROWS_CACHE[sig] = rows
-    return copy.deepcopy(rows)
-
-
-def _dimension_values(raw: Any) -> list[str]:
-    if raw is None:
-        return []
-    values = [
-        v.strip()
-        for v in _DIMENSION_SEP.split(str(raw).strip())
-        if v.strip() and v.strip().casefold() not in {"nan", "none", "null"}
-    ]
-    return values
-
-
-def _symbol_keys(row: dict, config: ExtConfig) -> list[str]:
-    fields = ["symbol", "code", "股票代码", "代码"]
-    for mapping in (config.symbol_map, config.code_map):
-        if isinstance(mapping, dict) and mapping.get("type") == "mapped" and mapping.get("col"):
-            fields.append(str(mapping["col"]))
-
-    keys: list[str] = []
-    for field in fields:
-        raw = row.get(field)
-        if raw is None:
-            continue
-        text = str(raw).strip().upper()
-        if not text:
-            continue
-        keys.append(text)
-        if "." in text:
-            keys.append(text.split(".", 1)[0])
-    return keys
-
-
 def _leader_sort_key(row: dict) -> float:
     """领涨股排序键: 缺涨跌幅的成分股排最后。
 
@@ -286,24 +181,23 @@ def _dimension_rank(rows: list[dict], repo, kind: str, limit: int = 5, level: in
         quote_map[symbol] = row
         quote_map[symbol.split(".", 1)[0]] = row
 
-    store = ExtConfigStore(repo.store.data_dir)
+    data_dir = repo.store.data_dir
     groups: dict[str, dict[str, dict]] = {}
-    group_source: dict[str, str] = {}  # 组名 → 首个命中的扩展字段 "configId.field" (看板成分股弹窗用)
-    for config in store.load_all():
-        field = _dimension_field(config, kind)
-        if not field:
-            continue
-        source_field = f"{config.id}.{field}"
-        for ext_row in _read_ext_rows(repo.store.data_dir, config, field):
+    group_source: dict[str, str] = {}  # 组名 → 生效扩展字段 "configId.field" (看板成分股弹窗用)
+    # 概念/行业各只认统一解析出的生效表 (不再遍历合并所有扩展表)
+    source = resolve_dimension_source(data_dir, kind)
+    if source is not None:
+        source_field = f"{source.config.id}.{source.field}"
+        for ext_row in load_dimension_rows(data_dir, source):
             quote = None
-            for key in _symbol_keys(ext_row, config):
+            for key in _symbol_keys(ext_row, source.config):
                 quote = quote_map.get(key)
                 if quote:
                     break
             if not quote:
                 continue
             symbol = str(quote.get("symbol") or "")
-            for value in _dimension_values(ext_row.get(field)):
+            for value in _dimension_values(ext_row.get(source.field)):
                 # 行业按 "-" 拆分级: "银行-银行-股份制银行" → level=2 取"银行"(二级)
                 if level is not None and "-" in value:
                     parts = value.split("-")

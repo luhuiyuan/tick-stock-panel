@@ -5608,6 +5608,15 @@ export const api = {
   extDataList: () =>
     request<{ items: ExtDataConfig[] }>('/api/ext-data'),
 
+  extDimensionSources: () =>
+    request<DimensionSources>('/api/ext-data/dimension-sources'),
+
+  extSetDimensionSource: (kind: 'concept' | 'industry', configId: string) =>
+    request<DimensionSources>('/api/ext-data/dimension-sources', {
+      method: 'PUT',
+      body: JSON.stringify({ kind, config_id: configId }),
+    }),
+
   extDataCollectors: () =>
     request<{ items: ExtCollectorItem[] }>('/api/ext-data/collectors'),
 
@@ -5625,6 +5634,9 @@ export const api = {
     }
     return request<T>(`/api/extensions/${encodeURIComponent(extensionId)}/${cleanPath}`, init)
   },
+
+  extDataHistory: (id: string) =>
+    request<ExtDataHistoryResult>(`/api/ext-data/${encodeURIComponent(id)}/history`),
 
   extDataRows: (id: string, opts?: { date?: string; limit?: number; columns?: string[] }) => {
     const qs = new URLSearchParams()
@@ -7280,6 +7292,35 @@ export interface ExtDataConfig {
   pull?: PullConfig | null
 }
 
+export interface DimensionSourceCandidate {
+  id: string
+  label: string
+  description?: string
+  field: string
+  has_data: boolean
+  latest_sync_date?: string | null
+  preset: boolean
+}
+
+export interface DimensionSourceResolved {
+  id: string
+  label: string
+  field: string
+  reason: 'explicit' | 'auto'
+  has_data: boolean
+  latest_sync_date?: string | null
+}
+
+export interface DimensionSourceState {
+  kind: 'concept' | 'industry'
+  selected: string
+  resolved: DimensionSourceResolved | null
+  candidates: DimensionSourceCandidate[]
+  warning?: string | null
+}
+
+export type DimensionSources = Record<'concept' | 'industry', DimensionSourceState>
+
 export interface ExtDataConfigPreview {
   id: string
   label: string
@@ -7292,6 +7333,15 @@ export interface ExtDataConfigPreview {
   pull_url?: string | null
   pull_method?: string | null
   warnings: string[]
+}
+
+export interface ExtDataHistoryResult {
+  id: string
+  label: string
+  mode: 'snapshot' | 'timeseries'
+  /** 可用历史日期 (倒序 YYYY-MM-DD): 快照表为 history 归档, 时序表为分区 */
+  dates: string[]
+  current: string | null
 }
 
 export interface ExtDataRowsResult {
