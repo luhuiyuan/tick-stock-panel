@@ -21,6 +21,7 @@ from datetime import date as _date
 from datetime import datetime
 from pathlib import Path
 
+from app.etf_rules import etf_rules
 from app.market_time import cn_now
 from app.services.fs_utils import atomic_write_text
 from app.strategy import paper
@@ -138,7 +139,9 @@ def _matches(rule: dict, ev: dict) -> bool:
     return ev.get("rule_id") == rule["match_id"]
 
 
-def _in_cooldown(data_dir: Path, rule: dict, symbol: str, cooldown_days: int, account_id: str) -> bool:
+def _in_cooldown(
+    data_dir: Path, rule: dict, symbol: str, cooldown_days: int, account_id: str, *, etf_exit: bool = False,
+) -> bool:
     """同规则同 symbol 最近一次自动下单是否仍在冷却期 (按日历日, 含当日)。"""
     if cooldown_days <= 0:
         return False
@@ -147,6 +150,8 @@ def _in_cooldown(data_dir: Path, rule: dict, symbol: str, cooldown_days: int, ac
     for order in paper.load_orders(data_dir, account_id):
         if order.get("source") != prefix or order.get("symbol") != symbol:
             continue
+        if etf_exit and order.get("side") == "buy":
+            continue  # 同一自动规则的买入冷却不能压掉 ETF 出场信号
         try:
             created = _date.fromisoformat(order["created_at"][:10])
         except (KeyError, ValueError):
@@ -327,7 +332,7 @@ def on_rule_events(data_dir: Path, events: list[dict], account_id: str = paper.D
     """监控事件 → 自动下单。返回本次创建的订单列表 (被拒订单只记日志)。
 
     触发条件: 事件带 symbol 与价格、有规则匹配、未冷却; 下单复用 paper.create_order
-    (冻结/资金/T+1/涨跌停等校验自动生效), ref_price 用事件价格 (当前快照价)。
+    (冻结/资金/可卖数量/涨跌停等校验自动生效), ref_price 用事件价格 (当前快照价)。
     买入信号受 max_positions 约束 (对齐回测口径): 已持仓 + 待成交买单的标的数
     达到上限后, 新标的开仓被跳过; 已持仓标的加仓与卖出信号不受限。
     """
@@ -341,6 +346,9 @@ def on_rule_events(data_dir: Path, events: list[dict], account_id: str = paper.D
         # 同一批事件内复用快照, 由 create_order 后的持仓变化反映 (循环内重取)
         for ev in events:
             symbol = (ev.get("symbol") or "").strip()
+            asset_type = ev.get("asset_type")
+            if asset_type not in (None, "stock", "etf"):
+                continue
             price = ev.get("price")
             if not symbol or price is None or price <= 0:
                 continue
@@ -354,7 +362,13 @@ def on_rule_events(data_dir: Path, events: list[dict], account_id: str = paper.D
                 if side == "sell" and is_overnight_strategy(rule):
                     # 卖出由次日 9:30–10:00 的卖出计划执行，不跟出场信号再卖一次。
                     continue
-                if _in_cooldown(data_dir, rule, symbol, int(rule.get("cooldown_days", 0)), account_id):
+                if _in_cooldown(
+                    data_dir, rule, symbol, int(rule.get("cooldown_days", 0)), account_id,
+                    etf_exit=(
+                        side == "sell" and asset_type == "etf" and rule.get("side") == "auto"
+                        and etf_rules(data_dir).resolve(symbol, cn_now().date()).sell_lag_sessions == 0
+                    ),
+                ):
                     continue
                 if side == "buy":
                     max_positions = int(rule.get("max_positions", 0))
@@ -387,7 +401,8 @@ def on_rule_events(data_dir: Path, events: list[dict], account_id: str = paper.D
                         if held is None:
                             continue
                         available, pending_sell = held
-                        qty = min(qty, paper.normalize_qty(available - pending_sell))
+                        remaining = available - pending_sell
+                        qty = min(qty, remaining if asset_type == "etf" else paper.normalize_qty(remaining))
                 if qty <= 0:
                     logger.info("paper auto %s: %s 金额不足以一手 (价 %s)", rule["name"], symbol, price)
                     continue
@@ -402,6 +417,7 @@ def on_rule_events(data_dir: Path, events: list[dict], account_id: str = paper.D
                     account_id=account_id,
                     qty=qty,
                     order_type=order_type,
+                    asset_type=asset_type,
                     ref_price=float(price),
                     source=f"auto:{rule['id']}",
                     exit_policy=exit_policy,
@@ -454,6 +470,6 @@ def auto_order_events(created: list[dict], account_id: str = paper.DEFAULT_ACCOU
             "side": o["side"],
             "qty": o["qty"],
             "account_id": account_id,
-            "message": f"自动跟单触发{side_label}下单 ({type_label}) {o['qty']}股",
+            "message": f"模拟盘自动跟单触发{side_label}下单 ({type_label}) {o['qty']}{'份' if o.get('asset_type') == 'etf' else '股'}",
         })
     return events

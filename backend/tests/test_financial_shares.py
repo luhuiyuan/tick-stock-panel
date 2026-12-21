@@ -59,10 +59,14 @@ def test_share_sync_requests_full_history_and_preserves_earlier_announcements(tm
         })
 
     monkeypatch.setattr(financial_sync, "_fetch_table", fake_fetch)
-    assert financial_sync.sync_shares(tmp_path, CapabilitySet()) == 4
+    rows = financial_sync.sync_shares(tmp_path, CapabilitySet())
+
+    # 股本必须拉完整历史并与已有公告日记录合并，不能只补最新期覆盖历史。
+    assert rows == 4
     assert calls == [(["600000.SH", "000001.SZ"], False)]
-    stored = pl.read_parquet(path)
-    assert stored.filter(pl.col("symbol") == "600000.SH")["float_shares"].to_list() == [10.0, 11.0]
+    stored = pl.read_parquet(path).sort(["symbol", "period_end"])
+    assert stored.filter(pl.col("symbol") == "600000.SH")["float_shares"].sort().to_list() == [10.0, 11.0]
+    assert stored.filter(pl.col("symbol") == "000001.SZ")["float_shares"].to_list() == [20.0, 21.0]
 
 
 def test_custom_financial_provider_receives_shares_contract(monkeypatch):
