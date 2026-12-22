@@ -1,0 +1,11 @@
+{
+  "id": "uf_p118_ma50",
+  "label": "P118 50日均线",
+  "formula": "ts_mean(close, 50)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P118",
+  "direction": "none"
+}

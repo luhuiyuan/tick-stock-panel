@@ -1,0 +1,37 @@
+{
+  "id": "p123_reversal_yang",
+  "name": "P123 支撑位转强阳线确认",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

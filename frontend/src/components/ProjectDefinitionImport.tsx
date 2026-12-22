@@ -4,7 +4,8 @@ import { Modal } from '@/components/Modal'
 import { api, type ProjectDefinitionEntry } from '@/lib/api'
 import { refreshResourceQueries } from '@/lib/importCenter'
 
-type Kind = 'factor' | 'signal'
+type Kind = 'factor' | 'signal' | 'strategy'
+const KIND_LABEL: Record<Kind, string> = { factor: '因子', signal: '信号', strategy: '策略' }
 const tabs = [
   ['available', '可导入'], ['reuse', '已安装'], ['conflict', '同 ID 冲突'], ['blocked', '依赖或校验未通过'],
 ] as const
@@ -19,7 +20,7 @@ const previewKey = ['project-definition-import'] as const
 export function ProjectDefinitionImport({ kind }: { kind: Kind }) {
   const [open, setOpen] = useState(false)
   return <>
-    <button type="button" className={button} onClick={() => setOpen(true)}>导入项目定义</button>
+    <button type="button" className={button} onClick={() => setOpen(true)}>导入项目{KIND_LABEL[kind]}</button>
     {open && <ImportDialog kind={kind} onClose={() => setOpen(false)} />}
   </>
 }
@@ -55,7 +56,7 @@ function ImportDialog({ kind, onClose }: { kind: Kind; onClose: () => void }) {
   return <Modal labelledBy={title} onClose={() => { if (!apply.isPending) onClose() }} closeOnBackdrop={!apply.isPending}
     panelClassName="flex max-h-[85vh] w-[92vw] max-w-2xl flex-col rounded-card border border-border bg-surface shadow-xl">
     <header className="border-b border-border p-4">
-      <h2 id={title} className="font-semibold text-foreground">导入项目{kind === 'factor' ? '因子' : '信号'}</h2>
+      <h2 id={title} className="font-semibold text-foreground">导入项目{KIND_LABEL[kind]}</h2>
       <p className="mt-1 text-xs text-secondary">从随版本发布的定义中补齐缺失项，不覆盖本机定义。</p>
     </header>
     <div className="flex flex-wrap gap-2 p-4" aria-label="定义状态">
@@ -79,6 +80,11 @@ function ImportDialog({ kind, onClose }: { kind: Kind; onClose: () => void }) {
           </label>
           {tab === 'available' && entry.required.length > 0 && <p className="mt-1 text-secondary">配套导入：{entry.required.map(key => labels.get(key) ?? key).join('、')}</p>}
           {entry.action === 'conflict' && <p className="mt-1 text-secondary">保留本机定义，不可覆盖。</p>}
+          {entry.duplicate_warnings?.map(warning => (
+            <p key={`${warning.kind}:${warning.id}`} className="mt-1 text-warning">
+              疑似与{warning.scope === 'local' ? '本机' : '项目'}定义重复：{warning.label}（{warning.id}）—— {warning.reason}
+            </p>
+          ))}
           {entry.issues.map(issue => <p key={issue} className="mt-1 text-danger">{issue}</p>)}
         </li>)}
       </ul>

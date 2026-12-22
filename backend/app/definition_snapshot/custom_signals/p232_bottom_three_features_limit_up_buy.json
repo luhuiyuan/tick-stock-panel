@@ -1,0 +1,65 @@
+{
+  "id": "p232_bottom_three_features_limit_up_buy",
+  "name": "P232 低位吸筹阳线+双针探底+倍量涨停启动买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.3,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p232_yang_count_10",
+      "op": ">=",
+      "right": 6,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p232_double_pin_5",
+      "op": ">=",
+      "right": 2,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p232_bias_ma5",
+      "op": "<=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p232_bias_ma10",
+      "op": "<=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "limit_up_price",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

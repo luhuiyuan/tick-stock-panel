@@ -1,0 +1,11 @@
+{
+  "id": "uf_p012_ma21_near_prior_high",
+  "label": "P012 MA21与前期高点接近（变盘点）",
+  "formula": "if_else(abs(ts_mean(close, 21) - ts_delay(ts_max(high, 60), 1)) / ts_delay(ts_max(high, 60), 1) <= 0.01, 1, 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P012",
+  "direction": "none"
+}

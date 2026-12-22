@@ -1,0 +1,16 @@
+{
+  "id": "p179_mid_break_exit",
+  "name": "P179 有效跌破布林中轨离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

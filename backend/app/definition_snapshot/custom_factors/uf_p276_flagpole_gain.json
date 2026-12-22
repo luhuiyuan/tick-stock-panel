@@ -1,0 +1,11 @@
+{
+  "id": "uf_p276_flagpole_gain",
+  "label": "P276 旗杆前段10日涨幅",
+  "formula": "ts_delay(close, 10) / ts_delay(close, 20) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P276",
+  "direction": "none"
+}

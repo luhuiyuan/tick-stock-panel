@@ -1,0 +1,11 @@
+{
+  "id": "uf_p043_bbi_slope_1d",
+  "label": "P043 BBI单日斜率",
+  "formula": "uf_p043_bbi - ts_delay(uf_p043_bbi, 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P043",
+  "direction": "none"
+}

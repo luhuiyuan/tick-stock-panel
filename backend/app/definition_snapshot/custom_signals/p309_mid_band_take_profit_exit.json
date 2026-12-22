@@ -1,0 +1,16 @@
+{
+  "id": "p309_mid_band_take_profit_exit",
+  "name": "P309 反弹回到布林中轨（MA20）止盈离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

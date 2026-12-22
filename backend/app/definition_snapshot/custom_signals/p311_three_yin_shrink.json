@@ -1,0 +1,58 @@
+{
+  "id": "p311_three_yin_shrink",
+  "name": "P311 首板后三连阴且收盘逐级降低、成交量递减",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 3,
+      "rightDays": 3
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:close",
+      "leftDays": 3,
+      "rightDays": 2
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:close",
+      "leftDays": 2,
+      "rightDays": 1
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "field:volume",
+      "leftDays": 3,
+      "rightDays": 2
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "field:volume",
+      "leftDays": 2,
+      "rightDays": 1
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "id": "p203_first_board_platform_breakout_buy",
+  "name": "P203 首板放量后平台缩量整理再放量突破平台高点买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p208_first_board_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 6,
+      "rightDays": 6
+    },
+    {
+      "left": "uf_p204_breakout_vol_ratio",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 6,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p276_flag_low_recent",
+      "op": ">=",
+      "right": "field:low",
+      "leftDays": 0,
+      "rightDays": 6
+    },
+    {
+      "left": "uf_p161_platform_range_5",
+      "op": "<=",
+      "right": 0.12,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p276_vol_shrink",
+      "op": "<=",
+      "right": 0.7,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p276_flag_high_recent",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p008_vol_ratio_5",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

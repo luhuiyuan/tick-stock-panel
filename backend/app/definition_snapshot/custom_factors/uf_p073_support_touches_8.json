@@ -1,0 +1,11 @@
+{
+  "id": "uf_p073_support_touches_8",
+  "label": "P073 近8日回踩MA20附近不破次数",
+  "formula": "ts_sum(if_else(low <= ts_mean(close, 20) * 1.03, if_else(close >= ts_mean(close, 20), 1, 0), 0), 8)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P073",
+  "direction": "none"
+}

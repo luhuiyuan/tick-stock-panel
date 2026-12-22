@@ -1,0 +1,16 @@
+{
+  "id": "p030_two_big_yin_exit",
+  "name": "P030 连续两日大阴线离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p030_big_yin_count_2",
+      "op": ">=",
+      "right": 2,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

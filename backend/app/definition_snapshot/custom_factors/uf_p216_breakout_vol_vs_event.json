@@ -1,0 +1,11 @@
+{
+  "id": "uf_p216_breakout_vol_vs_event",
+  "label": "P216 突破日量相对爆量分歧日量",
+  "formula": "if_else(ts_delay(volume, 5) > 0, volume / ts_delay(volume, 5), 99)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P216",
+  "direction": "none"
+}

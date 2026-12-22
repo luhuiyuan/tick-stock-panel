@@ -1,0 +1,37 @@
+{
+  "id": "p191_three_push_reversal_buy",
+  "name": "P191 三推衰竭贴支撑后看涨吞没反转买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p191_three_push_exhaust",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "open",
+      "op": "<=",
+      "right": "field:close",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 1
+    }
+  ]
+}

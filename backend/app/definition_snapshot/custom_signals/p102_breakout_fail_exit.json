@@ -1,0 +1,16 @@
+{
+  "id": "p102_breakout_fail_exit",
+  "name": "P102 收盘跌破前日最高价离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p102_prev_high_break",
+      "op": "<",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

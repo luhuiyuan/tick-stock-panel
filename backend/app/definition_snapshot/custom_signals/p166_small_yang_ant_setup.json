@@ -1,0 +1,30 @@
+{
+  "id": "p166_small_yang_ant_setup",
+  "name": "P166 沿MA5/MA10连续5日小阳",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p166_small_yang_5",
+      "op": ">=",
+      "right": 5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ma5",
+      "op": ">",
+      "right": "field:ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

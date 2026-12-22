@@ -1,0 +1,11 @@
+{
+  "id": "uf_p204_limit_count_15",
+  "label": "P204 近15日涨停天数",
+  "formula": "ts_sum(if_else(raw_close >= limit_up_price, 1, 0), 15)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P204",
+  "direction": "none"
+}

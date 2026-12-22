@@ -1,0 +1,11 @@
+{
+  "id": "uf_p276_flag_range_ratio",
+  "label": "P276 旗形后段振幅相对前段",
+  "formula": "(uf_p276_flag_high_recent - uf_p276_flag_low_recent) / (uf_p276_flag_high_prev - uf_p276_flag_low_prev)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P276",
+  "direction": "none"
+}

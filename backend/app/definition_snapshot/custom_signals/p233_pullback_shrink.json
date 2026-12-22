@@ -1,0 +1,23 @@
+{
+  "id": "p233_pullback_shrink",
+  "name": "P233 缩量回调",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "change_pct",
+      "op": "<",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

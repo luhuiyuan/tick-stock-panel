@@ -1,0 +1,37 @@
+{
+  "id": "p055_pullback_buy_d3",
+  "name": "P055 大阳线后3日回踩底部缩量",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:low",
+      "leftDays": 0,
+      "rightDays": 3
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:low",
+      "leftDays": 0,
+      "rightDays": 3
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:volume",
+      "leftDays": 0,
+      "rightDays": 3
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

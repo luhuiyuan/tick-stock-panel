@@ -1,0 +1,44 @@
+{
+  "id": "p276_descending_flag_setup",
+  "name": "P276 急涨后下降旗形缩量且通道下移",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p276_flagpole_gain",
+      "op": ">=",
+      "right": 0.15,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p276_flag_high_recent",
+      "op": "<",
+      "right": "field:uf_p276_flag_high_prev",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p276_flag_low_recent",
+      "op": "<",
+      "right": "field:uf_p276_flag_low_prev",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p276_flag_range_ratio",
+      "op": "<=",
+      "right": 0.9,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p276_vol_shrink",
+      "op": "<=",
+      "right": 0.8,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

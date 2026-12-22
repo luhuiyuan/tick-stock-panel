@@ -32,6 +32,17 @@ def list_definitions(request: Request) -> dict:
     return {"items": defs.catalog(_data_dir(request))}
 
 
+@router.get("/diagnostics")
+def definition_diagnostics(request: Request) -> dict:
+    """定义加载诊断: 信号/因子/策略的已加载数与失败/跳过明细。"""
+    from app.services.definition_health import collect_definition_diagnostics
+
+    return collect_definition_diagnostics(
+        _data_dir(request),
+        getattr(request.app.state, "strategy_engine", None),
+    )
+
+
 @router.post("/smoke")
 def smoke_definition(req: SmokeRequest) -> dict:
     """导入冒烟: 返回 ok/issues/dependencies/warmup_bars, 不落盘。"""
@@ -131,7 +142,7 @@ async def apply_resources(request: Request, files: list[UploadFile] = _RESOURCE_
 
 
 class ProjectDefinitionsRequest(BaseModel):
-    kind: Literal["signal", "factor"]
+    kind: Literal["signal", "factor", "strategy"]
     ids: list[str] = Field(min_length=1, max_length=2000)
     revision: str
 
@@ -148,23 +159,15 @@ def inspect_project_definitions() -> dict:
 def apply_project_definitions(request: Request, body: ProjectDefinitionsRequest) -> dict:
     try:
         return resource_bundle.apply_project_definitions(
-            body.kind, body.ids, body.revision, refresh=lambda: refresh_resource_state(request),
+            body.kind, body.ids, body.revision,
+            refresh=lambda: refresh_resource_state(request),
+            engine=getattr(request.app.state, "strategy_engine", None),
         )
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def refresh_resource_state(request: Request) -> None:
-    from app.indicators.pipeline import invalidate_custom_signals
-    from app.services import strategy_cache
-    from app.strategy import custom_signals
+    from app.services.definition_runtime import refresh_definition_runtime
 
-    custom_signals.invalidate_intraday_cache()
-    invalidate_custom_signals()
-    strategy_cache.clear_cache(_data_dir(request))
-    repo = getattr(request.app.state, "repo", None)
-    if repo is not None and hasattr(repo, "clear_cache"):
-        repo.clear_cache()
-    monitor = getattr(request.app.state, "monitor_engine", None)
-    if monitor is not None:
-        monitor.invalidate_strategy_state()
+    refresh_definition_runtime(request)

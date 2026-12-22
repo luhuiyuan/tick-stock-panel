@@ -1,0 +1,11 @@
+{
+  "id": "uf_p130_first_adjust_vol_ratio",
+  "label": "P130 调整首日量相对近10日最大量",
+  "formula": "ts_delay(volume, 9) / ts_max(volume, 10)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P130",
+  "direction": "none"
+}

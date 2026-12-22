@@ -1,0 +1,65 @@
+{
+  "id": "p062_limit_shrink_doji_breakout_buy",
+  "name": "P062 涨停后缩量十字星、次日放量收上影线高点买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "limit_up_price",
+      "op": ">",
+      "right": 0,
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "uf_p062_doji_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "high",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "low",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": "<=",
+      "right": 0.8,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">",
+      "right": 1.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "id": "p055_big_yang",
+  "name": "P055 放量大阳线",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.06,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

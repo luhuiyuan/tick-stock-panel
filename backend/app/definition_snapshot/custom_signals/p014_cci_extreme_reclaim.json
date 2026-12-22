@@ -1,0 +1,30 @@
+{
+  "id": "p014_cci_extreme_reclaim",
+  "name": "P014 CCI从-100下方回升并收阳",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p014_cci_14",
+      "op": "<",
+      "right": -100,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p014_cci_14",
+      "op": ">",
+      "right": -100,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

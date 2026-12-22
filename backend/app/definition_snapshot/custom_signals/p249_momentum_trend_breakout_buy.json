@@ -1,0 +1,58 @@
+{
+  "id": "p249_momentum_trend_breakout_buy",
+  "name": "P249 斜率陡+强阳多+FVG+放量突破平台买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p158_ma20_slope_10",
+      "op": ">=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ma20",
+      "op": ">",
+      "right": "field:ma60",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p249_strong_candle_count_10",
+      "op": ">=",
+      "right": 2,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p249_fvg_count_10",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p204_platform_high",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p324_body_ratio",
+      "op": ">=",
+      "right": 0.6,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

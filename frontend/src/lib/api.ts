@@ -2946,13 +2946,33 @@ export interface ResourceTransferPreview {
   counts: Record<string, number>
   revision: string
 }
+export interface DefinitionDuplicateItem {
+  id: string
+  label: string
+  scope?: string
+}
+export interface DefinitionDuplicateGroup {
+  kind?: ResourceKind
+  fingerprint: string
+  reason: string
+  items: DefinitionDuplicateItem[]
+}
+export interface DefinitionDuplicateWarning {
+  kind: ResourceKind
+  id: string
+  label: string
+  reason: string
+  scope?: string
+}
 export interface ProjectDefinitionEntry extends ResourceTransferEntry {
   detail?: string | null
   required: string[]
+  duplicate_warnings?: DefinitionDuplicateWarning[]
 }
 export interface ProjectDefinitionPreview {
   entries: ProjectDefinitionEntry[]
   revision: string
+  duplicates?: Record<'signal' | 'factor' | 'strategy', DefinitionDuplicateGroup[]>
 }
 export interface ResourceTransferResult {
   imported: number
@@ -2969,6 +2989,28 @@ export interface DefinitionSmokeResult {
   issues: { code: string; message: string }[]
   dependencies: string[]
   warmup_bars: number | null
+}
+
+export interface DefinitionDiagnosticError {
+  file: string
+  path: string
+  error: string
+}
+export interface DefinitionDiagnostics {
+  ok: boolean
+  total_errors: number
+  total_duplicates?: number
+  counts: { signal: number; factor: number; strategy: number }
+  errors: {
+    signal: DefinitionDiagnosticError[]
+    factor: DefinitionDiagnosticError[]
+    strategy: DefinitionDiagnosticError[]
+  }
+  duplicates?: {
+    signal: DefinitionDuplicateGroup[]
+    factor: DefinitionDuplicateGroup[]
+    strategy: DefinitionDuplicateGroup[]
+  }
 }
 
 export interface ConfigBackupApplyResult {
@@ -4658,7 +4700,7 @@ export const api = {
   screenerTradingDates: (assetType: 'stock' | 'etf') =>
     request<{ available_dates: string[]; holiday_dates: string[] }>(`/api/screener/trading-dates?asset_type=${assetType}`, { quiet: true }),
   // timeframe='all' 时不传参数 → 后端不过滤周期, 返回日线+分钟合并列表
-  screenerStrategies: async (assetType?: 'stock' | 'etf' | 'index', timeframe: '1d' | '1m' | 'all' = '1d') => {
+  screenerStrategies: async (assetType?: 'stock' | 'etf' | 'index', timeframe: '1d' | '1m' | '1w' | '1M' | 'all' = '1d') => {
     const data = await request<{
       strategies: StrategyDetail[]
       load_errors?: StrategyLoadError[]
@@ -4672,7 +4714,7 @@ export const api = {
     request<{ values: Record<string, Record<string, unknown>> }>('/api/screener/result-ext', {
       method: 'POST', body: JSON.stringify({ symbols, as_of: asOf, ext_columns: extColumns }), quiet: true,
     }),
-  screenerRunPreset: (strategy_id: string, pool?: string[], asOf?: string, extColumns?: string, assetType: 'stock' | 'etf' = 'stock', timeframe: '1d' | '1m' = '1d', ensure = false) =>
+  screenerRunPreset: (strategy_id: string, pool?: string[], asOf?: string, extColumns?: string, assetType: 'stock' | 'etf' = 'stock', timeframe: '1d' | '1m' | '1w' | '1M' = '1d', ensure = false) =>
     request<ScreenerResult>('/api/screener/run_preset', {
       method: 'POST',
       timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS,
@@ -4684,7 +4726,7 @@ export const api = {
       timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS,
       body: JSON.stringify({ conditions, order_by: orderBy, limit, pool, ext_columns: extColumns || null, asset_type: assetType }),
     }),
-  screenerRunAll: (asOf?: string, strategyIds?: string[], assetType: 'stock' | 'etf' = 'stock', timeframe: '1d' | '1m' = '1d', ensure = false) =>
+  screenerRunAll: (asOf?: string, strategyIds?: string[], assetType: 'stock' | 'etf' = 'stock', timeframe: '1d' | '1m' | '1w' | '1M' = '1d', ensure = false) =>
     request<ScreenerRunAllSummary>(
       '/api/screener/run_all', { method: 'POST', timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS, body: JSON.stringify({ as_of: asOf ?? null, strategy_ids: strategyIds ?? null, asset_type: assetType, timeframe, summary_only: true, ensure }) },
     ),
@@ -5797,13 +5839,16 @@ export const api = {
 
   projectDefinitions: (signal?: AbortSignal) =>
     request<ProjectDefinitionPreview>('/api/definitions/resources/project', { signal, quiet: true }),
-  projectDefinitionsApply: (kind: 'factor' | 'signal', ids: string[], revision: string) =>
+  projectDefinitionsApply: (kind: 'factor' | 'signal' | 'strategy', ids: string[], revision: string) =>
     request<ResourceTransferResult>('/api/definitions/resources/project', {
       method: 'POST', body: JSON.stringify({ kind, ids, revision }), quiet: true,
     }),
 
   definitionsList: () =>
     request<{ items: DefinitionsCatalogItem[] }>('/api/definitions'),
+
+  definitionDiagnostics: (signal?: AbortSignal) =>
+    request<DefinitionDiagnostics>('/api/definitions/diagnostics', { signal, quiet: true }),
 
   /** 逐条冒烟: 按 id 复检已存定义 (definition 与 id 二选一) */
   definitionsSmoke: (kind: 'signal' | 'factor', id: string) =>
@@ -6320,7 +6365,7 @@ export const api = {
   },
 
   // ===== Strategy Engine =====
-  strategyList: (assetType?: 'stock' | 'etf', timeframe: '1d' | '1m' | 'all' = '1d', includeResearch = false) => {
+  strategyList: (assetType?: 'stock' | 'etf', timeframe: '1d' | '1m' | '1w' | '1M' | 'all' = '1d', includeResearch = false) => {
     const params = new URLSearchParams()
     if (assetType) params.set('asset_type', assetType)
     if (timeframe && timeframe !== 'all') params.set('timeframe', timeframe)

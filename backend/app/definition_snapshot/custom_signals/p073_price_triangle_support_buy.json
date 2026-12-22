@@ -1,0 +1,22 @@
+{
+  "id": "p073_price_triangle_support_buy",
+  "name": "P073 价托支撑确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p073_price_triangle_setup",
+        "days": 0
+      },
+      {
+        "ref": "p073_rebound_volume_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

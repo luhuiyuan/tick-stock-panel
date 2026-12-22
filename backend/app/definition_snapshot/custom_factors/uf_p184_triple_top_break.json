@@ -1,0 +1,11 @@
+{
+  "id": "uf_p184_triple_top_break",
+  "label": "P184 三重顶（60日内≥3个2%内等高摆动高点）且收盘跌破颈线",
+  "formula": "high = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nclose = ctx.col(\"close\")\nwin_high = high.rolling_max(window_size=11).over(\"symbol\")\nwin_low = low.rolling_min(window_size=11).over(\"symbol\")\namp = (win_high - win_low) / win_low\nsh_flag = ((high.shift(5).over(\"symbol\") >= win_high) & (amp >= 0.03))\nsh_price = pl.when(sh_flag).then(high.shift(5).over(\"symbol\")).otherwise(None).forward_fill().over(\"symbol\")\ncount_sh = sh_flag.cast(pl.Int8).rolling_sum(window_size=60).over(\"symbol\")\nhi_max = sh_price.rolling_max(window_size=60).over(\"symbol\")\nhi_min = sh_price.rolling_min(window_size=60).over(\"symbol\")\nequal_highs = (hi_max / hi_min - 1) <= 0.02\nsl_flag = ((low.shift(5).over(\"symbol\") <= win_low) & (amp >= 0.03))\nsl_price = pl.when(sl_flag).then(low.shift(5).over(\"symbol\")).otherwise(None).forward_fill().over(\"symbol\")\nneckline = sl_price.rolling_min(window_size=60).over(\"symbol\")\npl.when((count_sh >= 3) & equal_highs & (close < neckline)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P184",
+  "direction": "none"
+}

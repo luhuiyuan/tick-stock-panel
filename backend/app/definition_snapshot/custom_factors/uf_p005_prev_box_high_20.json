@@ -1,0 +1,11 @@
+{
+  "id": "uf_p005_prev_box_high_20",
+  "label": "P005 前20日箱体上沿",
+  "formula": "ts_delay(ts_max(high, 20), 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P005",
+  "direction": "none"
+}

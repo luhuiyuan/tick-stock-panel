@@ -1,0 +1,39 @@
+{
+  "id": "p020_water_resonance_buy",
+  "name": "P020 水上二次起爆买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "s_dif_above_dea",
+        "days": 0
+      },
+      {
+        "op": "not",
+        "args": [
+          {
+            "ref": "s_dif_above_dea",
+            "days": 1
+          }
+        ]
+      },
+      {
+        "ref": "p020_macd_bull_above_zero",
+        "days": 0
+      },
+      {
+        "ref": "p020_above_ma60",
+        "days": 0
+      },
+      {
+        "ref": "p020_volume_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

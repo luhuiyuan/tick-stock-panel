@@ -1,0 +1,37 @@
+{
+  "id": "p038_descending_wedge_setup",
+  "name": "P038 高低点下移且上轨更陡、振幅收敛的下降楔形",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p038_upper_drop_ratio",
+      "op": ">",
+      "right": "field:uf_p038_lower_drop_ratio",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p038_lower_drop_ratio",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p038_upper_drop_ratio",
+      "op": ">",
+      "right": 0.02,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p038_range_ratio",
+      "op": "<=",
+      "right": 0.85,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

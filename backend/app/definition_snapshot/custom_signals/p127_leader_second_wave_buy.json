@@ -1,0 +1,44 @@
+{
+  "id": "p127_leader_second_wave_buy",
+  "name": "P127 涨停断板前后三日巨量、次日回踩MA5不破、再收≥5%阳线买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 3,
+      "rightDays": 3
+    },
+    {
+      "left": "raw_close",
+      "op": "<",
+      "right": "field:limit_up_price",
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "uf_p127_volume_ratio_min_3",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p127_pullback_ma5_hold",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p127_yang_gain5",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

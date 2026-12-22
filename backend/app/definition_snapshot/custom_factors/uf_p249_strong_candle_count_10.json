@@ -1,0 +1,11 @@
+{
+  "id": "uf_p249_strong_candle_count_10",
+  "label": "P249 近10日强趋势阳线数（实体≥3%且实体占振幅≥60%）",
+  "formula": "op = ctx.col(\"open\")\ncl = ctx.col(\"close\")\nhigh = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nbody_pct = (cl - op) / op\nratio = pl.when(high > low).then((cl - op) / (high - low)).otherwise(0.0)\nstrong = (cl > op) & (body_pct >= 0.03) & (ratio >= 0.6)\nstrong.cast(pl.Int8).rolling_sum(window_size=10).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P249",
+  "direction": "none"
+}

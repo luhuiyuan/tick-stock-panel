@@ -1,0 +1,22 @@
+{
+  "id": "p139_macd_ma10_buy",
+  "name": "P139 MACD零上金叉且站上MA10买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p139_macd_golden_above_zero",
+        "days": 0
+      },
+      {
+        "ref": "p139_ma10_above",
+        "days": 0
+      }
+    ]
+  }
+}

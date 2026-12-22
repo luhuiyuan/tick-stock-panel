@@ -1,0 +1,38 @@
+{
+  "id": "p156_triple_filter_buy",
+  "name": "P156 均线MACD量能三重过滤买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p020_above_ma60",
+        "days": 0
+      },
+      {
+        "ref": "p156_ma60_rising",
+        "days": 0
+      },
+      {
+        "ref": "p150_pullback_ma20",
+        "days": 0
+      },
+      {
+        "ref": "p022_macd_golden",
+        "days": 0
+      },
+      {
+        "ref": "p020_macd_bull_above_zero",
+        "days": 0
+      },
+      {
+        "ref": "p156_volume_expand",
+        "days": 0
+      }
+    ]
+  }
+}

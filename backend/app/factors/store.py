@@ -34,6 +34,11 @@ STATUSES = frozenset({"draft", "active", "watch", "retired"})
 _STORE = JsonDefinitionStore("user_data/custom_factors", label="custom factor")
 
 
+def load_all_with_errors(data_dir: Path) -> tuple[list[dict], list[dict]]:
+    """读取全部自定义/复合因子定义，并返回损坏文件的加载错误明细。"""
+    return _STORE.load_all_with_errors(data_dir)
+
+
 def load_all(data_dir: Path) -> list[dict]:
     """读取全部自定义/复合因子定义; 损坏文件跳过。"""
     return _STORE.load_all(data_dir)

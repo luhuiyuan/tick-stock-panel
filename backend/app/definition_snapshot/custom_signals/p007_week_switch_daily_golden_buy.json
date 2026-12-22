@@ -1,0 +1,23 @@
+{
+  "id": "p007_week_switch_daily_golden_buy",
+  "name": "P007 周线开关+日线放量金叉买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_mtf_weekly_trend_up",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p007_daily_golden_volume",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

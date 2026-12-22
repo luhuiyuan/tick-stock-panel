@@ -1,0 +1,16 @@
+{
+  "id": "p009_break_event_low_exit",
+  "name": "P009 收盘跌破倍量中大阳最低价离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p213_event_low",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

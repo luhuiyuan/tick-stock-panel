@@ -1,0 +1,44 @@
+{
+  "id": "p036_support_zone_shrink_reclaim_buy",
+  "name": "P036 支撑带多次测试后缩量止跌收阳低吸买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p036_support_touches_60",
+      "op": ">=",
+      "right": 2,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:uf_p036_support_zone_upper",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:uf_p036_prior_low_60",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p008_vol_ratio_5",
+      "op": "<=",
+      "right": 0.8,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p153_near_ma24_or_ma72",
+  "label": "P153 收盘在MA24或MA72上下5%以内",
+  "formula": "if_else(abs(close / ts_mean(close, 24) - 1) <= 0.05, 1, if_else(abs(close / ts_mean(close, 72) - 1) <= 0.05, 1, 0))",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P153",
+  "direction": "none"
+}

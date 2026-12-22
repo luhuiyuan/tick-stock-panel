@@ -1,0 +1,23 @@
+{
+  "id": "p231_above_ma250",
+  "name": "P231 股价站上向上的250日牛熊线",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p231_ma250",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p231_ma250_slope_1d",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

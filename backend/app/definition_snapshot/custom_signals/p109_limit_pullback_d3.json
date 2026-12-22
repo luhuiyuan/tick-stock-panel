@@ -1,0 +1,65 @@
+{
+  "id": "p109_limit_pullback_d3",
+  "name": "P109 涨停后3日内深快缩回踩突破",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 3,
+      "rightDays": 3
+    },
+    {
+      "left": "uf_p109_low_support_ratio_d3",
+      "op": ">=",
+      "right": 1.0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p109_vol_shrink_ratio_d3",
+      "op": "<=",
+      "right": 0.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p109_pullback_high_d3",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "field:vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

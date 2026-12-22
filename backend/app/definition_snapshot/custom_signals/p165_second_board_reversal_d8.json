@@ -1,0 +1,58 @@
+{
+  "id": "p165_second_board_reversal_d8",
+  "name": "P165 二连板后高开巨量阴、回调三新低不破首板半分位后收阳（首板8日前）",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 8,
+      "rightDays": 8
+    },
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 7,
+      "rightDays": 7
+    },
+    {
+      "left": "open",
+      "op": ">",
+      "right": "field:close",
+      "leftDays": 6,
+      "rightDays": 7
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 6,
+      "rightDays": 6
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 6,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p165_first_half_newlow_metric_d8",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

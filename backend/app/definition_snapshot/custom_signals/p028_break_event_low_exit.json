@@ -1,0 +1,16 @@
+{
+  "id": "p028_break_event_low_exit",
+  "name": "P028 收盘跌破3日前低点离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p028_event_low_3",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

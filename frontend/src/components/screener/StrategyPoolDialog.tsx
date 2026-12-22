@@ -8,6 +8,7 @@ import { Modal } from '@/components/Modal'
 import { toast } from '@/components/Toast'
 import { api, type StrategyDetail, type StrategyPoolGroup, type StrategyProfileSummary } from '@/lib/api'
 import { cn } from '@/lib/cn'
+import { strategyTimeframe, timeframeLabel } from '@/lib/strategyTimeframe'
 import { storage } from '@/lib/storage'
 import type { StrategyPool } from '@/lib/useStrategyPool'
 import { useStrategyProfiles } from '@/lib/useStrategyProfiles'
@@ -433,7 +434,7 @@ function StrategyRow({ strategy, group, addedAt, groups, checked, disabled, onTo
         <span className="min-w-0 break-words text-[13px] font-semibold leading-5" title={id}>{name}</span>
       </label>
       {source !== 'custom' && <span className={cn('shrink-0 rounded border px-1 text-[10px] leading-[18px]', SOURCE_CLS[source])}>{SOURCE_LABEL[source] ?? source}</span>}
-      <span className="shrink-0 text-[11px] leading-5 text-secondary">{strategy.timeframes?.includes('1m') ? '分钟' : '日线'}</span>
+      <span className="shrink-0 text-[11px] leading-5 text-secondary">{timeframeLabel(strategyTimeframe(strategy))}</span>
       <ProfileSummary summary={summary} onOpen={onOpenProfile} />
     </div>
     <div className="strategy-library-row-actions flex min-w-0 items-center justify-end gap-1.5">
@@ -518,7 +519,7 @@ export function StrategyPoolDialog({ pool, emptyGroups, onAdded, onClose }: Prop
   )
   const query = search.trim().toLowerCase()
   const matches = (strategy: StrategyDetail) => (activeTab === 'all' || strategy.source === activeTab)
-    && (timeframe === 'all' || (strategy.timeframes?.length ? strategy.timeframes : ['1d']).includes(timeframe))
+    && (timeframe === 'all' || strategyTimeframe(strategy) === timeframe)
     && `${strategy.name} ${strategy.id} ${strategy.description}`.toLowerCase().includes(query)
   const matchesGroup = (strategy: StrategyDetail, filter: string) => filter === 'all'
     || (filter === 'none' ? !metaMap.get(strategy.id)?.group : metaMap.get(strategy.id)?.group === filter)
@@ -690,7 +691,7 @@ export function StrategyPoolDialog({ pool, emptyGroups, onAdded, onClose }: Prop
                 <div className="strategy-library-filter-fields grid gap-2">
                   <SearchBox label="搜索策略" placeholder="搜索名称、ID 或描述" value={search} onChange={setSearch} />
                   <select aria-label="策略周期" value={timeframe} onChange={event => setTimeframe(event.target.value)} className={SELECT_CLS}>
-                    <option value="all">全部周期</option><option value="1d">日线</option><option value="1m">分钟</option>
+                    <option value="all">全部周期</option><option value="1d">日线</option><option value="1w">周线</option><option value="1M">月线</option><option value="1m">分钟</option>
                   </select>
                   <select aria-label="策略池排序" value={sort} onChange={event => changeSort(event.target.value as LibrarySort)} className={SELECT_CLS}>
                     {SORT_OPTIONS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}

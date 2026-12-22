@@ -1,0 +1,11 @@
+{
+  "id": "uf_p151_head_shoulders_neck_break",
+  "label": "P151 头肩顶（两肩价差≤2%、头部高出≥3%）收盘跌破上斜/下斜颈线",
+  "formula": "high = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nclose = ctx.col(\"close\")\nleft_high = high.shift(34).rolling_max(window_size=10).over(\"symbol\")\nneck1_low = low.shift(25).rolling_min(window_size=7).over(\"symbol\")\nhead_high = high.shift(15).rolling_max(window_size=10).over(\"symbol\")\nneck2_low = low.shift(7).rolling_min(window_size=7).over(\"symbol\")\nright_high = high.shift(5).rolling_max(window_size=5).over(\"symbol\")\nshoulder_max = pl.max_horizontal(left_high, right_high)\nshoulder_min = pl.min_horizontal(left_high, right_high)\nequal_shoulders = (shoulder_max / shoulder_min - 1) <= 0.02\nhead_prominent = (head_high / shoulder_max - 1) >= 0.03\nneck_below = (neck1_low < shoulder_min) & (neck2_low < shoulder_min)\nneckline = neck2_low + (neck2_low - neck1_low) * (10.0 / 18.0)\nbreakdown = (close < neckline) & (close.shift(1).over(\"symbol\") >= neckline.shift(1).over(\"symbol\"))\npl.when((head_high > shoulder_max) & equal_shoulders & head_prominent & neck_below & breakdown).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P151",
+  "direction": "none"
+}

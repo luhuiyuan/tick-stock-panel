@@ -1,0 +1,11 @@
+{
+  "id": "uf_p161_prior_rise_20_5",
+  "label": "P161 平台前20日起点时近5日涨幅",
+  "formula": "ts_delay(close, 5) / ts_delay(close, 25) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P161",
+  "direction": "none"
+}

@@ -1,0 +1,16 @@
+{
+  "id": "p231_break_ma250_exit",
+  "name": "P231 收盘跌破牛熊线离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p231_ma250",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

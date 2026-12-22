@@ -1,0 +1,11 @@
+{
+  "id": "uf_p030_rise7_no_limit",
+  "label": "P030 涨幅≥7%但收盘未封涨停",
+  "formula": "if_else(change_pct >= 0.07, if_else(raw_close < limit_up_price, 1, 0), 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P030",
+  "direction": "none"
+}

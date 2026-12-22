@@ -1,0 +1,44 @@
+{
+  "id": "p166_single_big_yang_hold_setup",
+  "name": "P166 放量大阳后4日不破开盘价且量缩至1/3",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.05,
+      "leftDays": 5,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 5,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 5,
+      "rightDays": 5
+    },
+    {
+      "left": "uf_p166_hold_big_open_4",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p159_shrink_ratio",
+      "op": "<=",
+      "right": 0.33,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

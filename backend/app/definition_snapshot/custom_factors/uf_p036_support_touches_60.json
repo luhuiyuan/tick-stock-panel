@@ -1,0 +1,11 @@
+{
+  "id": "uf_p036_support_touches_60",
+  "label": "P036 近60日触及前60日低点3%区内次数",
+  "formula": "ts_sum(if_else(low <= ts_delay(ts_min(low, 60), 1) * 1.03, 1, 0), 60)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P036",
+  "direction": "none"
+}

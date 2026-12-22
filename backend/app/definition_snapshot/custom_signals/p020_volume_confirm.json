@@ -1,0 +1,37 @@
+{
+  "id": "p020_volume_confirm",
+  "name": "P020 温和放量阳线确认",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "change_pct",
+      "op": ">",
+      "right": "0",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "vol_ratio_5d",
+      "op": ">=",
+      "right": "0.8",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "vol_ratio_5d",
+      "op": "<=",
+      "right": "1.8",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

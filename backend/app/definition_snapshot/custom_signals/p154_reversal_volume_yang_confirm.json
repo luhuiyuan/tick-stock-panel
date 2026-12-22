@@ -1,0 +1,37 @@
+{
+  "id": "p154_reversal_volume_yang_confirm",
+  "name": "P154 放量阳线收复前日高点并站上MA5",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.2,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

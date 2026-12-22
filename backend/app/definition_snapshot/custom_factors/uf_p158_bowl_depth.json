@@ -1,0 +1,11 @@
+{
+  "id": "uf_p158_bowl_depth",
+  "label": "P158 碗深比例",
+  "formula": "(uf_p158_rim_prior - uf_p158_bottom_prior) / uf_p158_rim_prior",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P158",
+  "direction": "none"
+}

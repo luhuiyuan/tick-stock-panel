@@ -1,0 +1,51 @@
+{
+  "id": "p169_uptrend_pullback_setup",
+  "name": "P169 近15日有涨停且上升趋势回踩MA20缩量不破",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "limit_up_price",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p204_limit_count_15",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p150_ma20_slope_1d",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_low_ma20_bias",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_low_ma20_bias",
+      "op": "<=",
+      "right": 0.02,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": "<=",
+      "right": 0.7,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

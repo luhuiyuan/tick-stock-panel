@@ -1,0 +1,11 @@
+{
+  "id": "uf_p115_ma_converge_days4",
+  "label": "P115 近4日四均线乖离≤2%天数",
+  "formula": "ts_sum(if_else(uf_p115_ma_spread4 <= 0.02, 1, 0), 4)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P115",
+  "direction": "none"
+}

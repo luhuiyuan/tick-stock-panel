@@ -1,0 +1,16 @@
+{
+  "id": "p030_no_new_high_3d_exit",
+  "name": "P030 连续3日未创新高离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p030_no_new_high_days_3",
+      "op": ">=",
+      "right": 3,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

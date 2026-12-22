@@ -1,0 +1,11 @@
+{
+  "id": "uf_p104_dif_fast",
+  "label": "P104 短线MACD DIF(6,13)",
+  "formula": "ctx.col(\"close\").ewm_mean(alpha=0.2857142857142857, adjust=False).over(\"symbol\") - ctx.col(\"close\").ewm_mean(alpha=0.14285714285714285, adjust=False).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P104",
+  "direction": "none"
+}

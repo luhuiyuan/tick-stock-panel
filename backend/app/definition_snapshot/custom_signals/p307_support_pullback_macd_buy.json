@@ -1,0 +1,65 @@
+{
+  "id": "p307_support_pullback_macd_buy",
+  "name": "P307 放量突破核心平台后缩量回踩MA20不破、MACD零轴上金叉买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p307_breakout_recent_10",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p008_vol_ratio_5",
+      "op": "<=",
+      "right": 0.8,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_dif",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_dif",
+      "op": ">",
+      "right": "field:macd_dea",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_dif",
+      "op": "<=",
+      "right": "field:macd_dea",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

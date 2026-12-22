@@ -1,0 +1,11 @@
+{
+  "id": "uf_p113_box_width",
+  "label": "P113 箱体宽度",
+  "formula": "(uf_p113_box_high_40 - uf_p113_box_low_40) / uf_p113_box_low_40",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P113",
+  "direction": "none"
+}

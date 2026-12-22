@@ -1,0 +1,11 @@
+{
+  "id": "uf_p288_bottom_pinbar_flag",
+  "label": "P288 底部缩量长下影扫10日低点后收回标记（下影≥2×实体且≥2%、收盘位于K线上方40%、低点破前10日低点后收回）",
+  "formula": "if_else(low < ts_delay(ts_min(low, 10), 1), if_else(close > ts_delay(ts_min(low, 10), 1), if_else(high > low, if_else(min(open, close) - low >= 2 * abs(close - open), if_else((min(open, close) - low) / close >= 0.02, if_else((close - low) / (high - low) >= 0.6, 1, 0), 0), 0), 0), 0), 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P288",
+  "direction": "none"
+}

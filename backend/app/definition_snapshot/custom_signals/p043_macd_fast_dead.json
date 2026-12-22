@@ -1,0 +1,23 @@
+{
+  "id": "p043_macd_fast_dead",
+  "name": "P043 快MACD死叉",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p043_macd_dif_fast",
+      "op": ">=",
+      "right": "field:uf_p043_macd_dea_fast",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p043_macd_dif_fast",
+      "op": "<",
+      "right": "field:uf_p043_macd_dea_fast",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "id": "p198_golden_pit_reversal_buy",
+  "name": "P198 放量长阴后缩量长下影止跌破低点、放量大阳反包失地买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p198_long_yin_spike",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 4,
+      "rightDays": 4
+    },
+    {
+      "left": "uf_p198_shrink_pin_count_3",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p198_low_hold",
+      "op": ">=",
+      "right": 0.97,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p198_long_yin_open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.04,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p008_vol_ratio_5",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

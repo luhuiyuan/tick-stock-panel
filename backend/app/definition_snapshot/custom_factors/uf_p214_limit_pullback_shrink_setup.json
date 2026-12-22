@@ -1,0 +1,11 @@
+{
+  "id": "uf_p214_limit_pullback_shrink_setup",
+  "label": "P214 8~15日前涨停后回调不破实体半分位且近7日缩量",
+  "formula": "cl = ctx.col(\"close\")\nop = ctx.col(\"open\")\nlow = ctx.col(\"low\")\nvol = ctx.col(\"volume\")\nraw = ctx.col(\"raw_close\")\nlu = ctx.col(\"limit_up_price\")\nis_lu = (lu > 0) & (raw >= lu)\nmid = (op + cl) / 2.0\nlast_mid = pl.when(is_lu).then(mid).otherwise(None).forward_fill().over(\"symbol\")\nlast_vol = pl.when(is_lu).then(vol).otherwise(None).forward_fill().over(\"symbol\")\nanchor_ok = is_lu.shift(8).over(\"symbol\").rolling_sum(window_size=8).over(\"symbol\") >= 1\nno_recent = is_lu.shift(1).over(\"symbol\").rolling_sum(window_size=7).over(\"symbol\") == 0\npull_low = low.shift(1).over(\"symbol\").rolling_min(window_size=7).over(\"symbol\")\nhold_half = pull_low >= last_mid\nshrink_vol = vol.shift(1).over(\"symbol\").rolling_mean(window_size=5).over(\"symbol\") <= last_vol * 0.7\nsetup = anchor_ok & no_recent & hold_half & shrink_vol & (last_mid > 0)\nsetup.cast(pl.Int8)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P214",
+  "direction": "none"
+}

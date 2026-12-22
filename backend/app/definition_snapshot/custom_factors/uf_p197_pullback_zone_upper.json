@@ -1,0 +1,11 @@
+{
+  "id": "uf_p197_pullback_zone_upper",
+  "label": "P197 布林中轨上方2%回踩关注带上沿（MA20×1.02）",
+  "formula": "ts_mean(close, 20) * 1.02",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P197",
+  "direction": "none"
+}

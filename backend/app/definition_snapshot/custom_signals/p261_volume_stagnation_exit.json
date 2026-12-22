@@ -1,0 +1,16 @@
+{
+  "id": "p261_volume_stagnation_exit",
+  "name": "P261 连续放量滞涨离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p261_volume_stagnation_count_5",
+      "op": ">=",
+      "right": 2,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

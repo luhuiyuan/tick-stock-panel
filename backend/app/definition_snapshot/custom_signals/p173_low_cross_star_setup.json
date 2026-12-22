@@ -1,0 +1,37 @@
+{
+  "id": "p173_low_cross_star_setup",
+  "name": "P173 低位十字星且上下影明显",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p173_body_ratio",
+      "op": "<=",
+      "right": 0.01,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p173_upper_shadow",
+      "op": ">=",
+      "right": 0.01,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p173_lower_shadow",
+      "op": ">=",
+      "right": 0.01,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.4,
+      "leftDays": 1,
+      "rightDays": 0
+    }
+  ]
+}

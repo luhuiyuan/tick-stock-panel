@@ -1,0 +1,16 @@
+{
+  "id": "p293_prior_five_yang",
+  "name": "P293 异动线前连续5根阳线",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p293_yang5_prior",
+      "op": ">=",
+      "right": 5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

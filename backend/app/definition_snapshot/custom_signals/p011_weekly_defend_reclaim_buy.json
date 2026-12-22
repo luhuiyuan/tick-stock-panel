@@ -1,0 +1,16 @@
+{
+  "id": "p011_weekly_defend_reclaim_buy",
+  "name": "P011 周线防守买点：4周站稳10周线且量温和递增",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p011_weekly_defend_reclaim",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

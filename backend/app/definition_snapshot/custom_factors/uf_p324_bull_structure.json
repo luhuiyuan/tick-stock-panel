@@ -1,0 +1,11 @@
+{
+  "id": "uf_p324_bull_structure",
+  "label": "P324 近10日高点抬升且低点抬升（HH+HL多头结构）",
+  "formula": "high = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nhh = high.rolling_max(window_size=10).over(\"symbol\") > high.shift(10).over(\"symbol\").rolling_max(window_size=10).over(\"symbol\")\nhl = low.rolling_min(window_size=10).over(\"symbol\") > low.shift(10).over(\"symbol\").rolling_min(window_size=10).over(\"symbol\")\n(hh & hl).cast(pl.Int8)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P324",
+  "direction": "none"
+}

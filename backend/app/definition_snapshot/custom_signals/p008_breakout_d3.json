@@ -1,0 +1,58 @@
+{
+  "id": "p008_breakout_d3",
+  "name": "P008 光头阴后3日突破高点",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p008_open_high_gap",
+      "op": "<=",
+      "right": 0.002,
+      "leftDays": 3,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p008_open_gap",
+      "op": ">=",
+      "right": 0.05,
+      "leftDays": 3,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 3,
+      "rightDays": 3
+    },
+    {
+      "left": "uf_p008_vol_ratio_5",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 3,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 3
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "field:vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

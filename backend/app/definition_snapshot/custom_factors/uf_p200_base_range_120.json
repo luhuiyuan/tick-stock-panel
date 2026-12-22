@@ -1,0 +1,11 @@
+{
+  "id": "uf_p200_base_range_120",
+  "label": "P200 近120日箱体振幅（最高-最低）/最低",
+  "formula": "(ts_max(high, 120) - ts_min(low, 120)) / ts_min(low, 120)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P200",
+  "direction": "none"
+}

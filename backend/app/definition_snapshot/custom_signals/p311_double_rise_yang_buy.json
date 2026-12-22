@@ -1,0 +1,30 @@
+{
+  "id": "p311_double_rise_yang_buy",
+  "name": "P311 双升阳线：阳线收盘高于最后阴线最高价且量大于阴线量",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "field:volume",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

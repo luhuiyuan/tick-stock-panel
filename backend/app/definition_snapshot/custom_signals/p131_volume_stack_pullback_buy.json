@@ -1,0 +1,16 @@
+{
+  "id": "p131_volume_stack_pullback_buy",
+  "name": "P131 周线堆量回踩5周线买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p131_volume_stack_pullback",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

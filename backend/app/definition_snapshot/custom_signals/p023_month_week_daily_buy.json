@@ -1,0 +1,30 @@
+{
+  "id": "p023_month_week_daily_buy",
+  "name": "P023 月线有空间+周线向上+日线回踩企稳买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_mtf_monthly_space_open",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_mtf_weekly_trend_up",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p069_daily_pullback_confirm",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

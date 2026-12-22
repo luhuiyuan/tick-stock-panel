@@ -1,0 +1,11 @@
+{
+  "id": "uf_p190_pivot_breakout_recent",
+  "label": "P190 近10日是否收盘突破已确认摆动高点（仅用当前及历史）",
+  "formula": "cl = ctx.col(\"close\")\nprev = cl.shift(1).over(\"symbol\")\nprev2 = cl.shift(2).over(\"symbol\")\nis_ph_prev = (prev > prev2) & (prev > cl)\nval = pl.when(is_ph_prev).then(prev).otherwise(None)\nph = val.forward_fill().over(\"symbol\").fill_null(0.0)\nbreakout = (cl > ph) & (cl.shift(1).over(\"symbol\") <= ph.shift(1).over(\"symbol\"))\nbreakout.cast(pl.Int8).rolling_max(window_size=10).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P190",
+  "direction": "none"
+}

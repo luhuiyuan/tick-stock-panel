@@ -1,0 +1,22 @@
+{
+  "id": "p028_low_stack_volume_buy",
+  "name": "P028 低位堆量抢筹回踩后再放量买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p028_stack_volume_pullback_setup",
+        "days": 0
+      },
+      {
+        "ref": "p028_relaunch_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

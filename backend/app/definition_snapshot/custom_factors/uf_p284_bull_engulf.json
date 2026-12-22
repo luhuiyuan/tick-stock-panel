@@ -1,0 +1,11 @@
+{
+  "id": "uf_p284_bull_engulf",
+  "label": "P284 看涨吞没（今日阳线实体吞没昨日阴线实体）",
+  "formula": "op = ctx.col(\"open\")\ncl = ctx.col(\"close\")\np_op = op.shift(1).over(\"symbol\")\np_cl = cl.shift(1).over(\"symbol\")\n((cl > op) & (p_cl < p_op) & (op <= p_cl) & (cl > p_op)).cast(pl.Int8)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P284",
+  "direction": "none"
+}

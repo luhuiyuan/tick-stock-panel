@@ -481,6 +481,9 @@ class BacktestEngine:
             df = attach_fundamental_factors(df, financials, fundamental_names)
         matrix_native = feature_plan.execution_backend == "matrix_native"
         if not matrix_native:
+            if any(str(name).startswith("uf_mtf_") for name in feature_plan.required_features):
+                from app.services.timeframe_data import attach_higher_timeframe_features
+                df = attach_higher_timeframe_features(df)
             df = compute_indicators(df, needed=set(feature_plan.indicator_columns))
             df = compute_signals(
                 df,

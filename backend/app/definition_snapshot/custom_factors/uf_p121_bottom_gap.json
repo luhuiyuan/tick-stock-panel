@@ -1,0 +1,11 @@
+{
+  "id": "uf_p121_bottom_gap",
+  "label": "P121 两底接近度（第二低/第一低-1绝对值）",
+  "formula": "abs(ts_delay(ts_min(low, 7), 1) / ts_delay(ts_min(low, 13), 8) - 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P121",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_mtf_weekly_trend_up",
+  "label": "跨周期：上一完整周均线多头排列且MA5/MA20向上",
+  "formula": "w_ma5 = ctx.col(\"w_ma5\")\nw_ma10 = ctx.col(\"w_ma10\")\nw_ma20 = ctx.col(\"w_ma20\")\nw_ma5_up = ctx.col(\"w_ma5_up\")\nw_ma20_up = ctx.col(\"w_ma20_up\")\ntrend = (w_ma5 > w_ma10) & (w_ma10 > w_ma20) & w_ma5_up & w_ma20_up\npl.when(trend.fill_null(False)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 跨周期",
+  "direction": "none"
+}

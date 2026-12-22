@@ -1,0 +1,51 @@
+{
+  "id": "p282_trend_support_hammer_buy",
+  "name": "P282 多头结构回踩关键支撑带出现锤子线买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p324_bull_structure",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p282_support_level",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:uf_p282_support_upper",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:uf_p282_support_level",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p282_hammer",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma60",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

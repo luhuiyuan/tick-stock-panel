@@ -1,0 +1,22 @@
+{
+  "id": "p148_new_high_pullback_buy",
+  "name": "P148 新高后上升阴线守MA5买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p148_new_high_pullback_setup",
+        "days": 0
+      },
+      {
+        "ref": "p148_hold_ma5_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

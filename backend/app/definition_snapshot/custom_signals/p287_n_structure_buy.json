@@ -1,0 +1,22 @@
+{
+  "id": "p287_n_structure_buy",
+  "name": "P287 N字结构突破回踩确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "type": "composite",
+  "conditions": [],
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p287_n_structure_setup",
+        "days": 0
+      },
+      {
+        "ref": "p287_restart_yang_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

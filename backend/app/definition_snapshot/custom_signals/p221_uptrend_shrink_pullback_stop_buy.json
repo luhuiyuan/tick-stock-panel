@@ -1,0 +1,37 @@
+{
+  "id": "p221_uptrend_shrink_pullback_stop_buy",
+  "name": "P221 上升趋势缩量回调出现下影止跌K线买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p324_bull_structure",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<=",
+      "right": "field:ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p008_vol_ratio_5",
+      "op": "<=",
+      "right": 0.8,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p221_stop_candle",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

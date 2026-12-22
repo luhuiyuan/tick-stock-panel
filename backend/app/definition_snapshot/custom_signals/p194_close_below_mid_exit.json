@@ -1,0 +1,16 @@
+{
+  "id": "p194_close_below_mid_exit",
+  "name": "P194 收盘跌破中轨止损/离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p194_mid",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

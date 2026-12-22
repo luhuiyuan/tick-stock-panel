@@ -1,0 +1,58 @@
+{
+  "id": "p126_double_yin_shrink_setup",
+  "name": "P126 三连阳后双阴缩量且第二阴换手5%-10%",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p126_prior_yang3",
+      "op": ">=",
+      "right": 3,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:volume",
+      "leftDays": 2,
+      "rightDays": 3
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:volume",
+      "leftDays": 1,
+      "rightDays": 2
+    },
+    {
+      "left": "turnover_rate",
+      "op": ">=",
+      "right": 0.05,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "turnover_rate",
+      "op": "<=",
+      "right": 0.1,
+      "leftDays": 1,
+      "rightDays": 0
+    }
+  ]
+}

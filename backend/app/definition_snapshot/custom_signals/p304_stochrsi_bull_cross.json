@@ -1,0 +1,30 @@
+{
+  "id": "p304_stochrsi_bull_cross",
+  "name": "P304 StochRSI 20下方金叉",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "stochrsi_k",
+      "op": ">",
+      "right": "field:stochrsi_d",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "stochrsi_k",
+      "op": "<=",
+      "right": "field:stochrsi_d",
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "stochrsi_k",
+      "op": "<=",
+      "right": "20",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

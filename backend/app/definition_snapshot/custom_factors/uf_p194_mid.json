@@ -1,0 +1,11 @@
+{
+  "id": "uf_p194_mid",
+  "label": "P194 EMA20融合通道中轨",
+  "formula": "ctx.col(\"close\").ewm_mean(alpha=0.1, adjust=False).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P194",
+  "direction": "none"
+}

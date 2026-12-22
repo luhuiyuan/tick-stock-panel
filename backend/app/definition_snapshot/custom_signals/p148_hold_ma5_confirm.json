@@ -1,0 +1,30 @@
+{
+  "id": "p148_hold_ma5_confirm",
+  "name": "P148 阴线守住MA5与MA10且未放天量",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": "<=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

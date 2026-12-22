@@ -1,0 +1,30 @@
+{
+  "id": "p311_limit_pullback_lian_yin_buy",
+  "name": "P311 涨停回调连阴洗盘双升阳买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p311_first_limit_low_position",
+        "days": 0
+      },
+      {
+        "ref": "p311_three_yin_shrink",
+        "days": 0
+      },
+      {
+        "ref": "p311_shadows_growing_hold",
+        "days": 0
+      },
+      {
+        "ref": "p311_double_rise_yang_buy",
+        "days": 0
+      }
+    ]
+  }
+}

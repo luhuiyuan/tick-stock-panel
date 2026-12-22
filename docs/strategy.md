@@ -86,7 +86,7 @@
 
 AI 策略 `.py` 未声明发布状态时默认导入为草稿；资源包中明确的草稿/发布状态则原样保留。AI 草稿可在策略池的「AI」分组发布后使用。
 
-因子排名等 `matrix_native` 策略的进出场信号由策略计算，`signal_factor_rank_entry` / `signal_factor_rank_exit` 是输出标签，无需在信号库创建同名定义。打包和预检不把这些输出标签作为外部依赖；显式输入列、评分因子以及普通策略引用的自定义信号仍需完整。新生成的因子排名策略引用 `app.strategy.research.factor_rank_research`，旧 `app.strategy.builtin.factor_rank_research` 转发路径继续兼容。
+因子排名等 `matrix_native` 策略的进出场信号由策略计算，`signal_factor_rank_entry` / `signal_factor_rank_exit` 是输出标签，无需在信号库创建同名定义。打包和预检不把这些输出标签作为外部依赖；显式输入列、评分因子以及普通策略引用的自定义信号仍需完整。因子排名策略统一引用 `app.strategy.research.factor_rank_research`。
 
 资源包只包含策略/调参/信号/因子及策略辅助代码，不包含行情、计算缓存、账号或密钥；全量设备迁移仍使用「配置备份」。依赖识别覆盖评分、进出场信号、叠加条件、组合成员和源码中明确的自定义列引用；动态拼接的列名应通过 `META.required_features` 或 `REQUIRED_FEATURES` 显式声明。
 

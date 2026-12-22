@@ -1,0 +1,44 @@
+{
+  "id": "p214_limit_pullback_breakout_buy",
+  "name": "P214 涨停后缩量回调不破半位再放量突破回调高点买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p214_limit_pullback_shrink_setup",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p214_pullback_high",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p008_vol_ratio_5",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 3.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

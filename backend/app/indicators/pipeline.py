@@ -175,6 +175,7 @@ ENRICHED_COLUMNS: dict[str, dict[str, str]] = {
     "ema20":                   "20日指数均线",
     "ema30":                   "30日指数均线",
     "ema60":                   "60日指数均线",
+    "ema_200":                 "200日指数均线",
     # ── MACD ─────────────────────────────────────────────
     "macd_dif":                "MACD DIF线(快线-慢线)",
     "macd_dea":                "MACD DEA线(信号线)",
@@ -209,8 +210,20 @@ ENRICHED_COLUMNS: dict[str, dict[str, str]] = {
     "annual_vol_20d":          "20日年化波动率",
     # ── RSI ──────────────────────────────────────────────
     "rsi_6":                   "6日相对强弱指标",
+    "rsi_7":                   "7日相对强弱指标",
     "rsi_14":                  "14日相对强弱指标",
     "rsi_24":                  "24日相对强弱指标",
+    # ── StochRSI ─────────────────────────────────────────
+    "stochrsi_k":              "StochRSI K值 (RSI14随机指标再3日均线)",
+    "stochrsi_d":              "StochRSI D值 (K值3日均线)",
+    # ── 平均K线 Heikin Ashi ──────────────────────────────
+    "ha_open":                 "平均K线开盘价",
+    "ha_high":                 "平均K线最高价",
+    "ha_low":                  "平均K线最低价",
+    "ha_close":                "平均K线收盘价",
+    "ha_body_pct":             "平均K线实体占收盘价比例 (正为阳线)",
+    "ha_lower_shadow_pct":     "平均K线下影占收盘价比例",
+    "ha_upper_shadow_pct":     "平均K线上影占收盘价比例",
     # ── 涨跌停判定价 (bool 信号列已迁移为自定义信号定义, 见 user_data/custom_signals) ──
     "limit_up_price":         "涨停判定价 (生效价减半个报价单位; raw_close>=即涨停)",
     "limit_down_price":       "跌停判定价 (生效价加半个报价单位; raw_close<=即跌停)",
@@ -229,7 +242,7 @@ ENRICHED_COLUMNS_BY_CATEGORY: dict[str, list[str]] = {
     "basic":    ["prev_close", "change_pct", "change_amount", "amplitude", "gap_pct", "gap_type"],
     "auction": ["auction_vol_ratio", "volume_type", "opening_vol_ratio_5d"],
     "ma":       ["ma5", "ma10", "ma20", "ma30", "ma60", "ma120"],
-    "ema":      ["ema5", "ema10", "ema20", "ema30", "ema60"],
+    "ema":      ["ema5", "ema10", "ema20", "ema30", "ema60", "ema_200"],
     "macd":     ["macd_dif", "macd_dea", "macd_hist"],
     "boll":     ["boll_upper", "boll_lower"],
     "kdj":      ["kdj_k", "kdj_d", "kdj_j"],
@@ -239,7 +252,9 @@ ENRICHED_COLUMNS_BY_CATEGORY: dict[str, list[str]] = {
     "momentum": ["momentum_5d", "momentum_10d", "momentum_20d", "momentum_30d", "momentum_60d"],
     "deviation": ["deviate_3d", "deviate_10d", "deviate_30d"],
     "volatility": ["annual_vol_20d"],
-    "rsi":      ["rsi_6", "rsi_14", "rsi_24"],
+    "rsi":      ["rsi_6", "rsi_7", "rsi_14", "rsi_24"],
+    "stochrsi": ["stochrsi_k", "stochrsi_d"],
+    "heikin_ashi": ["ha_open", "ha_high", "ha_low", "ha_close", "ha_body_pct", "ha_lower_shadow_pct", "ha_upper_shadow_pct"],
     "signals":  [k for k in ENRICHED_COLUMNS if k.startswith("signal_")],
     "join":     ["name", "total_shares", "float_shares"],
 }
@@ -347,14 +362,24 @@ _INDICATOR_DEPS: dict[str, set[str]] = {
     "vol_ratio_5d": {"_vol_ma5"},
     "annual_vol_20d": {"_daily_pct"},
     "rsi_6": {"_delta", "_gain", "_loss"},
+    "rsi_7": {"_delta", "_gain", "_loss"},
     "rsi_14": {"_delta", "_gain", "_loss"},
     "rsi_24": {"_delta", "_gain", "_loss"},
+    "stochrsi_k": {"rsi_14", "_rsi14_min", "_rsi14_max", "_stochrsi_raw"},
+    "stochrsi_d": {"stochrsi_k"},
+    "ha_open": {"_ha_close", "_ha_close_prev"},
+    "ha_high": {"ha_open", "ha_close"},
+    "ha_low": {"ha_open", "ha_close"},
+    "ha_close": {"_ha_close"},
+    "ha_body_pct": {"ha_open", "ha_close"},
+    "ha_lower_shadow_pct": {"ha_open", "ha_close", "ha_low"},
+    "ha_upper_shadow_pct": {"ha_open", "ha_close", "ha_high"},
 }
 
 # compute_indicators 可产出的全部指标/临时列 (needed=None 时即为此全集, 行为不变)
 _ALL_INDICATOR_COLS: frozenset[str] = frozenset({
     "prev_close", "ma5", "ma10", "ma20", "ma30", "ma60", "ma120",
-    "ema5", "ema10", "ema20", "ema30", "ema60", "_ema12", "_ema26",
+    "ema5", "ema10", "ema20", "ema30", "ema60", "ema_200", "_ema12", "_ema26",
     "_boll_std", "_kdj_ln", "_kdj_hn", "_tr", "vol_ma5", "vol_ma10",
     "_vol_ma5", "high_60d", "low_60d",
     "macd_dif", "boll_upper", "boll_lower", "macd_dea", "macd_hist",
@@ -362,7 +387,10 @@ _ALL_INDICATOR_COLS: frozenset[str] = frozenset({
     "atr_14", "vol_ratio_5d",
     "momentum_5d", "momentum_10d", "momentum_20d", "momentum_30d", "momentum_60d",
     "change_pct", "change_amount", "amplitude", "_daily_pct", "annual_vol_20d",
-    "rsi_6", "rsi_14", "rsi_24",
+    "rsi_6", "rsi_7", "rsi_14", "rsi_24",
+    "stochrsi_k", "stochrsi_d", "_rsi14_min", "_rsi14_max", "_stochrsi_raw",
+    "ha_open", "ha_high", "ha_low", "ha_close", "ha_body_pct", "ha_lower_shadow_pct", "ha_upper_shadow_pct",
+    "_ha_close", "_ha_close_prev",
 })
 
 
@@ -436,6 +464,10 @@ def compute_indicators(
         _p1.append(pl.col("close").ewm_mean(alpha=_ema_alpha(30), adjust=False).over("symbol").alias("ema30"))
     if "ema60" in want:
         _p1.append(pl.col("close").ewm_mean(alpha=_ema_alpha(60), adjust=False).over("symbol").alias("ema60"))
+    if "ema_200" in want:
+        _p1.append(pl.col("close").ewm_mean(alpha=_ema_alpha(200), adjust=False).over("symbol").alias("ema_200"))
+    if "_ha_close" in want:
+        _p1.append(((pl.col("open") + pl.col("high") + pl.col("low") + pl.col("close")) / 4).alias("_ha_close"))
     if "_ema12" in want:
         _p1.append(pl.col("close").ewm_mean(alpha=_ema_alpha(12), adjust=False).over("symbol").alias("_ema12"))
     if "_ema26" in want:
@@ -478,6 +510,35 @@ def compute_indicators(
         _p2.append((pl.col("ma20") - 2 * pl.col("_boll_std")).alias("boll_lower"))
     if _p2:
         df = df.with_columns(_p2)
+
+    # Pass 2a: Heikin Ashi (递归 ha_open: 首日取 (open+close)/2，之后 = 前一日 (ha_open+ha_close)/2)
+    if "ha_close" in want and "_ha_close" in df.columns:
+        df = df.with_columns(pl.col("_ha_close").alias("ha_close"))
+    if "ha_open" in want:
+        _ha_prev_close = pl.col("_ha_close").shift(1).over("symbol")
+        _ha_seed = (pl.col("open") + pl.col("close")) / 2
+        df = df.with_columns(
+            pl.when(_ha_prev_close.is_null()).then(_ha_seed).otherwise(_ha_prev_close)
+            .ewm_mean(alpha=0.5, adjust=False).over("symbol").alias("ha_open"),
+        )
+    if want & {"ha_high", "ha_low", "ha_body_pct", "ha_lower_shadow_pct", "ha_upper_shadow_pct"}:
+        _ha_parts: list[pl.Expr] = []
+        if "ha_high" in want:
+            _ha_parts.append(pl.max_horizontal("high", "ha_open", "ha_close").alias("ha_high"))
+        if "ha_low" in want:
+            _ha_parts.append(pl.min_horizontal("low", "ha_open", "ha_close").alias("ha_low"))
+        if _ha_parts:
+            df = df.with_columns(_ha_parts)
+        _ha_cols: list[pl.Expr] = []
+        if "ha_body_pct" in want:
+            _ha_cols.append(((pl.col("ha_close") - pl.col("ha_open")) / pl.col("ha_close")).alias("ha_body_pct"))
+        if "ha_lower_shadow_pct" in want:
+            _ha_cols.append(((pl.min_horizontal("ha_open", "ha_close") - pl.col("ha_low")) / pl.col("ha_close")).alias("ha_lower_shadow_pct"))
+        if "ha_upper_shadow_pct" in want:
+            _ha_cols.append(((pl.col("ha_high") - pl.max_horizontal("ha_open", "ha_close")) / pl.col("ha_close")).alias("ha_upper_shadow_pct"))
+        if _ha_cols:
+            df = df.with_columns(_ha_cols)
+
     if "macd_dea" in want:
         df = df.with_columns(
             pl.col("macd_dif").ewm_mean(alpha=_ema_alpha(9), adjust=False).over("symbol").alias("macd_dea"),
@@ -574,14 +635,14 @@ def compute_indicators(
         )
 
     # Pass 5: RSI
-    if want & {"rsi_6", "rsi_14", "rsi_24"}:
+    if want & {"rsi_6", "rsi_7", "rsi_14", "rsi_24"}:
         df = df.with_columns(
             pl.col("close").diff().over("symbol").alias("_delta"),
         ).with_columns([
             pl.when(pl.col("_delta") > 0).then(pl.col("_delta")).otherwise(0.0).alias("_gain"),
             pl.when(pl.col("_delta") < 0).then(-pl.col("_delta")).otherwise(0.0).alias("_loss"),
         ])
-        for n in (6, 14, 24):
+        for n in (6, 7, 14, 24):
             if f"rsi_{n}" not in want:
                 continue
             a = 1.0 / n
@@ -596,6 +657,25 @@ def compute_indicators(
                              )).alias(f"rsi_{n}"),
             )
 
+    # Pass 5b: StochRSI (RSI14 的 14 日随机指标, K=3日均线, D=K的3日均线)
+    if want & {"stochrsi_k", "stochrsi_d"}:
+        df = df.with_columns([
+            pl.col("rsi_14").rolling_min(14).over("symbol").alias("_rsi14_min"),
+            pl.col("rsi_14").rolling_max(14).over("symbol").alias("_rsi14_max"),
+        ]).with_columns(
+            pl.when(pl.col("_rsi14_max") > pl.col("_rsi14_min"))
+              .then((pl.col("rsi_14") - pl.col("_rsi14_min")) /
+                    (pl.col("_rsi14_max") - pl.col("_rsi14_min")) * 100.0)
+              .otherwise(None)
+              .alias("_stochrsi_raw"),
+        ).with_columns(
+            pl.col("_stochrsi_raw").rolling_mean(3).over("symbol").alias("stochrsi_k"),
+        )
+        if "stochrsi_d" in want:
+            df = df.with_columns(
+                pl.col("stochrsi_k").rolling_mean(3).over("symbol").alias("stochrsi_d"),
+            )
+
     # Pass 6: 换手率 (需要 float_shares, 后续在 compute_all 中 JOIN instruments 后补充)
 
     # 清理临时列 (只丢弃实际存在的临时列)
@@ -603,8 +683,11 @@ def compute_indicators(
                   "_kdj_ln", "_kdj_hn", "_vol_ma5", "_vol_ma5_prev", "_daily_pct",
                   "_delta", "_gain", "_loss",
                   "_rsi_avg_gain_6", "_rsi_avg_loss_6",
+                  "_rsi_avg_gain_7", "_rsi_avg_loss_7",
                   "_rsi_avg_gain_14", "_rsi_avg_loss_14",
-                  "_rsi_avg_gain_24", "_rsi_avg_loss_24"]
+                  "_rsi_avg_gain_24", "_rsi_avg_loss_24",
+                  "_rsi14_min", "_rsi14_max", "_stochrsi_raw",
+                  "_ha_close"]
     df = df.drop([c for c in _temp_cols if c in df.columns])
 
     _elapsed = (_time.perf_counter() - _t0) * 1000
@@ -638,7 +721,9 @@ INDICATOR_COLUMNS: frozenset[str] = frozenset(
 
 # 回看窗口超过回测默认预热 (60 根) 的指标列 → 满窗所需 K 线根数。
 # 引用这些列的策略/信号据此加大预热, 否则回测前段该列为 null (与盘后全量口径不一致)。
-INDICATOR_WARMUP_BARS: dict[str, int] = {"ma120": 120}
+INDICATOR_WARMUP_BARS: dict[str, int] = {
+    "ma120": 120, "ema_200": 200, "stochrsi_k": 16, "stochrsi_d": 18,
+}
 
 
 def indicator_warmup_bars(columns) -> int:
@@ -2226,6 +2311,7 @@ def compute_enriched_today(
         (alpha(20) * pl.col("close") + (1 - alpha(20)) * pl.col("ema20")).alias("ema20"),
         (alpha(30) * pl.col("close") + (1 - alpha(30)) * pl.col("ema30")).alias("ema30"),
         (alpha(60) * pl.col("close") + (1 - alpha(60)) * pl.col("ema60")).alias("ema60"),
+        (alpha(200) * pl.col("close") + (1 - alpha(200)) * pl.col("ema_200")).alias("ema_200"),
     ])
 
     # ---- MACD (递推) ----
@@ -2289,11 +2375,11 @@ def compute_enriched_today(
         (tr / 14 + pl.col("atr_14") * 13 / 14).alias("atr_14"),
     )
 
-    # ---- RSI (递推, n=6,14,24) ----
+    # ---- RSI (递推, n=6,7,14,24) ----
     delta = pl.col("close") - pl.col("prev_close")
     gain = pl.when(delta > 0).then(delta).otherwise(0.0)
     loss = pl.when(delta < 0).then(-delta).otherwise(0.0)
-    for n in (6, 14, 24):
+    for n in (6, 7, 14, 24):
         a = 1.0 / n
         avg_gain = (1 - a) * pl.col(f"_rsi_avg_gain_{n}") + a * gain
         avg_loss = (1 - a) * pl.col(f"_rsi_avg_loss_{n}") + a * loss
@@ -2302,6 +2388,57 @@ def compute_enriched_today(
             avg_loss.alias(f"_rsi_avg_loss_{n}"),
             (100 - 100 / (1 + avg_gain / pl.when(avg_loss == 0).then(1e-12).otherwise(avg_loss)))
             .alias(f"rsi_{n}"),
+        ])
+
+    # ---- StochRSI (递推: 用前 13 个 RSI14 + 今日 RSI14 计算随机值, 再滚动 K/D) ----
+    if {"_rsi14_hist_min13", "_rsi14_hist_max13", "_stochrsi_raw_lag1",
+        "_stochrsi_raw_lag2", "_stochrsi_k_lag1", "_stochrsi_k_lag2"} <= set(df.columns):
+        stoch_min = pl.min_horizontal(pl.col("_rsi14_hist_min13"), pl.col("rsi_14"))
+        stoch_max = pl.max_horizontal(pl.col("_rsi14_hist_max13"), pl.col("rsi_14"))
+        stoch_raw = (
+            pl.when(stoch_max > stoch_min)
+              .then((pl.col("rsi_14") - stoch_min) / (stoch_max - stoch_min) * 100.0)
+              .otherwise(None)
+        )
+        stoch_k = (stoch_raw + pl.col("_stochrsi_raw_lag1") + pl.col("_stochrsi_raw_lag2")) / 3.0
+        stoch_d = (stoch_k + pl.col("_stochrsi_k_lag1") + pl.col("_stochrsi_k_lag2")) / 3.0
+        df = df.with_columns([
+            stoch_raw.alias("_stochrsi_raw"),
+            stoch_k.alias("stochrsi_k"),
+            stoch_d.alias("stochrsi_d"),
+        ])
+    else:
+        df = df.with_columns([
+            pl.lit(None, dtype=pl.Float64).alias("stochrsi_k"),
+            pl.lit(None, dtype=pl.Float64).alias("stochrsi_d"),
+        ])
+
+    # ---- Heikin Ashi (递推: 今日 ha_open = 昨日 (ha_open + ha_close)/2) ----
+    if "ha_open" in df.columns and "ha_close" in df.columns:
+        ha_close_today = (pl.col("open") + pl.col("high") + pl.col("low") + pl.col("close")) / 4.0
+        ha_open_today = pl.when(pl.col("ha_open").is_not_null() & pl.col("ha_close").is_not_null()).then(
+            (pl.col("ha_open") + pl.col("ha_close")) / 2.0
+        ).otherwise((pl.col("open") + pl.col("close")) / 2.0)
+        df = df.with_columns([
+            ha_close_today.alias("ha_close"),
+            ha_open_today.alias("ha_open"),
+        ]).with_columns([
+            pl.max_horizontal("high", "ha_open", "ha_close").alias("ha_high"),
+            pl.min_horizontal("low", "ha_open", "ha_close").alias("ha_low"),
+        ]).with_columns([
+            ((pl.col("ha_close") - pl.col("ha_open")) / pl.col("ha_close")).alias("ha_body_pct"),
+            ((pl.min_horizontal("ha_open", "ha_close") - pl.col("ha_low")) / pl.col("ha_close")).alias("ha_lower_shadow_pct"),
+            ((pl.col("ha_high") - pl.max_horizontal("ha_open", "ha_close")) / pl.col("ha_close")).alias("ha_upper_shadow_pct"),
+        ])
+    else:
+        df = df.with_columns([
+            pl.lit(None, dtype=pl.Float64).alias("ha_open"),
+            pl.lit(None, dtype=pl.Float64).alias("ha_high"),
+            pl.lit(None, dtype=pl.Float64).alias("ha_low"),
+            pl.lit(None, dtype=pl.Float64).alias("ha_close"),
+            pl.lit(None, dtype=pl.Float64).alias("ha_body_pct"),
+            pl.lit(None, dtype=pl.Float64).alias("ha_lower_shadow_pct"),
+            pl.lit(None, dtype=pl.Float64).alias("ha_upper_shadow_pct"),
         ])
 
     # ---- 量比 ----
@@ -2373,6 +2510,7 @@ def compute_enriched_today(
         "momentum_3d": 3, "momentum_5d": 5, "momentum_10d": 10,
         "momentum_20d": 20, "momentum_30d": 30, "momentum_60d": 60,
         "annual_vol_20d": 20,
+        "stochrsi_k": 15, "stochrsi_d": 17,
     }
     if "_window_len" in df.columns:
         df = df.with_columns([
@@ -2422,8 +2560,12 @@ def compute_enriched_today(
         "_kdj_8d_low", "_kdj_8d_high",
         "_window_len",
         "_rsi_avg_gain_6", "_rsi_avg_loss_6",
+        "_rsi_avg_gain_7", "_rsi_avg_loss_7",
         "_rsi_avg_gain_14", "_rsi_avg_loss_14",
         "_rsi_avg_gain_24", "_rsi_avg_loss_24",
+        "_rsi14_hist_min13", "_rsi14_hist_max13",
+        "_stochrsi_raw", "_stochrsi_raw_lag1", "_stochrsi_raw_lag2",
+        "_stochrsi_k_lag1", "_stochrsi_k_lag2",
         "_ema12", "_ema26",
         "_adj_factor",
         "_vol_19d_pct_sum", "_vol_19d_pct_sq_sum",

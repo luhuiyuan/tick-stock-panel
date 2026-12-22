@@ -1,0 +1,11 @@
+{
+  "id": "uf_p149_low_vs_prior20low",
+  "label": "P149 当日最低价相对前20日低点",
+  "formula": "low / ts_delay(ts_min(low, 20), 1) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P149",
+  "direction": "none"
+}

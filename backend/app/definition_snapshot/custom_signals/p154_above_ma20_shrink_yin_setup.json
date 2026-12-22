@@ -1,0 +1,44 @@
+{
+  "id": "p154_above_ma20_shrink_yin_setup",
+  "name": "P154 MA60上方多头回踩途中缩量阴线",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ma20",
+      "op": ">",
+      "right": "field:ma60",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p150_ma20_slope_1d",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": "<=",
+      "right": 0.7,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

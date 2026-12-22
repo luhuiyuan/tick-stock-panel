@@ -1,0 +1,37 @@
+{
+  "id": "p304_ha_bull_key",
+  "name": "P304 平均K线饱满阳线突破前高",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "ha_close",
+      "op": ">",
+      "right": "field:ha_open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ha_body_pct",
+      "op": ">=",
+      "right": "0.02",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ha_lower_shadow_pct",
+      "op": "<=",
+      "right": "0.005",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ha_high",
+      "op": ">",
+      "right": "field:ha_high",
+      "leftDays": 0,
+      "rightDays": 1
+    }
+  ]
+}

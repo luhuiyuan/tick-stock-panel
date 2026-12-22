@@ -1,0 +1,11 @@
+{
+  "id": "uf_p062_doji_flag",
+  "label": "P062 十字星标记（实体/开盘≤0.5%）",
+  "formula": "if_else(abs(close - open) / open <= 0.005, 1, 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P062",
+  "direction": "none"
+}

@@ -1,0 +1,30 @@
+{
+  "id": "p109_limit_pullback_buy",
+  "name": "P109 涨停回调深快缩放量突围买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "or",
+    "args": [
+      {
+        "ref": "p109_limit_pullback_d2",
+        "days": 0
+      },
+      {
+        "ref": "p109_limit_pullback_d3",
+        "days": 0
+      },
+      {
+        "ref": "p109_limit_pullback_d4",
+        "days": 0
+      },
+      {
+        "ref": "p109_limit_pullback_d5",
+        "days": 0
+      }
+    ]
+  }
+}

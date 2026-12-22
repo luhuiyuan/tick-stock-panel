@@ -1,0 +1,26 @@
+{
+  "id": "p180_boll_opening_breakout_buy",
+  "name": "P180 布林挤压后向上开口放量突破买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p180_boll_squeeze",
+        "days": 0
+      },
+      {
+        "ref": "p180_boll_opening",
+        "days": 0
+      },
+      {
+        "ref": "p180_break_upper_volume",
+        "days": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p171_top_fractal_defense_low",
+  "label": "P171 顶分型三K中最高量K线的最低点防守位",
+  "formula": "open_ = ctx.col(\"open\")\nhigh = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nclose = ctx.col(\"close\")\nvolume = ctx.col(\"volume\")\nh1 = high.shift(1).over(\"symbol\")\nl1 = low.shift(1).over(\"symbol\")\nh2 = high.shift(2).over(\"symbol\")\nl2 = low.shift(2).over(\"symbol\")\nis_top = (h1 > h2) & (h1 > high) & (l1 > l2) & (l1 > low)\nv1 = volume.shift(1).over(\"symbol\")\nv2 = volume.shift(2).over(\"symbol\")\ndef_low = pl.when(v1 >= v2).then(pl.when(v1 >= volume).then(l1).otherwise(low)).otherwise(pl.when(v2 >= volume).then(l2).otherwise(low))\nanchor = pl.when(is_top).then(def_low).otherwise(None).forward_fill().over(\"symbol\")\nanchor.fill_null(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P171",
+  "direction": "none"
+}

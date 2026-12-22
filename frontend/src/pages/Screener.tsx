@@ -42,6 +42,8 @@ import {
 import { StrategySettingsDialog } from '@/components/screener/StrategySettingsDialog'
 import { DefaultStrategyParamsDialog } from '@/components/screener/DefaultStrategyParamsDialog'
 import { ResourceTransferButton } from '@/components/ResourceTransferDialog'
+import { ProjectDefinitionImport } from '@/components/ProjectDefinitionImport'
+import { DefinitionDiagnosticsNotice } from '@/components/DefinitionDiagnosticsNotice'
 import { StrategyPoolDialog } from '@/components/screener/StrategyPoolDialog'
 import { cn } from '@/lib/cn'
 import { StrategyBuilderDialog } from '@/components/screener/StrategyBuilderDialog'
@@ -91,10 +93,12 @@ function TradingDayArrow({ direction, date, onChange }: {
   )
 }
 
+import { strategyTimeframe, timeframeLabel, type StrategyTimeframe } from '@/lib/strategyTimeframe'
+
 export function Screener() {
   const [assetType, setAssetType] = useState<'stock' | 'etf'>('stock')
   // 周期与分组共同决定卡片和扫描范围，切换视图不修改策略池。
-  const [tfFilter, setTfFilter] = useState<'all' | '1d' | '1m'>('all')
+  const [tfFilter, setTfFilter] = useState<'all' | StrategyTimeframe>('all')
   const [activeStrategy, setActiveStrategy] = useState<string | null>(null)
   const [receivedResult, setResult] = useState<ProjectedResult | null>(null)
   const tradingDates = useQuery({
@@ -280,8 +284,7 @@ export function Screener() {
   // 顺序 = 池顺序 (排序/分组/归档在策略池弹窗左侧管理)
   const displayPool = useMemo(() => visiblePool.filter(id => {
     if (tfFilter === 'all') return true
-    const isMinute = strategyMap.get(id)?.timeframes?.includes('1m') ?? false
-    return tfFilter === '1m' ? isMinute : !isMinute
+    return strategyTimeframe(strategyMap.get(id)) === tfFilter
   }), [visiblePool, strategyMap, tfFilter])
 
   // 空分组可独立显示，只记录视图偏好，不向策略池添加占位成员。
@@ -325,7 +328,7 @@ export function Screener() {
 
   // 日线只补算当前组缺少缓存的策略，分钟策略按当前组单独批算。
   const dailyPoolIds = useMemo(
-    () => activePoolIds.filter(id => strategyMap.get(id)?.execution_available !== false && !(strategyMap.get(id)?.timeframes?.includes('1m') ?? false)),
+    () => activePoolIds.filter(id => strategyMap.get(id)?.execution_available !== false && strategyTimeframe(strategyMap.get(id)) === '1d'),
     [activePoolIds, strategyMap],
   )
   const minutePoolIds = useMemo(
@@ -333,7 +336,7 @@ export function Screener() {
     [activePoolIds, strategyMap],
   )
 
-  const activeStrategyTimeframe = activeStrategy && strategyMap.get(activeStrategy)?.timeframes?.includes('1m') ? '1m' : '1d'
+  const activeStrategyTimeframe = activeStrategy ? strategyTimeframe(strategyMap.get(activeStrategy)) : '1d'
   // 按成员划分查询缓存，切组或移动策略都不能沿用上一组的命中和明细。
   const groupScope = activePoolTab === 'all' ? undefined : activePoolIds.join(',')
   const scopeReady = groupScope !== '' && (poolGroupTab === 'all' || (strategies.isSuccess && !strategyPool.isLoading && !strategyPool.isError))
@@ -364,7 +367,7 @@ export function Screener() {
     queryKey: QK.screenerCached(asOf, extColumnsParam, includeCandleEvents, groupScope),
     queryFn: () => api.screenerCached(extColumnsParam || undefined, includeCandleEvents, asOf, groupScope),
     meta: { historicalScreener: historical },
-    enabled: scopeReady && !profiles.isPending && assetType === 'stock' && tfFilter !== '1m' && showAll && !!asOf,
+    enabled: scopeReady && !profiles.isPending && assetType === 'stock' && tfFilter === '1d' && showAll && !!asOf,
     placeholderData: (prev, prevQuery) => prevQuery?.queryKey[2] === asOf && prevQuery.queryKey[3] === extColumnsParam && prevQuery.queryKey[4] === groupScope ? prev : undefined,
     refetchInterval: historical ? false : resultPollInterval,
   })
@@ -885,7 +888,7 @@ export function Screener() {
   // 分钟策略自动计算: 结果不落盘后缓存, 每次进入页面/池变化后异步跑一轮点亮卡片。
   // 与日线 runAll 串行 (并发 run_all 会崩 Numba); 分钟卡片不可见 (日线视图) 时不白算。
   useEffect(() => {
-    if (!scopeReady || !documentVisible || assetType !== 'stock' || tfFilter === '1d') return
+    if (!scopeReady || !documentVisible || assetType !== 'stock' || tfFilter === '1m') return
     if (runAll.isPending || runAllPendingRef.current || pendingRun) return
     if (!asOf || strategyPresets.length === 0 || runAllMinute.isPending || minutePoolIds.length === 0) return
     // 同日切回已扫描的组或切到「全部」时，保留已有分钟命中数，只补算新出现的策略。
@@ -898,7 +901,7 @@ export function Screener() {
 
   // 执行周期由策略自身声明决定: 日线走盘后缓存/单跑, 分钟走本地分钟K分区实时跑
   const run = useMutation({
-    mutationFn: async ({ id, date, assetType, timeframe: tf, ensure = false }: StrategySession & { id: string; timeframe: '1d' | '1m'; ensure?: boolean }) => {
+    mutationFn: async ({ id, date, assetType, timeframe: tf, ensure = false }: StrategySession & { id: string; timeframe: StrategyTimeframe; ensure?: boolean }) => {
       // 点击时 setActiveStrategy 尚未生效，必须按目标卡片选列。首屏沿用正在加载的请求。
       let resolve = profileFor
       if (profiles.isPending) {
@@ -957,14 +960,14 @@ export function Screener() {
       toast(s.execution_unavailable_reason ?? "旧策略已停用", "error")
       return
     }
-    const tf = s.timeframes?.includes('1m') ? '1m' as const : '1d' as const
+    const tf = strategyTimeframe(s)
     if (batchFailures[s.id]) {
       setResult(null)
       run.mutate({ id: s.id, date: asOf, assetType, timeframe: tf })
       return
     }
     // ETF 模式无股票盘后缓存、分钟策略走本地分钟分区 → 始终实时单跑。
-    if (assetType !== 'stock' || tf === '1m') {
+    if (assetType !== 'stock' || tf !== '1d') {
       run.mutate({ id: s.id, date: asOf, assetType, timeframe: tf, ensure: true })
       return
     }
@@ -1171,7 +1174,7 @@ export function Screener() {
             </div>
             {/* 周期筛选同时限制自动计算范围 */}
             <div className="flex items-center h-7 rounded-btn border border-border overflow-hidden">
-              {(['all', '1d', '1m'] as const).map(tf => (
+              {(['all', '1d', '1w', '1M', '1m'] as const).map(tf => (
                 <button
                   key={tf}
                   onClick={() => {
@@ -1185,7 +1188,7 @@ export function Screener() {
                       : 'text-muted hover:text-secondary hover:bg-elevated'
                     }`}
                 >
-                  {tf === 'all' ? '全部' : tf === '1d' ? '日线' : '分钟'}
+                  {tf === 'all' ? '全部' : timeframeLabel(tf)}
                 </button>
               ))}
             </div>
@@ -1311,6 +1314,7 @@ export function Screener() {
             )}
             {/* 默认基础参数: 之后新建策略默认使用的基础过滤配置 */}
             <div className="flex shrink-0 items-center gap-1.5">
+              <ProjectDefinitionImport kind="strategy" />
               <ResourceTransferButton kind="strategy" />
               <button
                 onClick={() => setShowDefaultParams(true)}
@@ -1327,6 +1331,7 @@ export function Screener() {
       />
 
       <div className="px-8 py-4 space-y-3">
+        <DefinitionDiagnosticsNotice kinds={['strategy']} />
         {/* 策略卡片 */}
         {cardSize !== 'hidden' && (
         <section>
@@ -1713,7 +1718,7 @@ export function Screener() {
         onSaved={(limit) => {
           if (settingsStrategyId) {
             setStrategyLimits(prev => ({ ...prev, [settingsStrategyId]: limit }))
-            const tf = strategyMap.get(settingsStrategyId)?.timeframes?.includes('1m') ? '1m' as const : '1d' as const
+            const tf = strategyTimeframe(strategyMap.get(settingsStrategyId))
             if (asOf && pool.includes(settingsStrategyId)) run.mutate({ id: settingsStrategyId, date: asOf, assetType, timeframe: tf })
           }
         }}
@@ -1755,7 +1760,7 @@ export function Screener() {
             // 新勾选的日线策略立即自动扫描, 免去手动点刷新; 纯排序/归档/删除不重跑
             if (assetType === 'stock' && addedIds.length > 0) {
               const addedDaily = addedIds.filter(
-                id => !(strategyMap.get(id)?.timeframes?.includes('1m') ?? false),
+                id => strategyTimeframe(strategyMap.get(id)) === '1d',
               )
               if (addedDaily.length > 0) requestRunAll({ date: asOf, strategyIds: addedDaily, ensure: true })
             }
@@ -1781,7 +1786,7 @@ export function Screener() {
           addToPool(id)
           // 新建策略为日线时立即扫描, 免去手动点刷新 (分钟策略仍手动单跑)
           const preset = data.presets.find(s => s.id === id)
-          if (assetType === 'stock' && preset && !preset.timeframes?.includes('1m')) {
+          if (assetType === 'stock' && preset && strategyTimeframe(preset) === '1d') {
             requestRunAll({ date: asOf, strategyIds: [id] })
           }
         }}
@@ -1795,7 +1800,7 @@ export function Screener() {
           addToPool(id)
           // 新建叠加策略为日线时立即扫描, 免去手动点刷新 (分钟策略仍手动单跑)
           const preset = data.presets.find(s => s.id === id)
-          if (assetType === 'stock' && preset && !preset.timeframes?.includes('1m')) {
+          if (assetType === 'stock' && preset && strategyTimeframe(preset) === '1d') {
             requestRunAll({ date: asOf, strategyIds: [id] })
           }
         }}

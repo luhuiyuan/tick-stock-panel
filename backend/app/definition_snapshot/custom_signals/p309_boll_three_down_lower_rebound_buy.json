@@ -1,0 +1,44 @@
+{
+  "id": "p309_boll_three_down_lower_rebound_buy",
+  "name": "P309 布林三线同步向下、下轨附近收阳博反弹买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p150_ma20_slope_1d",
+      "op": "<",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p174_upper_slope_1d",
+      "op": "<",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p174_lower_slope_1d",
+      "op": "<",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:boll_lower",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

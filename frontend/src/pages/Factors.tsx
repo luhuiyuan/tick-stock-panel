@@ -10,6 +10,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { BookmarkCheck, FlaskConical, LibrarySquare, Search } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { ResourceTransferButton } from '@/components/ResourceTransferDialog'
+import { DefinitionDiagnosticsNotice } from '@/components/DefinitionDiagnosticsNotice'
 import { FactorDiscovery } from './backtest/FactorDiscovery'
 import { FactorComposite } from './factors/FactorComposite'
 import { FactorEditor } from './factors/FactorEditor'
@@ -118,6 +119,9 @@ export function Factors() {
         )}
       />
 
+      <div className="shrink-0 px-3 pt-2 empty:hidden lg:px-4">
+        <DefinitionDiagnosticsNotice kinds={['factor']} />
+      </div>
       <main className="min-h-0 flex-1 px-3 pb-3 pt-3 lg:px-4 lg:pb-4 xl:overflow-hidden">
         {activeTab === 'discover' && (searchParams.get('view') === 'research' ? (
           <div className="h-full overflow-auto"><Link className="px-3 text-sm text-accent" to="/factors?tab=discover">返回因子发现</Link><ResearchLaunch category="factor" /></div>

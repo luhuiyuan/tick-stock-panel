@@ -884,6 +884,12 @@ class StrategyEngine:
                     required = max(required, overlay_days + 1)
             scoring = effective_scoring(strategy.meta.get("scoring"), overrides)
             required = max(required, scoring_warmup_bars(scoring))
+            from app.services.timeframe_data import (
+                MTF_DAILY_HISTORY_BARS,
+                needs_higher_timeframe_features,
+            )
+            if needs_higher_timeframe_features(strategy.required_features or ()):
+                required = max(required, MTF_DAILY_HISTORY_BARS)
             if strategy.execution_backend == "matrix_native":
                 params = self.resolve_params(
                     strategy,

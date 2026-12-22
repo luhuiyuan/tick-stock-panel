@@ -1,0 +1,22 @@
+{
+  "id": "p167_first_board_range_breakout_buy",
+  "name": "P167 首板次日高量区间消化后突破买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p167_first_board_high_volume_setup",
+        "days": 0
+      },
+      {
+        "ref": "p167_range_high_breakout_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

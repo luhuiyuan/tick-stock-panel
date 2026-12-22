@@ -1,0 +1,11 @@
+{
+  "id": "uf_p175_support_pressure",
+  "label": "P175 压力线（最近一根不再创新低0号K线往前第3根的最高价）",
+  "formula": "newlow = ctx.col(\"low\") >= ctx.col(\"low\").shift(1).over(\"symbol\")\npl.when(newlow).then(ctx.col(\"high\").shift(3).over(\"symbol\")).otherwise(None).forward_fill().over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P175",
+  "direction": "none"
+}

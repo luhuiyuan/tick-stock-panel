@@ -1,0 +1,11 @@
+{
+  "id": "uf_p131_ma5_ma20_bull_trend",
+  "label": "P131 周线MA5、MA20同步向上多头排列，收盘不过度偏离且量能温和",
+  "formula": "close = ctx.col(\"close\")\nma5 = ctx.col(\"ma5\")\nma20 = ctx.col(\"ma20\")\nvolume = ctx.col(\"volume\")\nbull_stack = (ma5 > ma20) & (ma5 > ma5.shift(1).over(\"symbol\")) & (ma20 > ma20.shift(1).over(\"symbol\"))\nnot_far = (close >= ma5) & (close <= 1.10 * ma5)\nvol_ma20 = volume.rolling_mean(window_size=20).over(\"symbol\")\nmild_vol = (volume >= vol_ma20) & (volume <= 2.0 * vol_ma20)\npl.when(bull_stack & not_far & mild_vol).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P131",
+  "direction": "none"
+}

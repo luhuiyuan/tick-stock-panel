@@ -1,0 +1,11 @@
+{
+  "id": "uf_p045_vol_contraction_30",
+  "label": "P045 前30日最小量相对最大量",
+  "formula": "ts_delay(ts_min(volume, 30), 1) / ts_delay(ts_max(volume, 30), 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P045",
+  "direction": "none"
+}

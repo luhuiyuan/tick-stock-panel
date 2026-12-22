@@ -1,0 +1,44 @@
+{
+  "id": "p004_bottom_fractal_setup",
+  "name": "P004 下跌后底分型结构",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "low",
+      "op": "<",
+      "right": "field:low",
+      "leftDays": 2,
+      "rightDays": 3
+    },
+    {
+      "left": "low",
+      "op": "<",
+      "right": "field:low",
+      "leftDays": 2,
+      "rightDays": 1
+    },
+    {
+      "left": "high",
+      "op": "<",
+      "right": "field:high",
+      "leftDays": 2,
+      "rightDays": 3
+    },
+    {
+      "left": "high",
+      "op": "<",
+      "right": "field:high",
+      "leftDays": 2,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p004_drawdown_20d",
+      "op": "<=",
+      "right": -0.05,
+      "leftDays": 2,
+      "rightDays": 0
+    }
+  ]
+}

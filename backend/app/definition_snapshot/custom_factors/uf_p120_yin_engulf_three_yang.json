@@ -1,0 +1,11 @@
+{
+  "id": "uf_p120_yin_engulf_three_yang",
+  "label": "P120 一阴吞三阳（大阴线吞没前三根阳线实体）",
+  "formula": "open_ = ctx.col(\"open\")\nclose = ctx.col(\"close\")\nprev_open1 = open_.shift(1).over(\"symbol\")\nprev_close1 = close.shift(1).over(\"symbol\")\nprev_open2 = open_.shift(2).over(\"symbol\")\nprev_close2 = close.shift(2).over(\"symbol\")\nprev_open3 = open_.shift(3).over(\"symbol\")\nprev_close3 = close.shift(3).over(\"symbol\")\nthree_yang = (prev_close1 > prev_open1) & (prev_close2 > prev_open2) & (prev_close3 > prev_open3)\nmin_open = pl.min_horizontal(prev_open1, prev_open2, prev_open3)\ntoday_big_yin = (close < open_) & ((open_ - close) / open_ >= 0.03)\npl.when(three_yang & today_big_yin & (close < min_open)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P120",
+  "direction": "none"
+}

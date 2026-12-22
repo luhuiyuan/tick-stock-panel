@@ -1,0 +1,30 @@
+{
+  "id": "p155_golden_column_buy",
+  "name": "P155 连阳黄金柱买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p155_four_yang",
+        "days": 0
+      },
+      {
+        "ref": "p155_close_above_first",
+        "days": 0
+      },
+      {
+        "ref": "p155_volume_below_first",
+        "days": 0
+      },
+      {
+        "ref": "p155_not_high_position",
+        "days": 0
+      }
+    ]
+  }
+}

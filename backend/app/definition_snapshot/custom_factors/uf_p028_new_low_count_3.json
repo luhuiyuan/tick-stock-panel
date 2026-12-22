@@ -1,0 +1,11 @@
+{
+  "id": "uf_p028_new_low_count_3",
+  "label": "P028 近3日创新低天数",
+  "formula": "ts_sum(if_else(low < ts_delay(low, 1), 1, 0), 3)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P028",
+  "direction": "none"
+}

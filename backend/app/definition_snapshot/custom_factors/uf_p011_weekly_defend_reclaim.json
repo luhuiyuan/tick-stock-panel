@@ -1,0 +1,11 @@
+{
+  "id": "uf_p011_weekly_defend_reclaim",
+  "label": "P011 连续4周站稳10周线且成交量逐周温和放大",
+  "formula": "close = ctx.col(\"close\")\nma10 = ctx.col(\"ma10\")\nvolume = ctx.col(\"volume\")\nvol_ma20 = volume.rolling_mean(window_size=20).over(\"symbol\")\nabove4 = (close > ma10).cast(pl.Int8).rolling_sum(window_size=4).over(\"symbol\") >= 4\ngrow3 = (volume > volume.shift(1).over(\"symbol\")) & (volume.shift(1).over(\"symbol\") > volume.shift(2).over(\"symbol\")) & (volume.shift(2).over(\"symbol\") > volume.shift(3).over(\"symbol\"))\nmild = volume <= 2.5 * vol_ma20\npl.when(above4 & grow3 & mild).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P011",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p131_three_star_base",
+  "label": "P131 周线连续3周小实体且站稳5周线",
+  "formula": "open_ = ctx.col(\"open\")\nclose = ctx.col(\"close\")\nma5 = ctx.col(\"ma5\")\nbody_ratio = (close - open_).abs() / close.shift(1).over(\"symbol\")\nsmall = body_ratio <= 0.015\nsmall3 = small.cast(pl.Int8).rolling_sum(window_size=3).over(\"symbol\") >= 3\nabove5 = (close >= ma5).cast(pl.Int8).rolling_sum(window_size=3).over(\"symbol\") >= 3\npl.when(small3 & above5).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P131",
+  "direction": "none"
+}

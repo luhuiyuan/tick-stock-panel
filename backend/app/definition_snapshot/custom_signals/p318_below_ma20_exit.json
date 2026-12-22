@@ -1,0 +1,16 @@
+{
+  "id": "p318_below_ma20_exit",
+  "name": "P318 收盘跌破MA20离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

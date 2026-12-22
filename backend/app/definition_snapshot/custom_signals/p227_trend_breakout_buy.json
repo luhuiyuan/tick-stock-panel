@@ -1,0 +1,51 @@
+{
+  "id": "p227_trend_breakout_buy",
+  "name": "P227 趋势向上放量突破前10日高点买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "ma20",
+      "op": ">",
+      "right": "ma60",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p016_ma60_slope_5",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "uf_p204_platform_high",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p158_vol_ratio_20",
+      "op": ">",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p227_higher_low",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

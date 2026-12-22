@@ -1,0 +1,16 @@
+{
+  "id": "p293_break_event_open_exit",
+  "name": "P293 跌破异动线开盘价离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 3
+    }
+  ]
+}

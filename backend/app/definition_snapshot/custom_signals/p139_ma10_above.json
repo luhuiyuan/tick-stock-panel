@@ -1,0 +1,23 @@
+{
+  "id": "p139_ma10_above",
+  "name": "P139 收盘站稳向上的MA10",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p139_ma10_slope_1d",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

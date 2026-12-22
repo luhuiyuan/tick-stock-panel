@@ -1,0 +1,11 @@
+{
+  "id": "uf_p215_ret_60d",
+  "label": "P215 近60日累计涨幅",
+  "formula": "close / ts_delay(close, 60) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P215",
+  "direction": "none"
+}

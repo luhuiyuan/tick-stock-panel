@@ -1,0 +1,23 @@
+{
+  "id": "p180_break_mid_exit",
+  "name": "P180 实体跌破中轨且中轨走平或向下离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p150_ma20_slope_1d",
+      "op": "<=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

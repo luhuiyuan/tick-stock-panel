@@ -1,0 +1,23 @@
+{
+  "id": "p314_pullback_ma10_hold",
+  "name": "P314 回踩MA10收盘不破",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

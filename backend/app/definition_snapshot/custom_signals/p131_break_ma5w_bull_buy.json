@@ -1,0 +1,16 @@
+{
+  "id": "p131_break_ma5w_bull_buy",
+  "name": "P131 周线放量阳线站稳5周线买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p131_break_ma5w_bull",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

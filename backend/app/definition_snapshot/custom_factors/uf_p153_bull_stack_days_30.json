@@ -1,0 +1,11 @@
+{
+  "id": "uf_p153_bull_stack_days_30",
+  "label": "P153 近30日MA24>MA72>MA200天数",
+  "formula": "ts_sum(if_else(ts_mean(close, 24) > ts_mean(close, 72), if_else(ts_mean(close, 72) > ts_mean(close, 200), 1, 0), 0), 30)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P153",
+  "direction": "none"
+}

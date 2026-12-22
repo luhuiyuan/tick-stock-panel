@@ -1,0 +1,37 @@
+{
+  "id": "p111_false_yin_volume_bar",
+  "name": "P111 次日假阴真阳且成交量显著大于涨停日",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "open",
+      "op": ">",
+      "right": "field:close",
+      "leftDays": 1,
+      "rightDays": 2
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:close",
+      "leftDays": 1,
+      "rightDays": 2
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 1,
+      "rightDays": 0
+    }
+  ]
+}

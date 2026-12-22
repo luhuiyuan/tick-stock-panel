@@ -1,0 +1,65 @@
+{
+  "id": "p241_right_side_resonance_buy",
+  "name": "P241 右侧突破关键长期压力位+2倍均量+均线多头排列共振买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_close_prev60_high_ratio",
+      "op": ">",
+      "right": 1.0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p158_vol_ratio_20",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ma5",
+      "op": ">",
+      "right": "field:ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ma10",
+      "op": ">",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ma20",
+      "op": ">",
+      "right": "field:ma60",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p150_ma20_slope_1d",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

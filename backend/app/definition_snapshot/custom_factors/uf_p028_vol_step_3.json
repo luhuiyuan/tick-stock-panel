@@ -1,0 +1,11 @@
+{
+  "id": "uf_p028_vol_step_3",
+  "label": "P028 近3日均量相对前3日均量",
+  "formula": "ts_mean(volume, 3) / ts_delay(ts_mean(volume, 3), 3)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P028",
+  "direction": "none"
+}

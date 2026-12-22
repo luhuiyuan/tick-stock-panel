@@ -1,0 +1,11 @@
+{
+  "id": "uf_p011_bearish_engulf_reversal",
+  "label": "P011 周线阳线实体反包前周长阴线实体且成交量达近期均量3倍",
+  "formula": "open_ = ctx.col(\"open\")\nclose = ctx.col(\"close\")\nvolume = ctx.col(\"volume\")\nprev_open = open_.shift(1).over(\"symbol\")\nprev_close = close.shift(1).over(\"symbol\")\nprev_bear = prev_close < prev_open\ncurr_bull = close > open_\nengulf = (open_ <= prev_close) & (close >= prev_open)\nvol_avg8 = volume.shift(1).over(\"symbol\").rolling_mean(window_size=8).over(\"symbol\")\nvol3x = volume >= 3.0 * vol_avg8\npl.when(prev_bear & curr_bull & engulf & vol3x).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P011",
+  "direction": "none"
+}

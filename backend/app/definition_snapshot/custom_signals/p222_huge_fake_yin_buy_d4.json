@@ -1,0 +1,65 @@
+{
+  "id": "p222_huge_fake_yin_buy_d4",
+  "name": "P222 4日前低位巨量假阴、次日缩量、今日放量突破假阴最高价",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.4,
+      "leftDays": 4,
+      "rightDays": 4
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 4,
+      "rightDays": 4
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:close",
+      "leftDays": 4,
+      "rightDays": 5
+    },
+    {
+      "left": "uf_p204_breakout_vol_ratio",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 4,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p222_shrink_next_ratio_d4",
+      "op": "<=",
+      "right": 0.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 4
+    },
+    {
+      "left": "close",
+      "op": "<=",
+      "right": "field:high",
+      "leftDays": 1,
+      "rightDays": 4
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

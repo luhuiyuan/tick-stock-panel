@@ -1,0 +1,22 @@
+{
+  "id": "p166_ant_climbing_acceleration_buy",
+  "name": "P166 蚂蚁上树后放量加速买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p166_small_yang_ant_setup",
+        "days": 0
+      },
+      {
+        "ref": "p166_acceleration_yang_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

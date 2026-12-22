@@ -1,0 +1,11 @@
+{
+  "id": "uf_p083_bottom_volume_event",
+  "label": "P083 近20日底部放量上涨异动次数（量≥5日均量2倍、收阳涨≥3%）",
+  "formula": "ts_sum(if_else(volume / ts_mean(volume, 5) >= 2.0, if_else(close > open, if_else(close / ts_delay(close, 1) - 1 >= 0.03, 1, 0), 0), 0), 20)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P083",
+  "direction": "none"
+}

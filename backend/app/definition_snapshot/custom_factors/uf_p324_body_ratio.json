@@ -1,0 +1,11 @@
+{
+  "id": "uf_p324_body_ratio",
+  "label": "P324 阳线实体占K线振幅比例（阴线记负）",
+  "formula": "op = ctx.col(\"open\")\ncl = ctx.col(\"close\")\nhigh = ctx.col(\"high\")\nlow = ctx.col(\"low\")\npl.when(high > low).then((cl - op) / (high - low)).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P324",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p208_first_board_flag",
+  "label": "P208 首板标记（当日涨停且前一日未涨停）",
+  "formula": "is_lu = (ctx.col(\"raw_close\") >= ctx.col(\"limit_up_price\")) & (ctx.col(\"limit_up_price\") > 0)\nprev_lu = is_lu.shift(1).over(\"symbol\").fill_null(False)\n(is_lu & ~prev_lu).cast(pl.Int8).cast(pl.Float64)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P208",
+  "direction": "none"
+}

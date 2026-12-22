@@ -1,0 +1,44 @@
+{
+  "id": "p014_cci_zero_spring",
+  "name": "P014 上升趋势中CCI零轴弹簧",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p014_cci_14",
+      "op": ">",
+      "right": -30,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p014_cci_14",
+      "op": "<",
+      "right": 30,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p014_cci_14",
+      "op": ">",
+      "right": "field:uf_p014_cci_14",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p014_ma20_slope_1d",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

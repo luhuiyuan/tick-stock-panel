@@ -1,0 +1,58 @@
+{
+  "id": "p113_box_absorb_breakout_buy",
+  "name": "P113 箱体多次涨停放量回落吸筹后放量突破上沿",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "limit_up_price",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p113_box_width",
+      "op": "<=",
+      "right": 0.25,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p113_absorb_count_60",
+      "op": ">=",
+      "right": 2,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p113_box_high_40",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

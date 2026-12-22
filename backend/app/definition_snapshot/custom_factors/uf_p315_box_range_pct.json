@@ -1,0 +1,11 @@
+{
+  "id": "uf_p315_box_range_pct",
+  "label": "P315 此前10日区间振幅（高点-低点）/当前收盘",
+  "formula": "high = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nbh = high.shift(1).over(\"symbol\").rolling_max(window_size=10).over(\"symbol\")\nbl = low.shift(1).over(\"symbol\").rolling_min(window_size=10).over(\"symbol\")\n(bh - bl) / ctx.col(\"close\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P315",
+  "direction": "none"
+}

@@ -1,0 +1,30 @@
+{
+  "id": "p286_divergence_pinbar_buy",
+  "name": "P286 底背驰+Pinbar探底针买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p286_bottom_divergence_60",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p286_pinbar",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

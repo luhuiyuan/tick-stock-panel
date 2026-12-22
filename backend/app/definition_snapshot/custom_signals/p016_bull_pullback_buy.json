@@ -1,0 +1,26 @@
+{
+  "id": "p016_bull_pullback_buy",
+  "name": "P016 均线多头排列回踩MA20确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p016_bull_stack_above_ema200",
+        "days": 0
+      },
+      {
+        "ref": "p016_pullback_ma20_shrink",
+        "days": 0
+      },
+      {
+        "ref": "p016_reversal_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

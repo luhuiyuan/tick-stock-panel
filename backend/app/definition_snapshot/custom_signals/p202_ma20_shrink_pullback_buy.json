@@ -1,0 +1,51 @@
+{
+  "id": "p202_ma20_shrink_pullback_buy",
+  "name": "P202 缩量回踩MA20止跌收阳买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p150_ma20_slope_1d",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "uf_p197_pullback_zone_upper",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p093_vol_shrink_5_20",
+      "op": "<=",
+      "right": 0.9,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

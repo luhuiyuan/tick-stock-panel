@@ -1,0 +1,16 @@
+{
+  "id": "p024_rsi7_below_80",
+  "name": "P024 RSI7跌破80",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "rsi_7",
+      "op": "<",
+      "right": "80",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

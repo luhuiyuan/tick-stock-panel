@@ -1,0 +1,26 @@
+{
+  "id": "p111_false_yin_buy",
+  "name": "P111 涨停后真阳假阴天量阴买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p111_first_limit_setup",
+        "days": 0
+      },
+      {
+        "ref": "p111_false_yin_volume_bar",
+        "days": 0
+      },
+      {
+        "ref": "p111_next_open_break_buy",
+        "days": 0
+      }
+    ]
+  }
+}

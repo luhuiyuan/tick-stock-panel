@@ -1,0 +1,11 @@
+{
+  "id": "uf_p060_box_amp_7",
+  "label": "P060 近7日箱体振幅（最高-最低）/最低",
+  "formula": "(ts_max(high, 7) - ts_min(low, 7)) / ts_min(low, 7)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P060",
+  "direction": "none"
+}

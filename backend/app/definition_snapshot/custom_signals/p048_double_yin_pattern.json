@@ -1,0 +1,37 @@
+{
+  "id": "p048_double_yin_pattern",
+  "name": "P048 涨停后双阴洗盘形态",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p048_body_abs",
+      "op": "<",
+      "right": "field:uf_p048_body_abs",
+      "leftDays": 2,
+      "rightDays": 1
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "field:volume",
+      "leftDays": 2,
+      "rightDays": 1
+    }
+  ]
+}

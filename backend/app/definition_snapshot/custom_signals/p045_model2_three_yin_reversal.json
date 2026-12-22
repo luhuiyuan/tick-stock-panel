@@ -1,0 +1,22 @@
+{
+  "id": "p045_model2_three_yin_reversal",
+  "name": "P045 模型二三阴反转买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p045_model2_three_yin_setup",
+        "days": 0
+      },
+      {
+        "ref": "p045_model2_reversal_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

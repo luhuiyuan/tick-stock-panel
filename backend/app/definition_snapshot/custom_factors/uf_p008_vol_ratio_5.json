@@ -1,0 +1,11 @@
+{
+  "id": "uf_p008_vol_ratio_5",
+  "label": "P008 成交量相对5日均量比",
+  "formula": "volume / ts_mean(volume, 5)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P008",
+  "direction": "none"
+}

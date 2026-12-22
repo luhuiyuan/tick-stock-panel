@@ -1,0 +1,11 @@
+{
+  "id": "uf_p131_volume_stack_pullback",
+  "label": "P131 周线连续堆量后缩量回踩不破5周线",
+  "formula": "close = ctx.col(\"close\")\nopen_ = ctx.col(\"open\")\nlow = ctx.col(\"low\")\nma5 = ctx.col(\"ma5\")\nvolume = ctx.col(\"volume\")\nstack3 = (volume.shift(1).over(\"symbol\") > volume.shift(2).over(\"symbol\")) & (volume.shift(2).over(\"symbol\") > volume.shift(3).over(\"symbol\")) & (volume.shift(3).over(\"symbol\") > volume.shift(4).over(\"symbol\"))\npullback = (close < open_) | (close < close.shift(1).over(\"symbol\"))\nshrink = volume < volume.shift(1).over(\"symbol\")\nhold_ma5 = (low >= ma5) & (close >= ma5)\npl.when(stack3 & pullback & shrink & hold_ma5).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P131",
+  "direction": "none"
+}

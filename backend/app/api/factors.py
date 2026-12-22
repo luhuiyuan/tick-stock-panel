@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import json
-from collections.abc import Iterator
 from datetime import timedelta
 from typing import Annotated
 
@@ -245,6 +243,13 @@ def _data_dir(request: Request):
     return Path(root)
 
 
+def _invalidate(request: Request) -> None:
+    """因子定义变化后统一清理表达式/计算/策略缓存。"""
+    from app.services.definition_runtime import refresh_definition_runtime
+
+    refresh_definition_runtime(request)
+
+
 def _slugify_id(label: str, prefix: str) -> str:
     base = "".join(ch if ch.isascii() and (ch.isalnum() or ch == "_") else "_" for ch in label.lower())
     candidate = f"{prefix}_{base}".strip("_")[:44]
@@ -310,6 +315,7 @@ def create_custom_factor(req: CustomFactorCreateRequest, request: Request) -> di
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     store.save_one(data_dir, definition)
+    _invalidate(request)
     return {"ok": True, "id": factor_id, "version": definition["version"]}
 
 
@@ -337,6 +343,7 @@ def create_composite_factor(req: CompositeFactorCreateRequest, request: Request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     store.save_one(data_dir, definition)
+    _invalidate(request)
     return {"ok": True, "id": factor_id, "version": definition["version"]}
 
 
@@ -382,66 +389,24 @@ def update_custom_factor(factor_id: str, req: CustomFactorUpdateRequest, request
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     store.save_one(data_dir, target)
+    _invalidate(request)
     return {"ok": True, "id": factor_id, "version": target["version"], "status": target["status"]}
 
 
-def _iter_json_strings(node) -> Iterator[str]:
-    """递归产出 JSON 树中的所有字符串键与值 (用于精确等值匹配)。"""
-    if isinstance(node, str):
-        yield node
-    elif isinstance(node, dict):
-        for key, value in node.items():
-            yield key
-            yield from _iter_json_strings(value)
-    elif isinstance(node, list):
-        for item in node:
-            yield from _iter_json_strings(item)
-
-
-def _strategy_references_factor(text: str, factor_id: str) -> bool:
-    """策略 JSON 是否引用该因子 — 解析后对字符串键值精确等值匹配。
-
-    历史实现为子串包含 (`factor_id in text`), id 互为前缀时误报
-    (删 uf_a 被 uf_ab 的引用挡住), 把无害删除逼成危险的强删路径。
-    JSON 损坏时回退子串匹配 (fail-closed: 宁可误拒不可漏放)。
-    """
-    try:
-        parsed = json.loads(text)
-    except ValueError:
-        return factor_id in text
-    return any(value == factor_id for value in _iter_json_strings(parsed))
-
-
 def _find_references(data_dir, factor_id: str) -> list[str]:
-    """扫描策略与复合因子定义中的引用 (删除前 fail-closed 检查)。"""
-    references: list[str] = []
-    strategies_dir = data_dir / "strategies"
-    if strategies_dir.is_dir():
-        for file in strategies_dir.glob("*.json"):
-            try:
-                text = file.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            if _strategy_references_factor(text, factor_id):
-                references.append(f"strategies/{file.name}")
-    for definition in store.load_all(data_dir):
-        if str(definition.get("id")) == factor_id:
-            continue
-        spec = get_factor(str(definition.get("id")))
-        members = definition.get("members")
-        if (isinstance(members, dict) and factor_id in members) or (spec and factor_id in spec.inputs):
-            references.append(f"custom_factors/{definition.get('id')}.json")
-    return references
+    """删除前引用检查 — 委托统一引用服务扫描策略/信号/复合因子/覆盖配置。"""
+    from app.services.definition_references import find_factor_references
+
+    return find_factor_references(data_dir, factor_id)
 
 
 @router.delete("/custom/{factor_id}")
 def delete_custom_factor(factor_id: str, request: Request, force: bool = Query(default=False)) -> dict:
     """删除自定义/复合因子; 有引用时列出引用方并拒绝 (需 force)。"""
     data_dir = _data_dir(request)
-    from app.factors.registry import get_factor
-
-    # 引用检查必须排在存在性判定之前: 下面用来探测「盘上是否有定义」的
-    # store.delete_one 本身就会删文件, 反过来会出现「拒绝删除」但定义已被删掉。
+    # 存在性不能依赖 get_factor: 定义可能因成员失效而未被注册, 但仍需支持删除。
+    if store.load_one(data_dir, factor_id) is None and get_factor(factor_id) is None:
+        raise HTTPException(status_code=404, detail=f"因子不存在: {factor_id}")
     references = _find_references(data_dir, factor_id)
     if references and not force:
         raise HTTPException(
@@ -449,15 +414,13 @@ def delete_custom_factor(factor_id: str, request: Request, force: bool = Query(d
             detail={"message": "该因子仍有引用, 拒绝删除 (可带 force=true 强制)", "references": references},
         )
     try:
-        if get_factor(factor_id) is None and not store.delete_one(data_dir, factor_id):
-            raise HTTPException(status_code=404, detail=f"因子不存在: {factor_id}")
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    try:
         unregister_factor(factor_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    store.delete_one(data_dir, factor_id)
+    except ValueError:
+        # 孤儿因子(未注册)允许删除; 其他注销异常不阻断已确认的删除。
+        pass
+    if not store.delete_one(data_dir, factor_id) and get_factor(factor_id) is None:
+        raise HTTPException(status_code=404, detail=f"因子不存在: {factor_id}")
+    _invalidate(request)
     return {"ok": True, "id": factor_id, "removed_references": references}
 
 
@@ -486,6 +449,7 @@ def update_factor_status(factor_id: str, req: FactorStatusRequest, request: Requ
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     store.save_one(data_dir, target)
+    _invalidate(request)
     return {"ok": True, "id": factor_id, "status": req.status}
 
 
@@ -508,6 +472,7 @@ def _set_factor_archived(factor_id: str, archived: bool, request: Request) -> di
     target["archived_at"] = store._now() if archived else None
     target["updated_at"] = store._now()
     store.save_one(data_dir, target)
+    _invalidate(request)
     return {"ok": True, "id": factor_id, "archived": archived}
 
 
@@ -545,4 +510,5 @@ def update_factor_group(factor_id: str, req: FactorGroupRequest, request: Reques
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     store.save_one(data_dir, target)
+    _invalidate(request)
     return {"ok": True, "id": factor_id, "group": group}

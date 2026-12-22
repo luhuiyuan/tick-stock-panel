@@ -1,0 +1,11 @@
+{
+  "id": "uf_p310_vol_ratio_5_60",
+  "label": "P310 MAV5相对MAV60",
+  "formula": "ts_mean(volume, 5) / ts_mean(volume, 60)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P310",
+  "direction": "none"
+}

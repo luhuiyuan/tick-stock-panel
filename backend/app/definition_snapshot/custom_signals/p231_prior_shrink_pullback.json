@@ -1,0 +1,30 @@
+{
+  "id": "p231_prior_shrink_pullback",
+  "name": "P231 前一日缩量回踩MA20不破",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:ma20",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:ma20",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:vol_ma5",
+      "leftDays": 1,
+      "rightDays": 1
+    }
+  ]
+}

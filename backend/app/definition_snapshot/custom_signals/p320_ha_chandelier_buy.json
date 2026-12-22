@@ -1,0 +1,30 @@
+{
+  "id": "p320_ha_chandelier_buy",
+  "name": "P320 ZLSMA50上方且平均K线向上穿越吊灯多头止损线买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p320_zlsma50",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ha_close",
+      "op": ">",
+      "right": "field:uf_p320_chandelier_stop",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ha_close",
+      "op": "<=",
+      "right": "field:uf_p320_chandelier_stop",
+      "leftDays": 1,
+      "rightDays": 1
+    }
+  ]
+}

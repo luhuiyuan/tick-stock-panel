@@ -1,0 +1,11 @@
+{
+  "id": "uf_p232_bias_ma10",
+  "label": "P232 收盘相对MA10乖离绝对值",
+  "formula": "abs(close / ts_mean(close, 10) - 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P232",
+  "direction": "none"
+}

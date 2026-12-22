@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app.strategy import custom_signals
@@ -21,21 +21,10 @@ def _data_dir(request: Request) -> Path:
 
 
 def _invalidate(request: Request) -> None:
-    """失效自定义信号表达式缓存, 并清掉含旧信号列的计算缓存。
+    """失效自定义信号表达式/计算缓存(统一走定义运行时刷新服务)。"""
+    from app.services.definition_runtime import refresh_definition_runtime
 
-    信号增删会改变注入列集合: 只清表达式缓存不够, repo 内存缓存 /
-    strategy 磁盘缓存里算好的历史窗口仍不含新 csg_ 列 (或仍含已删列),
-    需要一并清除, 否则创建信号后立即运行策略仍会报缺列。
-    盘中信号定义缓存(intraday)一并失效, 下一分钟 bucket 即生效。
-    """
-    custom_signals.invalidate_intraday_cache()
-    from app.indicators.pipeline import invalidate_custom_signals
-    invalidate_custom_signals()
-    from app.services import strategy_cache
-    strategy_cache.clear_cache(_data_dir(request))
-    repo = request.app.state.repo
-    if hasattr(repo, "clear_cache"):
-        repo.clear_cache()
+    refresh_definition_runtime(request)
 
 
 class ConditionModel(BaseModel):
@@ -312,14 +301,25 @@ def unarchive_signal(signal_id: str, request: Request):
 
 
 @router.delete("/{signal_id}")
-def delete_signal(signal_id: str, request: Request):
+def delete_signal(signal_id: str, request: Request, force: bool = Query(default=False)):
     if not custom_signals.ID_RE.match(signal_id):
         raise HTTPException(status_code=400, detail="信号 id 非法")
-    deleted = custom_signals.delete_one(_data_dir(request), signal_id)
+    data_dir = _data_dir(request)
+    if custom_signals.load_one(data_dir, signal_id) is None:
+        raise HTTPException(status_code=404, detail="信号不存在")
+    from app.services.definition_references import find_signal_references
+
+    references = find_signal_references(data_dir, signal_id)
+    if references and not force:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": "该信号仍有引用, 拒绝删除 (可带 force=true 强制)", "references": references},
+        )
+    deleted = custom_signals.delete_one(data_dir, signal_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="信号不存在")
     _invalidate(request)
-    return {"ok": True}
+    return {"ok": True, "removed_references": references}
 
 
 # ── 盘中信号历史回放 ────────────────────────────────────

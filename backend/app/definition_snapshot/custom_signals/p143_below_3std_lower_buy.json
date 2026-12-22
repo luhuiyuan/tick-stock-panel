@@ -1,0 +1,16 @@
+{
+  "id": "p143_below_3std_lower_buy",
+  "name": "P143 收盘跌破20日3倍标准差下轨",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p143_dev_3std",
+      "op": "<",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

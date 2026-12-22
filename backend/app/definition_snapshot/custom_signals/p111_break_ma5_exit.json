@@ -1,0 +1,16 @@
+{
+  "id": "p111_break_ma5_exit",
+  "name": "P111 跌破5日线离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

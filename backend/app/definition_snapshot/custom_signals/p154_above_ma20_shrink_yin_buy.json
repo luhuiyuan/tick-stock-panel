@@ -1,0 +1,22 @@
+{
+  "id": "p154_above_ma20_shrink_yin_buy",
+  "name": "P154 20日线上缩量阴回踩确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p154_above_ma20_shrink_yin_setup",
+        "days": 0
+      },
+      {
+        "ref": "p154_reversal_volume_yang_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

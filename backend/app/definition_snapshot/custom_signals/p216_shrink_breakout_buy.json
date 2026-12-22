@@ -1,0 +1,22 @@
+{
+  "id": "p216_shrink_breakout_buy",
+  "name": "P216 分歧转一致缩量突破买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p216_volume_spike_hold_setup",
+        "days": 0
+      },
+      {
+        "ref": "p216_shrink_breakout_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

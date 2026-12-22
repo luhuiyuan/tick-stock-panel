@@ -1,0 +1,11 @@
+{
+  "id": "uf_p104_dea_fast",
+  "label": "P104 短线MACD DEA(6,13,5)",
+  "formula": "ctx.col(\"uf_p104_dif_fast\").ewm_mean(alpha=0.3333333333333333, adjust=False).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P104",
+  "direction": "none"
+}

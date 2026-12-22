@@ -1,0 +1,26 @@
+{
+  "id": "p231_bull_bear_line_reversal_buy",
+  "name": "P231 牛熊线上缩量回踩后放量反包买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p231_above_ma250",
+        "days": 0
+      },
+      {
+        "ref": "p231_prior_shrink_pullback",
+        "days": 0
+      },
+      {
+        "ref": "p231_reversal_volume",
+        "days": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p069_daily_pullback_confirm",
+  "label": "P069 日线回踩MA20附近后收阳企稳且缩量",
+  "formula": "low = ctx.col(\"low\")\nclose = ctx.col(\"close\")\nopen_ = ctx.col(\"open\")\nma20 = ctx.col(\"ma20\")\nvolume = ctx.col(\"volume\")\nprev_low = low.shift(1).over(\"symbol\")\nreclaim = (prev_low <= 1.02 * ma20.shift(1).over(\"symbol\")) & (close >= ma20) & (close > open_)\nprev_vol5 = volume.shift(1).over(\"symbol\").rolling_mean(window_size=5).over(\"symbol\")\nshrink = volume <= prev_vol5\npl.when((reclaim & shrink).fill_null(False)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 跨周期",
+  "direction": "none"
+}

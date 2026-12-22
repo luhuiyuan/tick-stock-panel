@@ -1,0 +1,16 @@
+{
+  "id": "p206_uptrend_exhaustion_exit",
+  "name": "P206 上涨趋势末期衰竭离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p206_uptrend_exhaustion",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

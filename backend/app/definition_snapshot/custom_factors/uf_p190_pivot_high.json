@@ -1,0 +1,11 @@
+{
+  "id": "uf_p190_pivot_high",
+  "label": "P190 最近已确认收盘价摆动高点（尖顶，仅用当前及历史，无负向shift）",
+  "formula": "cl = ctx.col(\"close\")\nprev = cl.shift(1).over(\"symbol\")\nprev2 = cl.shift(2).over(\"symbol\")\nis_ph_prev = (prev > prev2) & (prev > cl)\nval = pl.when(is_ph_prev).then(prev).otherwise(None)\nval.forward_fill().over(\"symbol\").fill_null(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P190",
+  "direction": "none"
+}

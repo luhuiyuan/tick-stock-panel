@@ -1,0 +1,11 @@
+{
+  "id": "uf_p142_vol_vs_lu_d3",
+  "label": "P142 当日量相对3日前涨停日量比",
+  "formula": "volume / ts_delay(volume, 3)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P142",
+  "direction": "none"
+}

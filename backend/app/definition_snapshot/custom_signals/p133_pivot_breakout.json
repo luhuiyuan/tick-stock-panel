@@ -1,0 +1,44 @@
+{
+  "id": "p133_pivot_breakout",
+  "name": "P133 放量大阳突破支点线",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p133_pivot_high_45",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<=",
+      "right": "field:uf_p133_pivot_high_45",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.05,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p133_vol_break_ratio",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

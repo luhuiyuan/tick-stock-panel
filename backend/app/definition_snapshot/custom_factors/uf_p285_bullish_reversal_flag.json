@@ -1,0 +1,11 @@
+{
+  "id": "uf_p285_bullish_reversal_flag",
+  "label": "P285 看涨吞没或锤子线确认标记",
+  "formula": "body = (ctx.col(\"close\") - ctx.col(\"open\")).abs()\nlower = pl.min_horizontal(ctx.col(\"open\"), ctx.col(\"close\")) - ctx.col(\"low\")\nupper = ctx.col(\"high\") - pl.max_horizontal(ctx.col(\"open\"), ctx.col(\"close\"))\nprev_open = ctx.col(\"open\").shift(1).over(\"symbol\")\nprev_close = ctx.col(\"close\").shift(1).over(\"symbol\")\nhammer = (lower >= 2 * body) & (upper <= body)\nengulf = (ctx.col(\"close\") > ctx.col(\"open\")) & (prev_close < prev_open) & (ctx.col(\"open\") <= prev_close) & (ctx.col(\"close\") >= prev_open)\npl.when(hammer | engulf).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P285",
+  "direction": "none"
+}

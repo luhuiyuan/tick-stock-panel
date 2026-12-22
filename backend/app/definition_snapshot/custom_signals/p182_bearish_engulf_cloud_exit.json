@@ -1,0 +1,16 @@
+{
+  "id": "p182_bearish_engulf_cloud_exit",
+  "name": "P182 放量阴包阳或乌云盖顶离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p182_bearish_engulf_cloud",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

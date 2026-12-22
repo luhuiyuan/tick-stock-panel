@@ -1,0 +1,11 @@
+{
+  "id": "uf_p218_divergence_vol_15",
+  "label": "P218 近15日放量冲高回落分歧线最大成交量",
+  "formula": "ts_max(if_else(volume >= 2 * ts_delay(volume, 1), if_else(high / close - 1 >= 0.03, volume, 0), 0), 15)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P218",
+  "direction": "none"
+}

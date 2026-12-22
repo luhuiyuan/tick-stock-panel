@@ -1,0 +1,22 @@
+{
+  "id": "p115_shrink_down_double_volume_buy",
+  "name": "P115 缩量不跌后倍量阳买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p115_shrink_down_no_fall_setup",
+        "days": 0
+      },
+      {
+        "ref": "p115_double_volume_yang_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

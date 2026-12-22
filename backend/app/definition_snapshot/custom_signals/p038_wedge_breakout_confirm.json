@@ -1,0 +1,30 @@
+{
+  "id": "p038_wedge_breakout_confirm",
+  "name": "P038 放量阳线突破楔形上轨",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p038_upper_recent",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

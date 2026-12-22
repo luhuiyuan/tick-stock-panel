@@ -1,0 +1,23 @@
+{
+  "id": "p150_volume_mild_expand",
+  "name": "P150 成交量温和放大",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "vol_ratio_5d",
+      "op": ">=",
+      "right": 1.0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "vol_ratio_5d",
+      "op": "<=",
+      "right": 2.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

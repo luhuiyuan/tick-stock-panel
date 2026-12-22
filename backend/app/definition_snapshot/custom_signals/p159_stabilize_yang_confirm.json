@@ -1,0 +1,23 @@
+{
+  "id": "p159_stabilize_yang_confirm",
+  "name": "P159 缩量企稳阳线突破前日高点",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 1
+    }
+  ]
+}

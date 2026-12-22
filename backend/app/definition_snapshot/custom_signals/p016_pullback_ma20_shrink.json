@@ -1,0 +1,37 @@
+{
+  "id": "p016_pullback_ma20_shrink",
+  "name": "P016 回踩MA20附近缩量且MA20向上",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_low_ma20_bias",
+      "op": "<=",
+      "right": 0.02,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_low_ma20_bias",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": "<=",
+      "right": 0.8,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p150_ma20_slope_1d",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

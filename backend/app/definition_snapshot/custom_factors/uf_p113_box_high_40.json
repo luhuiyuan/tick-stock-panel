@@ -1,0 +1,11 @@
+{
+  "id": "uf_p113_box_high_40",
+  "label": "P113 此前40日箱体上沿",
+  "formula": "ts_delay(ts_max(high, 40), 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P113",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p196_top_div_count_10",
+  "label": "P196 近10日MACD红柱前高后低顶背离次数",
+  "formula": "ts_sum(if_else(high >= ts_delay(ts_max(high, 10), 1), if_else(macd_hist > 0, if_else(macd_hist < ts_delay(ts_max(macd_hist, 20), 1), 1, 0), 0), 0), 10)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P196",
+  "direction": "none"
+}

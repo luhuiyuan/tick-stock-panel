@@ -1,0 +1,23 @@
+{
+  "id": "p204_break_anchor_exit",
+  "name": "P204 跌破涨停高点锚定价离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "limit_up_price",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p204_limit_high_anchor",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

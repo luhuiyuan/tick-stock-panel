@@ -1,0 +1,11 @@
+{
+  "id": "uf_p319_prior_high_5",
+  "label": "P319 此前5日最高价（内部结构突破参考）",
+  "formula": "ctx.col(\"high\").shift(1).over(\"symbol\").rolling_max(window_size=5).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P319",
+  "direction": "none"
+}

@@ -1,0 +1,23 @@
+{
+  "id": "p181_red_extreme_breakdown_exit",
+  "name": "P181 收盘跌破近20日最长红柱对应K线最低价离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p181_red_extreme_low",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p181_red_extreme_low",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

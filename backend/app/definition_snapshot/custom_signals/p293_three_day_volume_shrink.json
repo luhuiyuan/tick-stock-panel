@@ -1,0 +1,30 @@
+{
+  "id": "p293_three_day_volume_shrink",
+  "name": "P293 异动后3日成交量均小于异动日",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:volume",
+      "leftDays": 2,
+      "rightDays": 3
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:volume",
+      "leftDays": 1,
+      "rightDays": 3
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:volume",
+      "leftDays": 0,
+      "rightDays": 3
+    }
+  ]
+}

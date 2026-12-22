@@ -1,0 +1,58 @@
+{
+  "id": "p258_fourth_touch_macd_breakout_buy",
+  "name": "P258 压力区三次上影试探后放量阳线突破且零轴上金叉买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p258_touch_count_10",
+      "op": ">=",
+      "right": 3,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p258_resistance",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_dif",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_dif",
+      "op": ">",
+      "right": "field:macd_dea",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_dif",
+      "op": "<=",
+      "right": "field:macd_dea",
+      "leftDays": 1,
+      "rightDays": 1
+    }
+  ]
+}

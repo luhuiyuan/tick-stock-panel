@@ -1,0 +1,30 @@
+{
+  "id": "p176_boll_macd_bottom_div_setup",
+  "name": "P176 价格创新低而MACD绿柱较前低谷抬升",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p149_low_vs_prior20low",
+      "op": "<=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_hist",
+      "op": "<",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p149_hist_ratio_20",
+      "op": "<",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

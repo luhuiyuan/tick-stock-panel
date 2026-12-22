@@ -1,0 +1,11 @@
+{
+  "id": "uf_p072_body_pct",
+  "label": "P072 当前K线实体幅度",
+  "formula": "(max(open, close) - min(open, close)) / prev_close",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P072",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p048_body_abs",
+  "label": "P048 阴线实体长度",
+  "formula": "abs(close - open)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P048",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p104_ema6",
+  "label": "P104 短线EMA6",
+  "formula": "ctx.col(\"close\").ewm_mean(alpha=0.2857142857142857, adjust=False).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P104",
+  "direction": "none"
+}

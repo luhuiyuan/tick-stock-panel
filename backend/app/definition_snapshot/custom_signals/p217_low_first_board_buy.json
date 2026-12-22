@@ -1,0 +1,23 @@
+{
+  "id": "p217_low_first_board_buy",
+  "name": "P217 低位首板涨停买入（次日了结）",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p208_first_board_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.4,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

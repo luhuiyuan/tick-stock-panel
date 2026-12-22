@@ -1,0 +1,11 @@
+{
+  "id": "uf_p028_gap_hold",
+  "label": "P028 近3日最低相对跳空日开盘",
+  "formula": "ts_min(low, 3) / ts_delay(open, 3) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P028",
+  "direction": "none"
+}

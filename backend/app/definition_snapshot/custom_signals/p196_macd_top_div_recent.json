@@ -1,0 +1,16 @@
+{
+  "id": "p196_macd_top_div_recent",
+  "name": "P196 近10日出现MACD红柱前高后低顶背离",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p196_top_div_count_10",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

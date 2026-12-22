@@ -1,0 +1,65 @@
+{
+  "id": "p185_trend_pullback_hammer_confirm_buy",
+  "name": "P185 多头结构突破前高后回踩支撑区、锤子线+实体阳线确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p185_uptrend_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p005_prev_box_high_20",
+      "leftDays": 4,
+      "rightDays": 4
+    },
+    {
+      "left": "uf_p285_bullish_reversal_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:uf_p005_prev_box_high_20",
+      "leftDays": 1,
+      "rightDays": 4
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:uf_p005_prev_box_high_20",
+      "leftDays": 1,
+      "rightDays": 4
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 1
+    }
+  ]
+}

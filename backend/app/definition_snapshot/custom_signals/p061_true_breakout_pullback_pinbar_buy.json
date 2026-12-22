@@ -1,0 +1,37 @@
+{
+  "id": "p061_true_breakout_pullback_pinbar_buy",
+  "name": "P061 真突破缩量回调后放量倒垂线买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p061_true_breakout_recent",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p187_upper_shadow_ratio",
+      "op": ">=",
+      "right": 0.6,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p173_upper_shadow",
+      "op": ">=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p158_vol_ratio_20",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

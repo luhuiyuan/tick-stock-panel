@@ -1,0 +1,11 @@
+{
+  "id": "uf_p187_signal_low",
+  "label": "P187 信号K线最低价",
+  "formula": "ts_delay(low, 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P187",
+  "direction": "none"
+}

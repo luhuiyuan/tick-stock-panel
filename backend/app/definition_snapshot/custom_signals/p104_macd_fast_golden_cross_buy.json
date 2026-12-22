@@ -1,0 +1,44 @@
+{
+  "id": "p104_macd_fast_golden_cross_buy",
+  "name": "P104 短线MACD(6,13,5)金叉且红柱刚冒头并放量",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p104_ema6",
+      "op": ">",
+      "right": "field:uf_p104_ema13",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p104_ema6",
+      "op": "<=",
+      "right": "field:uf_p104_ema13",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p104_hist_fast",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p104_hist_fast",
+      "op": "<=",
+      "right": 0,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">",
+      "right": 1.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

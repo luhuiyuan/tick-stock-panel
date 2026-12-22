@@ -1,0 +1,30 @@
+{
+  "id": "p135_long_yin_reversal_buy",
+  "name": "P135 低位光脚长上影大阴线次日被大阳完全反包且创高买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.4,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p135_yin_long_upper_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p135_yang_engulf_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

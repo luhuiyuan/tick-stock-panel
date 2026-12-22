@@ -1,0 +1,11 @@
+{
+  "id": "uf_p109_low_support_ratio_d3",
+  "label": "P109 回调2日最低价相对涨停半分位",
+  "formula": "ts_delay(ts_min(low, 2), 1) / ts_delay(uf_p067_limit_body_mid, 3)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P109",
+  "direction": "none"
+}

@@ -1,0 +1,65 @@
+{
+  "id": "p223_absorb_pullback_cross_buy",
+  "name": "P223 缩量吸筹平台后涨幅≥30%异动、缩量回踩后均线金叉并放量突围压力线买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p223_surge_after_box",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:ma20",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p008_vol_ratio_5",
+      "op": "<=",
+      "right": 0.8,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ma5",
+      "op": ">",
+      "right": "field:ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ma5",
+      "op": "<=",
+      "right": "field:ma10",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p204_platform_high",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p008_vol_ratio_5",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "id": "p324_structure_pullback_reversal_buy",
+  "name": "P324 多头结构回踩MA20关注区收饱满阳线反转买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p324_bull_structure",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ma20",
+      "op": ">",
+      "right": "field:ma60",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:uf_p324_pullback_zone_upper",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p324_body_ratio",
+      "op": ">=",
+      "right": 0.5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p182_bearish_engulf_cloud",
+  "label": "P182 放量阴包阳或乌云盖顶",
+  "formula": "open_ = ctx.col(\"open\")\nclose = ctx.col(\"close\")\nvolume = ctx.col(\"volume\")\nprev_open = open_.shift(1).over(\"symbol\")\nprev_close = close.shift(1).over(\"symbol\")\nvol_ma20 = volume.rolling_mean(window_size=20).over(\"symbol\")\nprev_bull = prev_close > prev_open\ntoday_bear = close < open_\nengulf = (open_ >= prev_close) & (close < prev_open)\ncloud = (open_ > prev_close) & (close < (prev_open + prev_close) / 2)\nvol_ok = volume >= 1.5 * vol_ma20\npl.when(prev_bull & today_bear & (engulf | cloud) & vol_ok).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P182",
+  "direction": "none"
+}

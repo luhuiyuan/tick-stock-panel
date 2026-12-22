@@ -1,0 +1,11 @@
+{
+  "id": "uf_p319_discount_retracement_20",
+  "label": "P319 20日区间回撤深度（(20日高-收盘)/(20日高-20日低)，≥0.5为折价区）",
+  "formula": "high = ctx.col(\"high\")\nlow = ctx.col(\"low\")\ncl = ctx.col(\"close\")\nh20 = high.rolling_max(window_size=20).over(\"symbol\")\nl20 = low.rolling_min(window_size=20).over(\"symbol\")\npl.when(h20 > l20).then((h20 - cl) / (h20 - l20)).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P319",
+  "direction": "none"
+}

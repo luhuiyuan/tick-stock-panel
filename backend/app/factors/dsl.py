@@ -43,7 +43,7 @@ FACTOR_COLUMN = "__dsl_factor__"
 # 基准列 (设计文档 §3.1); 指标列 = 注册表 base 因子, 已注册因子 id 经注册表解析。
 BASE_COLUMNS: frozenset[str] = frozenset({
     "open", "high", "low", "close", "volume", "amount",
-    "turnover_rate", "prev_close", "raw_close",
+    "turnover_rate", "prev_close", "raw_close", "limit_up_price",
 })
 
 MAX_AST_DEPTH = 12

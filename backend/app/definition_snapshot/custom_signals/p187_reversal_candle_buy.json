@@ -1,0 +1,22 @@
+{
+  "id": "p187_reversal_candle_buy",
+  "name": "P187 反转K线五条件确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p187_reversal_signal_k",
+        "days": 0
+      },
+      {
+        "ref": "p187_follow_through_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

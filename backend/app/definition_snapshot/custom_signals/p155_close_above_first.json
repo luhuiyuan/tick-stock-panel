@@ -1,0 +1,30 @@
+{
+  "id": "p155_close_above_first",
+  "name": "P155 后三根收盘不低于首根阳线收盘",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:close",
+      "leftDays": 0,
+      "rightDays": 3
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:close",
+      "leftDays": 1,
+      "rightDays": 3
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:close",
+      "leftDays": 2,
+      "rightDays": 3
+    }
+  ]
+}

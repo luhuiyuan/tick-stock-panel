@@ -459,12 +459,13 @@ class CacheMixin:
 
                 state_cols = [
                     "symbol",
-                    "ema5", "ema10", "ema20", "ema30", "ema60",
+                    "ema5", "ema10", "ema20", "ema30", "ema60", "ema_200",
                     "macd_dea",
                     "kdj_k", "kdj_d",
                     "atr_14",
                     "close", "high", "low",
                     "annual_vol_20d",
+                    "ha_open", "ha_close",
                 ]
                 existing_state = [c for c in state_cols if c in hist_all.columns]
                 state_source = _last_available_rows(
@@ -518,18 +519,44 @@ class CacheMixin:
         gain = pl.when(pl.col("_daily_delta") > 0).then(pl.col("_daily_delta")).otherwise(0.0)
         loss = pl.when(pl.col("_daily_delta") < 0).then(-pl.col("_daily_delta")).otherwise(0.0)
         rsi_exprs = []
-        for n in (6, 14, 24):
+        for n in (6, 7, 14, 24):
             a = 1.0 / n
             rsi_exprs.append(gain.ewm_mean(alpha=a, adjust=False).over("symbol").alias(f"_rsi_avg_gain_{n}"))
             rsi_exprs.append(loss.ewm_mean(alpha=a, adjust=False).over("symbol").alias(f"_rsi_avg_loss_{n}"))
+        df_rsi_full = df_rsi_base.with_columns(rsi_exprs)
         df_rsi = (
-            _last_available_rows(
-                df_rsi_base.with_columns(rsi_exprs), latest,
-            )
-            .select("symbol", *[f"_rsi_avg_gain_{n}" for n in (6, 14, 24)],
-                              *[f"_rsi_avg_loss_{n}" for n in (6, 14, 24)])
+            _last_available_rows(df_rsi_full, latest)
+            .select("symbol", *[f"_rsi_avg_gain_{n}" for n in (6, 7, 14, 24)],
+                              *[f"_rsi_avg_loss_{n}" for n in (6, 7, 14, 24)])
         )
         agg_a = agg_a.join(df_rsi, on="symbol", how="inner")
+
+        # StochRSI 递推状态: 今日 raw 依赖前 13 个 RSI14 + 今日 RSI14; K/D 还需前两日 raw/K
+        rsi14_g = pl.col("_rsi_avg_gain_14")
+        rsi14_l = pl.col("_rsi_avg_loss_14")
+        df_stoch = df_rsi_full.with_columns(
+            (100 - 100 / (1 + rsi14_g / pl.when(rsi14_l == 0).then(1e-12).otherwise(rsi14_l)))
+            .alias("_rsi14_series"),
+        ).with_columns([
+            pl.col("_rsi14_series").rolling_min(14).over("symbol").alias("_rsi14_min"),
+            pl.col("_rsi14_series").rolling_max(14).over("symbol").alias("_rsi14_max"),
+        ]).with_columns(
+            pl.when(pl.col("_rsi14_max") > pl.col("_rsi14_min"))
+              .then((pl.col("_rsi14_series") - pl.col("_rsi14_min")) /
+                    (pl.col("_rsi14_max") - pl.col("_rsi14_min")) * 100.0)
+              .otherwise(None).alias("_stoch_raw"),
+        ).with_columns(
+            pl.col("_stoch_raw").rolling_mean(3).over("symbol").alias("_stoch_k"),
+        )
+        df_stoch = df_stoch.sort(["symbol", "date"]).group_by("symbol").agg([
+            pl.col("_rsi14_series").tail(13).min().alias("_rsi14_hist_min13"),
+            pl.col("_rsi14_series").tail(13).max().alias("_rsi14_hist_max13"),
+            pl.col("_stoch_raw").tail(1).first().alias("_stochrsi_raw_lag1"),
+            pl.col("_stoch_raw").tail(2).first().alias("_stochrsi_raw_lag2"),
+            pl.col("_stoch_k").tail(1).first().alias("_stochrsi_k_lag1"),
+            pl.col("_stoch_k").tail(2).first().alias("_stochrsi_k_lag2"),
+        ])
+        agg_a = agg_a.join(df_stoch, on="symbol", how="left")
         logger.info("live agg step done: rsi state (%.2fs)", time.perf_counter() - step)
 
         # 前复权因子: adj_factor = close(复权) / raw_close(原始)
@@ -663,9 +690,10 @@ class CacheMixin:
         from app.indicators.pipeline import compute_indicators
 
         # 多读一段自然日, 再按交易日计数确定窗口起点 (长假前后 90 个自然日不足 60 个交易日)
+        # ema_200 / 平均K线递推需要更长暖机历史; 窗口裁剪在指标计算之后做
         lf = (
             scan_enriched_parquet(self._enriched_glob)
-            .filter(pl.col("date") >= start_60d - timedelta(days=60))
+            .filter(pl.col("date") >= latest - timedelta(days=500))
             .filter(pl.col("date") <= latest)
             .sort(["symbol", "date"])
         )
@@ -679,24 +707,24 @@ class CacheMixin:
         if df_hist.is_empty():
             return df_hist, pl.DataFrame()
         window_start = _live_agg_window_start(df_hist["date"], latest, start_60d)
-        df_hist = df_hist.filter(pl.col("date") >= window_start)
-
         df_with_indicators = compute_indicators(df_hist)
 
         state_cols = [
             "symbol",
-            "ema5", "ema10", "ema20", "ema30", "ema60",
+            "ema5", "ema10", "ema20", "ema30", "ema60", "ema_200",
             "macd_dea",
             "kdj_k", "kdj_d",
             "atr_14",
             "close", "high", "low",
             "annual_vol_20d",
+            "ha_open", "ha_close",
         ]
         existing_state = [c for c in state_cols if c in df_with_indicators.columns]
         agg_a = _last_available_rows(
             df_with_indicators.select("date", *existing_state), latest,
         ).select(existing_state)
 
+        df_hist = df_with_indicators.filter(pl.col("date") >= window_start)
         return df_hist, agg_a
 
     def _refresh_etf_enriched(self) -> None:

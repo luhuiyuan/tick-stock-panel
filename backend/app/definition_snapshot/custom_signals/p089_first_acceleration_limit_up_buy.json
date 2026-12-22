@@ -1,0 +1,44 @@
+{
+  "id": "p089_first_acceleration_limit_up_buy",
+  "name": "P089 分歧放量后首次高开加速涨停买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "limit_up_price",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "open",
+      "op": ">",
+      "right": "field:close",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p008_vol_ratio_5",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p089_prev_two_limit",
+      "op": "<=",
+      "right": 0,
+      "leftDays": 1,
+      "rightDays": 1
+    }
+  ]
+}

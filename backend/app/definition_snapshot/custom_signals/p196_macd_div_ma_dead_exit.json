@@ -1,0 +1,22 @@
+{
+  "id": "p196_macd_div_ma_dead_exit",
+  "name": "P196 MACD顶背离加5/10日线死叉离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p196_macd_top_div_recent",
+        "days": 0
+      },
+      {
+        "ref": "p196_ma5_dead_cross",
+        "days": 0
+      }
+    ]
+  }
+}

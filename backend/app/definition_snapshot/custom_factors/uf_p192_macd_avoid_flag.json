@@ -1,0 +1,11 @@
+{
+  "id": "uf_p192_macd_avoid_flag",
+  "label": "P192 MACD三不碰：双线零轴下方，或零轴上方死叉，或价格新高DIF未新高",
+  "formula": "high = ctx.col(\"high\")\ndif = ctx.col(\"macd_dif\")\ndea = ctx.col(\"macd_dea\")\nbelow_zero = (dif < 0) & (dea < 0)\nhigh_dead = (dif > 0) & (dea > 0) & (dif < dea)\ndiv = (high >= high.rolling_max(60).over(\"symbol\")) & (dif < dif.shift(60).over(\"symbol\"))\npl.when(below_zero | high_dead | div).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P192",
+  "direction": "none"
+}

@@ -1,0 +1,44 @@
+{
+  "id": "p205_downtrend_gap_volume_setup",
+  "name": "P205 下跌趋势高开爆量阳异动",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:ma60",
+      "leftDays": 3,
+      "rightDays": 3
+    },
+    {
+      "left": "open",
+      "op": ">",
+      "right": "field:close",
+      "leftDays": 3,
+      "rightDays": 4
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 3,
+      "rightDays": 3
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 3,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p004_drawdown_20d",
+      "op": "<=",
+      "right": -0.1,
+      "leftDays": 3,
+      "rightDays": 0
+    }
+  ]
+}

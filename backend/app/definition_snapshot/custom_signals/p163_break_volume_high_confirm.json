@@ -1,0 +1,37 @@
+{
+  "id": "p163_break_volume_high_confirm",
+  "name": "P163 放量突破前放量高点且量小于左侧放量",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 6
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:volume",
+      "leftDays": 0,
+      "rightDays": 6
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

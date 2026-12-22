@@ -1,0 +1,58 @@
+{
+  "id": "p310_price_volume_pullback",
+  "name": "P310 回踩MA25与MAV60企稳放量",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p310_low_to_ma25",
+      "op": ">=",
+      "right": 0.97,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p310_low_to_ma25",
+      "op": "<=",
+      "right": 1.02,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p310_ma25",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p310_vol_ratio_5_60",
+      "op": ">=",
+      "right": 0.9,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p310_vol_ratio_5_60",
+      "op": "<=",
+      "right": 1.15,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "field:vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

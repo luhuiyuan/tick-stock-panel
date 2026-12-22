@@ -1,0 +1,16 @@
+{
+  "id": "p043_bbi_bear",
+  "name": "P043 BBI跌回慢线下方",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p043_bbi",
+      "op": "<",
+      "right": "field:uf_p043_bbi_ma6",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

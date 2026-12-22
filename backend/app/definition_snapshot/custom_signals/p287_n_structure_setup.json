@@ -1,0 +1,44 @@
+{
+  "id": "p287_n_structure_setup",
+  "name": "P287 有效突破前高后回踩不破前高与起涨点",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p287_prior_high_12",
+      "leftDays": 2,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.05,
+      "leftDays": 2,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "uf_p287_pullback_low3",
+      "op": ">=",
+      "right": "field:uf_p287_wave_base_20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": ">=",
+      "right": "field:uf_p287_prior_high_12",
+      "leftDays": 1,
+      "rightDays": 0
+    }
+  ]
+}

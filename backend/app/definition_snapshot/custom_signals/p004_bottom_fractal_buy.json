@@ -1,0 +1,53 @@
+{
+  "id": "p004_bottom_fractal_buy",
+  "name": "P004 底分型后放量突破低量K高点买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "or",
+    "args": [
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p004_bottom_fractal_setup",
+            "days": 0
+          },
+          {
+            "ref": "p004_break_lowvol_bar3",
+            "days": 0
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p004_bottom_fractal_setup",
+            "days": 0
+          },
+          {
+            "ref": "p004_break_lowvol_bar2",
+            "days": 0
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p004_bottom_fractal_setup",
+            "days": 0
+          },
+          {
+            "ref": "p004_break_lowvol_bar1",
+            "days": 0
+          }
+        ]
+      }
+    ]
+  }
+}

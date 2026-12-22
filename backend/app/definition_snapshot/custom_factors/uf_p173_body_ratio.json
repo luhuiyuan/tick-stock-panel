@@ -1,0 +1,11 @@
+{
+  "id": "uf_p173_body_ratio",
+  "label": "P173 十字星实体相对前收",
+  "formula": "abs(close - open) / prev_close",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P173",
+  "direction": "none"
+}

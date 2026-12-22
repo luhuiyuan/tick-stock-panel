@@ -1,0 +1,11 @@
+{
+  "id": "uf_p028_yin_count_5",
+  "label": "P028 近5日阴线天数",
+  "formula": "ts_sum(if_else(close < open, 1, 0), 5)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P028",
+  "direction": "none"
+}

@@ -1,0 +1,16 @@
+{
+  "id": "p030_rise7_no_limit_exit",
+  "name": "P030 涨超7%仍未涨停离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p030_rise7_no_limit",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

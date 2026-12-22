@@ -1,0 +1,11 @@
+{
+  "id": "uf_p028_gap_open",
+  "label": "P028 开盘跳空幅度",
+  "formula": "open / prev_close - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P028",
+  "direction": "none"
+}

@@ -1,0 +1,16 @@
+{
+  "id": "p304_below_ema200",
+  "name": "P304 收盘跌破EMA200",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:ema_200",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

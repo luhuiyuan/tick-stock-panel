@@ -1,0 +1,65 @@
+{
+  "id": "p064_low_newlow_cross_reversal_buy",
+  "name": "P064 低位新低十字星次日阳线放量反包买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.3,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p062_doji_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p149_low_vs_prior20low",
+      "op": "<=",
+      "right": 0.0,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "high",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "low",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">",
+      "right": 1.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

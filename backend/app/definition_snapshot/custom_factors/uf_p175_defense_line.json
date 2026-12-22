@@ -1,0 +1,11 @@
+{
+  "id": "uf_p175_defense_line",
+  "label": "P175 生命线（最近一根不创新高0号K线往前第3根的最低价）",
+  "formula": "stall = ctx.col(\"high\") <= ctx.col(\"high\").shift(1).over(\"symbol\")\npl.when(stall).then(ctx.col(\"low\").shift(3).over(\"symbol\")).otherwise(None).forward_fill().over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P175",
+  "direction": "none"
+}

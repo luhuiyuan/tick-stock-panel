@@ -1,0 +1,44 @@
+{
+  "id": "p009_double_vol_hold_setup",
+  "name": "P009 低位倍量中大阳后回调不破其低点",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 5,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.05,
+      "leftDays": 5,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 5,
+      "rightDays": 5
+    },
+    {
+      "left": "uf_p213_hold_low",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.5,
+      "leftDays": 5,
+      "rightDays": 0
+    }
+  ]
+}

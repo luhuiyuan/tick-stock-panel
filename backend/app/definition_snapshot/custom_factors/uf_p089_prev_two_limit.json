@@ -1,0 +1,11 @@
+{
+  "id": "uf_p089_prev_two_limit",
+  "label": "P089 连续两日涨停标记",
+  "formula": "if_else(raw_close >= limit_up_price, if_else(ts_delay(raw_close, 1) >= ts_delay(limit_up_price, 1), 1, 0), 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P089",
+  "direction": "none"
+}

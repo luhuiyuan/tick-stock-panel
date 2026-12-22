@@ -1,0 +1,11 @@
+{
+  "id": "uf_p094_prior_spread4",
+  "label": "P094 前一日四均线最大相对乖离",
+  "formula": "ts_delay(uf_p115_ma_spread4, 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P094",
+  "direction": "none"
+}

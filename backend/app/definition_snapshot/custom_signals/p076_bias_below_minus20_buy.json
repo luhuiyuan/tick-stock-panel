@@ -1,0 +1,16 @@
+{
+  "id": "p076_bias_below_minus20_buy",
+  "name": "P076 收盘相对MA120偏离≤-20%买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p148_above_ma120",
+      "op": "<=",
+      "right": -0.2,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

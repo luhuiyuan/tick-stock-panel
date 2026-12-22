@@ -1,0 +1,44 @@
+{
+  "id": "p167_first_board_high_volume_setup",
+  "name": "P167 首板后次日高量并守住高量区间与首板实底",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 10,
+      "rightDays": 10
+    },
+    {
+      "left": "uf_p130_prior_limit_count5",
+      "op": "<=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 9,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p167_hold_range_low_8",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p167_hold_limit_low_8",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

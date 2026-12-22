@@ -1,0 +1,16 @@
+{
+  "id": "p310_break_ma25_exit",
+  "name": "P310 收盘跌破MA25离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p310_ma25",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

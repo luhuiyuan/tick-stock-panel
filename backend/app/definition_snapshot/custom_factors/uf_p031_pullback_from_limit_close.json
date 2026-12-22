@@ -1,0 +1,11 @@
+{
+  "id": "uf_p031_pullback_from_limit_close",
+  "label": "P031 收盘相对最近涨停日收盘的回撤幅度",
+  "formula": "raw_close = ctx.col(\"raw_close\")\nlimit_up = ctx.col(\"limit_up_price\")\nclose = ctx.col(\"close\")\nis_limit = (raw_close >= limit_up) & (limit_up > 0)\nanchor = pl.when(is_limit).then(close).otherwise(None).forward_fill().over(\"symbol\")\n(close / anchor - 1).fill_null(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P031",
+  "direction": "none"
+}

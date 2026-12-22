@@ -1,0 +1,53 @@
+{
+  "id": "p008_limit_up_bald_yin_buy",
+  "name": "P008 涨停后光头阴放量突破买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "or",
+    "args": [
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "limit_up",
+            "days": 2
+          },
+          {
+            "ref": "p008_breakout_d1",
+            "days": 0
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "limit_up",
+            "days": 3
+          },
+          {
+            "ref": "p008_breakout_d2",
+            "days": 0
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "limit_up",
+            "days": 4
+          },
+          {
+            "ref": "p008_breakout_d3",
+            "days": 0
+          }
+        ]
+      }
+    ]
+  }
+}

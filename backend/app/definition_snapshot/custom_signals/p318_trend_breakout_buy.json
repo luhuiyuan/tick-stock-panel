@@ -1,0 +1,23 @@
+{
+  "id": "p318_trend_breakout_buy",
+  "name": "P318 收盘站上MA20且突破此前20日最高价买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p005_prev_box_high_20",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

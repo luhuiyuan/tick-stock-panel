@@ -1,0 +1,11 @@
+{
+  "id": "uf_p075_support_d8",
+  "label": "P075 分歧后7日回调低点相对首板低点",
+  "formula": "ts_delay(ts_min(low, 7), 1) / ts_delay(low, 9)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P075",
+  "direction": "none"
+}

@@ -1,0 +1,44 @@
+{
+  "id": "p149_macd_bottom_div_filtered",
+  "name": "P149 零轴附近绿柱衰减底背离并金叉",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p149_low_vs_prior20low",
+      "op": "<=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_hist",
+      "op": "<",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p149_hist_ratio_20",
+      "op": "<=",
+      "right": 0.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p149_dif_near_zero",
+      "op": "<=",
+      "right": 0.02,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_dif",
+      "op": ">",
+      "right": "field:macd_dea",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

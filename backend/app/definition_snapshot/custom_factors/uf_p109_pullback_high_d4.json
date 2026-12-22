@@ -1,0 +1,11 @@
+{
+  "id": "uf_p109_pullback_high_d4",
+  "label": "P109 回调3日最高价",
+  "formula": "ts_delay(ts_max(high, 3), 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P109",
+  "direction": "none"
+}

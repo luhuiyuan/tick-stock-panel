@@ -1,0 +1,23 @@
+{
+  "id": "p133_prior_uptrend",
+  "name": "P133 前期有明显上升趋势",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p133_gain_45d",
+      "op": ">=",
+      "right": 0.25,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

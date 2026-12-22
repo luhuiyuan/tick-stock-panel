@@ -1,0 +1,34 @@
+{
+  "id": "p208_first_board_yin_wash_buy",
+  "name": "P208 首板放量阴破位洗盘后放量阳线反包买点",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "type": "composite",
+  "conditions": [],
+  "expr": {
+    "op": "or",
+    "args": [
+      {
+        "ref": "p208_first_board_yin_wash_buy_d4",
+        "days": 0
+      },
+      {
+        "ref": "p208_first_board_yin_wash_buy_d5",
+        "days": 0
+      },
+      {
+        "ref": "p208_first_board_yin_wash_buy_d6",
+        "days": 0
+      },
+      {
+        "ref": "p208_first_board_yin_wash_buy_d7",
+        "days": 0
+      },
+      {
+        "ref": "p208_first_board_yin_wash_buy_d8",
+        "days": 0
+      }
+    ]
+  }
+}

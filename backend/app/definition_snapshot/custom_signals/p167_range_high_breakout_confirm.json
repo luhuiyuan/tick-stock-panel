@@ -1,0 +1,30 @@
+{
+  "id": "p167_range_high_breakout_confirm",
+  "name": "P167 放量阳线突破首板次日高量K高点",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p167_range_high",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.2,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

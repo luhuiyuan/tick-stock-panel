@@ -1,0 +1,23 @@
+{
+  "id": "p139_macd_dead",
+  "name": "P139 MACD死叉",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "macd_dif",
+      "op": "<",
+      "right": "field:macd_dea",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_dif",
+      "op": ">=",
+      "right": "field:macd_dea",
+      "leftDays": 1,
+      "rightDays": 1
+    }
+  ]
+}

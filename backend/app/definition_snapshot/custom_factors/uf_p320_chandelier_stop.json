@@ -1,0 +1,11 @@
+{
+  "id": "uf_p320_chandelier_stop",
+  "label": "P320 吊灯多头止损线（最高价-2×ATR1）",
+  "formula": "high = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nprev = ctx.col(\"close\").shift(1).over(\"symbol\")\ntr = pl.max_horizontal(high - low, (high - prev).abs(), (low - prev).abs())\nhigh - 2.0 * tr",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P320",
+  "direction": "none"
+}

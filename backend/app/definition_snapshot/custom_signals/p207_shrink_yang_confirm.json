@@ -1,0 +1,37 @@
+{
+  "id": "p207_shrink_yang_confirm",
+  "name": "P207 次日缩量阳线不破低点且收盘走强确认",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": "<=",
+      "right": 0.7,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:close",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "low",
+      "op": ">=",
+      "right": "field:low",
+      "leftDays": 0,
+      "rightDays": 1
+    }
+  ]
+}

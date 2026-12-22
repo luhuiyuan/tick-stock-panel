@@ -1,0 +1,22 @@
+{
+  "id": "p174_boll_bull_pullback_buy",
+  "name": "P174 布林三线齐上回踩中轨买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p174_three_bands_up",
+        "days": 0
+      },
+      {
+        "ref": "p150_pullback_ma20",
+        "days": 0
+      }
+    ]
+  }
+}

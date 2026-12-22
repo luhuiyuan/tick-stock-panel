@@ -1,0 +1,16 @@
+{
+  "id": "p304_above_ema200",
+  "name": "P304 收盘在EMA200上方",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ema_200",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p213_hold_low",
+  "label": "P213 近4日调整低点相对爆量阳低点",
+  "formula": "ts_min(low, 4) / ts_delay(low, 5) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P213",
+  "direction": "none"
+}

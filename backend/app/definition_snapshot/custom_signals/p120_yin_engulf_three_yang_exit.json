@@ -1,0 +1,16 @@
+{
+  "id": "p120_yin_engulf_three_yang_exit",
+  "name": "P120 一阴吞三阳离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p120_yin_engulf_three_yang",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

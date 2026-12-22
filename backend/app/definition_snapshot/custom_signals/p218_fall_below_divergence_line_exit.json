@@ -1,0 +1,16 @@
+{
+  "id": "p218_fall_below_divergence_line_exit",
+  "name": "P218 收盘跌破分歧线高点离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p218_divergence_high_15",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

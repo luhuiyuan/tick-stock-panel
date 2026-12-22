@@ -1,0 +1,44 @@
+{
+  "id": "p106_limit_pullback_shrink_setup",
+  "name": "P106 涨停后回调缩量至底部且支撑不破",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "limit_up_price",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p305_lu_count_20",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p093_vol_shrink_5_20",
+      "op": "<=",
+      "right": 0.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p149_low_vs_prior20low",
+      "op": ">=",
+      "right": -0.01,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "field:volume",
+      "leftDays": 0,
+      "rightDays": 1
+    }
+  ]
+}

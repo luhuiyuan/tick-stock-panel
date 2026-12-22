@@ -1,0 +1,16 @@
+{
+  "id": "p233_recent_strong_move",
+  "name": "P233 近10日有涨幅≥7%大阳线",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p233_max_gain_10d",
+      "op": ">=",
+      "right": 0.07,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

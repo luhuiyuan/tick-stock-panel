@@ -1,0 +1,37 @@
+{
+  "id": "p204_limit_hold_high_setup",
+  "name": "P204 涨停后缩量横盘且不破涨停高点",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "limit_up_price",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p204_limit_count_15",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p204_low_hold_anchor",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p204_vol_shrink",
+      "op": "<=",
+      "right": 1.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

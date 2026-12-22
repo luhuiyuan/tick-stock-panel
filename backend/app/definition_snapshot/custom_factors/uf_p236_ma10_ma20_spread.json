@@ -1,0 +1,11 @@
+{
+  "id": "uf_p236_ma10_ma20_spread",
+  "label": "P236 MA10相对MA20乖离",
+  "formula": "ts_mean(close, 10) / ts_mean(close, 20) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P236",
+  "direction": "none"
+}

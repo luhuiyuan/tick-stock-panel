@@ -1,0 +1,16 @@
+{
+  "id": "p236_break_ma10_exit",
+  "name": "P236 收盘跌破MA10止损",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

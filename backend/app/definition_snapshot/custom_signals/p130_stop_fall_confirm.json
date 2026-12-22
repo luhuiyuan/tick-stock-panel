@@ -1,0 +1,30 @@
+{
+  "id": "p130_stop_fall_confirm",
+  "name": "P130 探底回升收阳且高于前收",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "low",
+      "op": "<",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:close",
+      "leftDays": 0,
+      "rightDays": 1
+    }
+  ]
+}

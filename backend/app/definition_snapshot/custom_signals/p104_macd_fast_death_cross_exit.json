@@ -1,0 +1,23 @@
+{
+  "id": "p104_macd_fast_death_cross_exit",
+  "name": "P104 短线MACD(6,13,5)死叉离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p104_ema6",
+      "op": "<",
+      "right": "field:uf_p104_ema13",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p104_ema6",
+      "op": ">=",
+      "right": "field:uf_p104_ema13",
+      "leftDays": 1,
+      "rightDays": 1
+    }
+  ]
+}

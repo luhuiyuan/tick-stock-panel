@@ -1,0 +1,11 @@
+{
+  "id": "uf_p022_hist_delta_1d",
+  "label": "P022 MACD柱单日增量",
+  "formula": "macd_hist - ts_delay(macd_hist, 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P022",
+  "direction": "none"
+}

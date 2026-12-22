@@ -1,0 +1,11 @@
+{
+  "id": "uf_p127_pullback_ma5_hold",
+  "label": "P127 回踩MA5不破（最低价触及MA5且收盘在MA5上方）",
+  "formula": "if_else(low <= ts_mean(close, 5), if_else(close >= ts_mean(close, 5), 1, 0), 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P127",
+  "direction": "none"
+}

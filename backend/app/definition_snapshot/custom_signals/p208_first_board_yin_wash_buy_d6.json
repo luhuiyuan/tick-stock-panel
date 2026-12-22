@@ -1,0 +1,58 @@
+{
+  "id": "p208_first_board_yin_wash_buy_d6",
+  "name": "P208 首板6日前、次日高开巨量阴、缩量洗盘后放量阳站上阴线收盘",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p208_first_board_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 6,
+      "rightDays": 0
+    },
+    {
+      "left": "open",
+      "op": ">",
+      "right": "field:close",
+      "leftDays": 5,
+      "rightDays": 6
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 5,
+      "rightDays": 5
+    },
+    {
+      "left": "uf_p208_yin_max_vol_ratio_d6",
+      "op": ">=",
+      "right": 1.0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p208_shrink_min_ratio_d6",
+      "op": "<=",
+      "right": 0.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p208_yang_reclaim_d6",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

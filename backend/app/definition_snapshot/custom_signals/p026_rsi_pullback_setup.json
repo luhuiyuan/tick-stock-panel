@@ -1,0 +1,44 @@
+{
+  "id": "p026_rsi_pullback_setup",
+  "name": "P026 RSI50上方强势区回踩50附近后拐头",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "rsi_14",
+      "op": ">",
+      "right": 50,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "rsi_14",
+      "op": "<=",
+      "right": 55,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "rsi_14",
+      "op": ">=",
+      "right": 45,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "rsi_14",
+      "op": ">",
+      "right": "field:rsi_14",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

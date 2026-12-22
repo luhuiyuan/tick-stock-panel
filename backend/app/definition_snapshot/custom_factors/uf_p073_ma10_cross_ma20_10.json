@@ -1,0 +1,11 @@
+{
+  "id": "uf_p073_ma10_cross_ma20_10",
+  "label": "P073 近10日MA10上穿MA20次数",
+  "formula": "ts_sum(if_else(ts_mean(close, 10) > ts_mean(close, 20), if_else(ts_delay(ts_mean(close, 10), 1) < ts_delay(ts_mean(close, 20), 1), 1, 0), 0), 10)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P073",
+  "direction": "none"
+}

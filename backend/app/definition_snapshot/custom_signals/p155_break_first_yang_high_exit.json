@@ -1,0 +1,16 @@
+{
+  "id": "p155_break_first_yang_high_exit",
+  "name": "P155 跌破前三日首根阳线高点离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 3
+    }
+  ]
+}

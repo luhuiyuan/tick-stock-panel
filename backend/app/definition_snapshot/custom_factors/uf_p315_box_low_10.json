@@ -1,0 +1,11 @@
+{
+  "id": "uf_p315_box_low_10",
+  "label": "P315 此前10日区间下沿最低价",
+  "formula": "ctx.col(\"low\").shift(1).over(\"symbol\").rolling_min(window_size=10).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P315",
+  "direction": "none"
+}

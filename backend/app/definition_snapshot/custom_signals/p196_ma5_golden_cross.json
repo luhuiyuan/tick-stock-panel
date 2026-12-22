@@ -1,0 +1,23 @@
+{
+  "id": "p196_ma5_golden_cross",
+  "name": "P196 5日均线上穿10日均线",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "ma5",
+      "op": ">",
+      "right": "ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ma5",
+      "op": "<=",
+      "right": "field:ma10",
+      "leftDays": 1,
+      "rightDays": 1
+    }
+  ]
+}

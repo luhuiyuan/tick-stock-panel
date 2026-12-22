@@ -1,0 +1,11 @@
+{
+  "id": "uf_p007_daily_golden_volume",
+  "label": "P007 日线MA5上穿MA10且量比前5日均量不低于80%",
+  "formula": "ma5 = ctx.col(\"ma5\")\nma10 = ctx.col(\"ma10\")\nvolume = ctx.col(\"volume\")\ngolden = (ma5 > ma10) & (ma5.shift(1).over(\"symbol\") <= ma10.shift(1).over(\"symbol\"))\nprev_vol_ma5 = volume.shift(1).over(\"symbol\").rolling_mean(window_size=5).over(\"symbol\")\nvol_ok = volume >= 0.8 * prev_vol_ma5\npl.when((golden & vol_ok).fill_null(False)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P007",
+  "direction": "none"
+}

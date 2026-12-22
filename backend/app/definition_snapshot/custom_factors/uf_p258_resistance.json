@@ -1,0 +1,11 @@
+{
+  "id": "uf_p258_resistance",
+  "label": "P258 前期中枢压力区（约10日前前20日最高价）",
+  "formula": "ctx.col(\"high\").rolling_max(window_size=20).over(\"symbol\").shift(10).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P258",
+  "direction": "none"
+}

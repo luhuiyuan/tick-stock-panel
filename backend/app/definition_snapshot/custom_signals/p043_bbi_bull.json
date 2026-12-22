@@ -1,0 +1,23 @@
+{
+  "id": "p043_bbi_bull",
+  "name": "P043 BBI多头且向上",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p043_bbi",
+      "op": ">",
+      "right": "field:uf_p043_bbi_ma6",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p043_bbi_slope_1d",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

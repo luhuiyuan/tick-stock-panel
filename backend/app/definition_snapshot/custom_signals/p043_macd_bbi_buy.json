@@ -1,0 +1,22 @@
+{
+  "id": "p043_macd_bbi_buy",
+  "name": "P043 快MACD金叉且BBI多头共振",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p043_macd_fast_golden",
+        "days": 0
+      },
+      {
+        "ref": "p043_bbi_bull",
+        "days": 0
+      }
+    ]
+  }
+}

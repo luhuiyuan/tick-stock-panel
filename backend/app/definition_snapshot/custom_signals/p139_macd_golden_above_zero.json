@@ -1,0 +1,37 @@
+{
+  "id": "p139_macd_golden_above_zero",
+  "name": "P139 MACD零轴上方金叉",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "macd_dif",
+      "op": ">",
+      "right": "field:macd_dea",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_dif",
+      "op": "<=",
+      "right": "field:macd_dea",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "macd_dif",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_dea",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

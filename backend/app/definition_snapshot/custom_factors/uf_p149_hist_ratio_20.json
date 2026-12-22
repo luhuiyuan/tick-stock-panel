@@ -1,0 +1,11 @@
+{
+  "id": "uf_p149_hist_ratio_20",
+  "label": "P149 绿柱相对前20日最深绿柱",
+  "formula": "if_else(ts_delay(ts_min(macd_hist, 20), 1) < 0, macd_hist / ts_delay(ts_min(macd_hist, 20), 1), 999)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P149",
+  "direction": "none"
+}

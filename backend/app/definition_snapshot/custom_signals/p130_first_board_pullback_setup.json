@@ -1,0 +1,65 @@
+{
+  "id": "p130_first_board_pullback_setup",
+  "name": "P130 低位放量首板后暴力洗盘并缩量回踩开盘价",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 10,
+      "rightDays": 10
+    },
+    {
+      "left": "uf_p130_prior_limit_count5",
+      "op": "<=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.5,
+      "leftDays": 10,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 10,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p130_first_adjust_vol_ratio",
+      "op": ">=",
+      "right": 0.95,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p130_shrink_vs_day1",
+      "op": "<=",
+      "right": 0.33,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p130_low_vs_limit_open",
+      "op": "<=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p130_low_vs_limit_open",
+      "op": ">=",
+      "right": -0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

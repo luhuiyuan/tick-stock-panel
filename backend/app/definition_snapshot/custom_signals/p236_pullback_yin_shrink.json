@@ -1,0 +1,37 @@
+{
+  "id": "p236_pullback_yin_shrink",
+  "name": "P236 缩量阴线回踩MA10不破MA20",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

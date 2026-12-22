@@ -1,0 +1,11 @@
+{
+  "id": "uf_p159_shrink_ratio",
+  "label": "P159 近4日均量相对3倍量分歧日量",
+  "formula": "ts_mean(volume, 4) / ts_delay(volume, 5)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P159",
+  "direction": "none"
+}

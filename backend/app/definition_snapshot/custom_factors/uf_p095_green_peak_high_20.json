@@ -1,0 +1,11 @@
+{
+  "id": "uf_p095_green_peak_high_20",
+  "label": "P095 近20日最长绿柱对应K线高点",
+  "formula": "ts_max(if_else(macd_hist <= ts_min(macd_hist, 20), high, 0), 20)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P095",
+  "direction": "none"
+}

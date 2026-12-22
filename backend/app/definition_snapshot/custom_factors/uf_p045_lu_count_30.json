@@ -1,0 +1,11 @@
+{
+  "id": "uf_p045_lu_count_30",
+  "label": "P045 前30日涨幅达9.5%天数",
+  "formula": "ts_sum(if_else(raw_close >= limit_up_price, 1, 0), 30)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P045",
+  "direction": "none"
+}

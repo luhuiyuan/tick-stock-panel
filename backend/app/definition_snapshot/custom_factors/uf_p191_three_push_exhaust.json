@@ -1,0 +1,11 @@
+{
+  "id": "uf_p191_three_push_exhaust",
+  "label": "P191 昨日三连阴三推新低、实体逐日缩短且贴近60日支撑",
+  "formula": "op = ctx.col(\"open\")\ncl = ctx.col(\"close\")\nlow = ctx.col(\"low\")\nbody = (op - cl) / op\nthree_bear = (cl < op) & (cl.shift(1).over(\"symbol\") < op.shift(1).over(\"symbol\")) & (cl.shift(2).over(\"symbol\") < op.shift(2).over(\"symbol\"))\nlower_lows = (low < low.shift(1).over(\"symbol\")) & (low.shift(1).over(\"symbol\") < low.shift(2).over(\"symbol\"))\nshrink = (body > body.shift(1).over(\"symbol\")) & (body.shift(1).over(\"symbol\") > body.shift(2).over(\"symbol\"))\nprior_low60 = low.rolling_min(window_size=60).over(\"symbol\").shift(1).over(\"symbol\")\nnear_support = low <= prior_low60 * 1.03\nsetup = three_bear & lower_lows & shrink & near_support & (prior_low60 > 0)\nsetup.cast(pl.Int8).shift(1).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P191",
+  "direction": "none"
+}

@@ -1,0 +1,22 @@
+{
+  "id": "p176_boll_macd_divergence_buy",
+  "name": "P176 布林与MACD底背离共振买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p176_boll_macd_bottom_div_setup",
+        "days": 0
+      },
+      {
+        "ref": "p176_reclaim_mid_macd_golden_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

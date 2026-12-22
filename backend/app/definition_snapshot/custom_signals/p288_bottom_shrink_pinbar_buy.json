@@ -1,0 +1,30 @@
+{
+  "id": "p288_bottom_shrink_pinbar_buy",
+  "name": "P288 低位缩量长下影插针扫前低收回买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.3,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p288_bottom_pinbar_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p204_breakout_vol_ratio",
+      "op": "<=",
+      "right": 0.8,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

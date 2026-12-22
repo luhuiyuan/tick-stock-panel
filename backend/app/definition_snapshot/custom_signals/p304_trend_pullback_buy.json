@@ -1,0 +1,26 @@
+{
+  "id": "p304_trend_pullback_buy",
+  "name": "P304 EMA200上方StochRSI金叉+平均K线确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p304_above_ema200",
+        "days": 0
+      },
+      {
+        "ref": "p304_stochrsi_bull_cross",
+        "days": 0
+      },
+      {
+        "ref": "p304_ha_bull_key",
+        "days": 0
+      }
+    ]
+  }
+}

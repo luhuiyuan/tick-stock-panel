@@ -1,0 +1,11 @@
+{
+  "id": "uf_p201_ascending_triangle_breakout",
+  "label": "P201 上升三角形：顶部2%内持平、低点抬高、放量收盘突破水平顶",
+  "formula": "high = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nclose = ctx.col(\"close\")\nvolume = ctx.col(\"volume\")\nprev_top = high.rolling_max(window_size=20).over(\"symbol\").shift(1).over(\"symbol\")\nnear_top = (high.shift(1).over(\"symbol\") >= 0.98 * prev_top).cast(pl.Int8).rolling_sum(window_size=20).over(\"symbol\") >= 3\nlow_recent = low.rolling_min(window_size=10).over(\"symbol\").shift(1).over(\"symbol\")\nlow_prev = low.rolling_min(window_size=10).over(\"symbol\").shift(11).over(\"symbol\")\nrising_low = low_recent > low_prev\nvol_ma20 = volume.rolling_mean(window_size=20).over(\"symbol\")\npl.when(near_top & rising_low & (close > prev_top) & (volume >= 1.5 * vol_ma20)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P201",
+  "direction": "none"
+}

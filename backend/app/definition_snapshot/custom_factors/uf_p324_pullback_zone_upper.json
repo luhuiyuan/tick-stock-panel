@@ -1,0 +1,11 @@
+{
+  "id": "uf_p324_pullback_zone_upper",
+  "label": "P324 20日均线关注区上沿（MA20×1.02）",
+  "formula": "ctx.col(\"close\").rolling_mean(window_size=20).over(\"symbol\") * 1.02",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P324",
+  "direction": "none"
+}

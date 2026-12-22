@@ -1,0 +1,16 @@
+{
+  "id": "p188_dmi_bear_exit",
+  "name": "P188 多能量线跌破空能量线离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p188_pdi",
+      "op": "<",
+      "right": "field:uf_p188_mdi",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

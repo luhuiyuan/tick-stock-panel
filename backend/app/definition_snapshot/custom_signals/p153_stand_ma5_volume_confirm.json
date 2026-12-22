@@ -1,0 +1,30 @@
+{
+  "id": "p153_stand_ma5_volume_confirm",
+  "name": "P153 站稳MA5且放量阳线转强",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.2,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

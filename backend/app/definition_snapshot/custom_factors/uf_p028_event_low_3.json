@@ -1,0 +1,11 @@
+{
+  "id": "uf_p028_event_low_3",
+  "label": "P028 3日前最低价",
+  "formula": "ts_delay(low, 3)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P028",
+  "direction": "none"
+}

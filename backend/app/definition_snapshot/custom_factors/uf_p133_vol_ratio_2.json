@@ -1,0 +1,11 @@
+{
+  "id": "uf_p133_vol_ratio_2",
+  "label": "P133 上一段量能相对更前一段",
+  "formula": "uf_p133_vol_prev_15 / uf_p133_vol_prev_30",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P133",
+  "direction": "none"
+}

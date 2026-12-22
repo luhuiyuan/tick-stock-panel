@@ -1,0 +1,23 @@
+{
+  "id": "p012_ma21_change_point_exit",
+  "name": "P012 MA21接近前高且冲高回落变盘卖出",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p012_ma21_near_prior_high",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

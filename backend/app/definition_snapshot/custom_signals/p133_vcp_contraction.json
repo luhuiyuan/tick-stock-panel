@@ -1,0 +1,44 @@
+{
+  "id": "p133_vcp_contraction",
+  "name": "P133 三段振幅与量能逐步收缩",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p133_range_contract_1",
+      "op": "<=",
+      "right": 0.8,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p133_range_contract_2",
+      "op": "<=",
+      "right": 0.8,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p133_range_recent_15",
+      "op": "<=",
+      "right": 0.15,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p133_vol_ratio_1",
+      "op": "<=",
+      "right": 0.75,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p133_vol_ratio_2",
+      "op": "<=",
+      "right": 0.75,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

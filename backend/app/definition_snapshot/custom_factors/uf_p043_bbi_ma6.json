@@ -1,0 +1,11 @@
+{
+  "id": "uf_p043_bbi_ma6",
+  "label": "P043 BBI六日均线",
+  "formula": "ts_mean(uf_p043_bbi, 6)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P043",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p046_yang_count_5",
+  "label": "P046 近5日收阳（close>open）天数",
+  "formula": "ts_sum(if_else(close > open, 1, 0), 5)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P046",
+  "direction": "none"
+}

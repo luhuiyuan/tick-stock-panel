@@ -1,0 +1,11 @@
+{
+  "id": "uf_t1_swing_high_flag",
+  "label": "公共形态层：左右各5根、窗口振幅≥3%的已确认摆动高点",
+  "formula": "high = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nwin_high = high.rolling_max(window_size=11).over(\"symbol\")\nwin_low = low.rolling_min(window_size=11).over(\"symbol\")\namp = (win_high - win_low) / win_low\ncand = high.shift(5).over(\"symbol\")\npl.when((cand >= win_high) & (amp >= 0.03)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "公共形态识别层 T1",
+  "direction": "none"
+}

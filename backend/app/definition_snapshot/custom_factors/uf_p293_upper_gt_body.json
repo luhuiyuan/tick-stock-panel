@@ -1,0 +1,11 @@
+{
+  "id": "uf_p293_upper_gt_body",
+  "label": "P293 上影线相对实体倍数",
+  "formula": "if_else(abs(close - open) > 0, (high - max(open, close)) / abs(close - open), 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P293",
+  "direction": "none"
+}

@@ -1,0 +1,23 @@
+{
+  "id": "p293_abnormal_volume_bar",
+  "name": "P293 倍量且上影线长于实体的异动阳线",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 3,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p293_upper_gt_body",
+      "op": ">",
+      "right": 1.0,
+      "leftDays": 3,
+      "rightDays": 0
+    }
+  ]
+}

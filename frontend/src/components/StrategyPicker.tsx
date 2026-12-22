@@ -20,7 +20,8 @@ export interface StrategyPickerItem extends StrategyChoice {
 }
 
 type SourceFilter = 'all' | 'custom' | 'ai' | 'composite'
-type TimeframeFilter = 'all' | '1d' | '1m'
+import { strategyTimeframe, timeframeLabel } from '@/lib/strategyTimeframe'
+type TimeframeFilter = 'all' | '1d' | '1m' | '1w' | '1M'
 
 const SOURCE_FILTERS: { id: SourceFilter; label: string }[] = [
   { id: 'all', label: '全部' },
@@ -58,7 +59,8 @@ function HighlightText({ text, tokens }: { text: string; tokens: readonly string
 function matchesSearch(item: StrategyPickerItem, tokens: readonly string[]): boolean {
   if (tokens.length === 0) return true
   const sourceLabel = item.source ? (STRATEGY_SOURCE_LABELS[item.source] ?? item.source) : ''
-  const timeframeText = isMinuteStrategy(item) ? '分钟 1m' : '日线 1d'
+  const tf = strategyTimeframe(item)
+  const timeframeText = `${timeframeLabel(tf)} ${tf}`
   const haystack = [
     item.name,
     item.id,
@@ -165,8 +167,7 @@ export function StrategyPicker<T extends StrategyPickerItem = StrategyPickerItem
   const filteredStrategies = useMemo(() => {
     return availableStrategies.filter(item => {
       if (sourceFilter !== 'all' && item.source !== sourceFilter) return false
-      if (timeframeFilter === '1m' && !isMinuteStrategy(item)) return false
-      if (timeframeFilter === '1d' && isMinuteStrategy(item)) return false
+      if (timeframeFilter !== 'all' && strategyTimeframe(item) !== timeframeFilter) return false
       if (effectiveLibraryGroup !== 'all' && (item.library?.group ?? '') !== effectiveLibraryGroup) return false
       return matchesSearch(item, searchTokens)
     })
@@ -558,6 +559,8 @@ export function StrategyPicker<T extends StrategyPickerItem = StrategyPickerItem
                     {([
                       ['all', '全周期'],
                       ['1d', '日线'],
+                      ['1w', '周线'],
+                      ['1M', '月线'],
                       ['1m', '分钟'],
                     ] as const).map(([id, label]) => (
                       <button

@@ -1,0 +1,37 @@
+{
+  "id": "p004_break_lowvol_bar2",
+  "name": "P004 突破底分型低量K最高价(第2根)",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "volume",
+      "op": "<=",
+      "right": "field:volume",
+      "leftDays": 2,
+      "rightDays": 3
+    },
+    {
+      "left": "volume",
+      "op": "<=",
+      "right": "field:volume",
+      "leftDays": 2,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 2
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "field:vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "p236_recent_burst",
+  "name": "P236 近20日曾出现爆量",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p236_max_vol_ratio_20",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p248_ma_max",
+  "label": "P248 5/10/20日均线最大值",
+  "formula": "ma5 = ctx.col(\"close\").rolling_mean(window_size=5).over(\"symbol\")\nma10 = ctx.col(\"close\").rolling_mean(window_size=10).over(\"symbol\")\nma20 = ctx.col(\"close\").rolling_mean(window_size=20).over(\"symbol\")\npl.max_horizontal(ma5, ma10, ma20)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P248",
+  "direction": "none"
+}

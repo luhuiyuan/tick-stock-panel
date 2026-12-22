@@ -1,0 +1,11 @@
+{
+  "id": "uf_p102_prev_high_break",
+  "label": "P102 收盘相对前日最高价突破幅度",
+  "formula": "close / ts_delay(high, 1) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P102",
+  "direction": "none"
+}

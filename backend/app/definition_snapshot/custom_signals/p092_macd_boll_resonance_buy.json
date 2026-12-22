@@ -1,0 +1,101 @@
+{
+  "id": "p092_macd_boll_resonance_buy",
+  "name": "P092 MACD上穿零轴与价格上穿布林中轨共振买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p020_macd_bull_above_zero",
+        "days": 0
+      },
+      {
+        "op": "or",
+        "args": [
+          {
+            "op": "and",
+            "args": [
+              {
+                "ref": "s_dif_above_dea",
+                "days": 0
+              },
+              {
+                "ref": "s_dif_below_dea",
+                "days": 1
+              }
+            ]
+          },
+          {
+            "op": "and",
+            "args": [
+              {
+                "ref": "s_dif_above_dea",
+                "days": 1
+              },
+              {
+                "ref": "s_dif_below_dea",
+                "days": 2
+              }
+            ]
+          },
+          {
+            "op": "and",
+            "args": [
+              {
+                "ref": "s_dif_above_dea",
+                "days": 2
+              },
+              {
+                "ref": "s_dif_below_dea",
+                "days": 3
+              }
+            ]
+          },
+          {
+            "op": "and",
+            "args": [
+              {
+                "ref": "s_dif_above_dea",
+                "days": 3
+              },
+              {
+                "ref": "s_dif_below_dea",
+                "days": 4
+              }
+            ]
+          },
+          {
+            "op": "and",
+            "args": [
+              {
+                "ref": "s_dif_above_dea",
+                "days": 4
+              },
+              {
+                "ref": "s_dif_below_dea",
+                "days": 5
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "ref": "s_close_above_ma20",
+        "days": 0
+      },
+      {
+        "op": "not",
+        "args": [
+          {
+            "ref": "s_close_above_ma20",
+            "days": 1
+          }
+        ]
+      }
+    ]
+  }
+}

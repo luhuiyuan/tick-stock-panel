@@ -1,0 +1,22 @@
+{
+  "id": "p139_macd_dead_below_ma10_exit",
+  "name": "P139 MACD死叉且跌破MA10离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p139_macd_dead",
+        "days": 0
+      },
+      {
+        "ref": "s_close_below_ma10",
+        "days": 0
+      }
+    ]
+  }
+}

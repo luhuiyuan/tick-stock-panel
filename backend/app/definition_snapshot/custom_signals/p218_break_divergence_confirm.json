@@ -1,0 +1,30 @@
+{
+  "id": "p218_break_divergence_confirm",
+  "name": "P218 倍量突破分歧线高点确认解决分歧",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p218_divergence_high_15",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p218_break_vol_ratio",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

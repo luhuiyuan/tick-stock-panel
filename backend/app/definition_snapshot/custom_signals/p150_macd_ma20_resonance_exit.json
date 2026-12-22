@@ -1,0 +1,22 @@
+{
+  "id": "p150_macd_ma20_resonance_exit",
+  "name": "P150 MACD死叉且跌破MA20离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p139_macd_dead",
+        "days": 0
+      },
+      {
+        "ref": "s_close_below_ma20",
+        "days": 0
+      }
+    ]
+  }
+}

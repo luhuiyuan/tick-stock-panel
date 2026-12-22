@@ -1,0 +1,11 @@
+{
+  "id": "uf_p131_break_4w_platform",
+  "label": "P131 周线收盘突破前4周最高价",
+  "formula": "close = ctx.col(\"close\")\nhigh = ctx.col(\"high\")\nref_high = high.shift(1).over(\"symbol\").rolling_max(window_size=4).over(\"symbol\")\npl.when(close > ref_high).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P131",
+  "direction": "none"
+}

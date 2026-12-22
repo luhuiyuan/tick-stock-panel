@@ -1,0 +1,16 @@
+{
+  "id": "p005_box_breakout",
+  "name": "P005 收盘突破前20日箱体上沿",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p005_prev_box_high_20",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

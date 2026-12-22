@@ -1,0 +1,11 @@
+{
+  "id": "uf_p038_lower_prev",
+  "label": "P038 楔形前6日下轨",
+  "formula": "ts_delay(ts_min(low, 6), 7)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P038",
+  "direction": "none"
+}

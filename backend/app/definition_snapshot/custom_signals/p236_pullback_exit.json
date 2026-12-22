@@ -1,0 +1,22 @@
+{
+  "id": "p236_pullback_exit",
+  "name": "P236 触及MA5或跌破MA10离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "or",
+    "args": [
+      {
+        "ref": "p236_break_ma10_exit",
+        "days": 0
+      },
+      {
+        "ref": "p236_reach_ma5_exit",
+        "days": 0
+      }
+    ]
+  }
+}

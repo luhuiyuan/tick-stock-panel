@@ -1,0 +1,30 @@
+{
+  "id": "p178_kdj_low_golden",
+  "name": "P178 KDJ低位金叉",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "kdj_k",
+      "op": ">",
+      "right": "field:kdj_d",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "kdj_k",
+      "op": "<=",
+      "right": "field:kdj_d",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "kdj_j",
+      "op": "<=",
+      "right": 30,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

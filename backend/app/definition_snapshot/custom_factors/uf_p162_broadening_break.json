@@ -1,0 +1,11 @@
+{
+  "id": "uf_p162_broadening_break",
+  "label": "P162 喇叭形扩张（近期高点更高低点更低）且收盘跌破前10日低点",
+  "formula": "high = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nclose = ctx.col(\"close\")\nh_rec = high.rolling_max(window_size=15).over(\"symbol\")\nh_prev = h_rec.shift(15).over(\"symbol\")\nl_rec = low.rolling_min(window_size=15).over(\"symbol\")\nl_prev = l_rec.shift(15).over(\"symbol\")\nrange_now = (h_rec - l_rec) / l_rec\nrange_prev = (h_prev - l_prev) / l_prev\nbroadening = (h_rec > h_prev) & (l_rec < l_prev) & (range_now > range_prev)\nprior_low10 = low.rolling_min(window_size=10).over(\"symbol\").shift(1).over(\"symbol\")\npl.when(broadening & (close < prior_low10)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P162",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p130_shrink_vs_day1",
+  "label": "P130 当日量相对调整首日量",
+  "formula": "volume / ts_delay(volume, 9)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P130",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p205_vol_shrink",
+  "label": "P205 近2日均量相对爆量日量",
+  "formula": "ts_mean(volume, 2) / ts_delay(volume, 3)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P205",
+  "direction": "none"
+}

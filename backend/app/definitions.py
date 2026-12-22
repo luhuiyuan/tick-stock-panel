@@ -85,14 +85,24 @@ class JsonDefinitionStore:
         item = json.loads(file.read_text(encoding="utf-8"))
         return self._normalize(item) if self._normalize is not None else item
 
-    def load_all(self, data_dir: Path) -> list[dict]:
+    def load_all_with_errors(self, data_dir: Path) -> tuple[list[dict], list[dict]]:
+        """读取全部定义并同时返回单文件失败明细。
+
+        损坏文件仍然只跳过自身 (插件隔离), 但把文件名/路径/错误交给上层做
+        加载诊断, 避免只在日志里静默消失。
+        """
         out: list[dict] = []
+        errors: list[dict] = []
         for f in sorted(self.dir(data_dir).glob(self.glob_pattern)):
             try:
                 out.append(self._read(f))
             except Exception as e:  # noqa: BLE001 — 损坏隔离: 单文件失败只跳过告警
                 logger.warning("%s load failed %s: %s", self.label, f.name, e)
-        return out
+                errors.append({"file": f.name, "path": str(f), "error": str(e)})
+        return out, errors
+
+    def load_all(self, data_dir: Path) -> list[dict]:
+        return self.load_all_with_errors(data_dir)[0]
 
     def load_one(self, data_dir: Path, def_id: str) -> dict | None:
         p = self.path(data_dir, def_id)

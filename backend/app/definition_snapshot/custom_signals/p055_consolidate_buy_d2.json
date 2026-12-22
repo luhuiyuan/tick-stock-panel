@@ -1,0 +1,30 @@
+{
+  "id": "p055_consolidate_buy_d2",
+  "name": "P055 大阳线后2日中上部横盘",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p067_limit_body_mid",
+      "leftDays": 0,
+      "rightDays": 2
+    },
+    {
+      "left": "close",
+      "op": "<=",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 2
+    },
+    {
+      "left": "low",
+      "op": ">=",
+      "right": "field:low",
+      "leftDays": 0,
+      "rightDays": 2
+    }
+  ]
+}

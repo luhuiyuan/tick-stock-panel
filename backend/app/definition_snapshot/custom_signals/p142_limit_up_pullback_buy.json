@@ -1,0 +1,194 @@
+{
+  "id": "p142_limit_up_pullback_buy",
+  "name": "P142 涨停回马枪缩量回踩买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "or",
+    "args": [
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p142_lu_support_1d",
+            "days": 0
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 0
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p142_lu_support_2d",
+            "days": 0
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 0
+              }
+            ]
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 1
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p142_lu_support_3d",
+            "days": 0
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 0
+              }
+            ]
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 1
+              }
+            ]
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 2
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p142_lu_support_4d",
+            "days": 0
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 0
+              }
+            ]
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 1
+              }
+            ]
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 2
+              }
+            ]
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 3
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p142_lu_support_5d",
+            "days": 0
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 0
+              }
+            ]
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 1
+              }
+            ]
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 2
+              }
+            ]
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 3
+              }
+            ]
+          },
+          {
+            "op": "not",
+            "args": [
+              {
+                "ref": "limit_up",
+                "days": 4
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

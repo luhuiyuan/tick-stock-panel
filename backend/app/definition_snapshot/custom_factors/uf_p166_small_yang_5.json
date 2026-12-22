@@ -1,0 +1,11 @@
+{
+  "id": "uf_p166_small_yang_5",
+  "label": "P166 近5日每日涨1%-2.5%小阳天数",
+  "formula": "ts_sum(if_else(close > open, if_else(change_pct >= 0.01, if_else(change_pct <= 0.025, 1, 0), 0), 0), 5)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P166",
+  "direction": "none"
+}

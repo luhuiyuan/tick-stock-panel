@@ -1,0 +1,44 @@
+{
+  "id": "p005_ma_converged",
+  "name": "P005 五条均线持续五日粘合",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p005_ma_band_width",
+      "op": "<=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p005_ma_band_width",
+      "op": "<=",
+      "right": 0.03,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p005_ma_band_width",
+      "op": "<=",
+      "right": 0.03,
+      "leftDays": 2,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p005_ma_band_width",
+      "op": "<=",
+      "right": 0.03,
+      "leftDays": 3,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p005_ma_band_width",
+      "op": "<=",
+      "right": 0.03,
+      "leftDays": 4,
+      "rightDays": 0
+    }
+  ]
+}

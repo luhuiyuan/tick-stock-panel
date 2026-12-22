@@ -1,0 +1,58 @@
+{
+  "id": "p067_limit_doji_setup",
+  "name": "P067 低位放量涨停后缩量十字星",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "low",
+      "op": ">=",
+      "right": "field:uf_p067_limit_body_mid",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:uf_p067_limit_body_mid",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p067_body_ratio",
+      "op": "<=",
+      "right": 0.1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": "<=",
+      "right": 0.7,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "vol_ratio_5d",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

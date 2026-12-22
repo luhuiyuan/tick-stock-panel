@@ -1,0 +1,11 @@
+{
+  "id": "uf_p261_volume_stagnation_count_5",
+  "label": "P261 近5日放量滞涨天数（量≥20日均量1.5倍且收盘不高于前收）",
+  "formula": "close = ctx.col(\"close\")\nvolume = ctx.col(\"volume\")\nvol_ma20 = volume.rolling_mean(window_size=20).over(\"symbol\")\nprev_close = close.shift(1).over(\"symbol\")\nstag = (volume >= 1.5 * vol_ma20) & (close <= prev_close)\nstag.cast(pl.Int8).rolling_sum(window_size=5).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P261",
+  "direction": "none"
+}

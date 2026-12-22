@@ -1,0 +1,58 @@
+{
+  "id": "p052_narrow_box_volume_big_yang_buy",
+  "name": "P052 窄幅持续放量箱体后放量大阳突破箱体买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p052_box_range_20",
+      "op": "<=",
+      "right": 0.15,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p052_volume_ratio_20_60",
+      "op": ">=",
+      "right": 1.3,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p005_prev_box_high_20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.05,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p008_vol_ratio_5",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

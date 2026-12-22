@@ -1,0 +1,22 @@
+{
+  "id": "p218_divergence_resolve_buy",
+  "name": "P218 分歧转一致倍量突破买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p218_divergence_line_valid",
+        "days": 0
+      },
+      {
+        "ref": "p218_break_divergence_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

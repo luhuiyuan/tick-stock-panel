@@ -1,0 +1,11 @@
+{
+  "id": "uf_p032_downtrend_shrink_rebound",
+  "label": "P032 下跌趋势中缩量阳线反包（MA20<MA60、涨幅≥3%、量比5日<1）",
+  "formula": "open_ = ctx.col(\"open\")\nclose = ctx.col(\"close\")\nchange_pct = ctx.col(\"change_pct\")\nma20 = ctx.col(\"ma20\")\nma60 = ctx.col(\"ma60\")\nvol_ratio = ctx.col(\"vol_ratio_5d\")\ndowntrend = ma20 < ma60\nbig_yang = (close > open_) & (change_pct >= 0.03)\nshrink = vol_ratio < 1.0\nreclaim = close > open_.shift(1).over(\"symbol\")\npl.when(downtrend & big_yang & shrink & reclaim).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P032",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p133_vol_break_ratio",
+  "label": "P133 当日量相对15日均量",
+  "formula": "volume / ts_mean(volume, 15)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P133",
+  "direction": "none"
+}

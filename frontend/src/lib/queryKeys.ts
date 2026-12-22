@@ -95,7 +95,7 @@ export const QK = {
   screenerResultExt: (asset: string, strategy: string, day: string, fields: string, symbols: string[]) =>
     ['screener-result-ext', asset, strategy, day, fields, symbols] as const,
   screenerTradingDates: (assetType: 'stock' | 'etf') => ['screener-trading-dates', assetType] as const,
-  screenerStrategies:   (assetType: string = 'stock', timeframe: '1d' | '1m' | 'all' = '1d') => ['screener-strategies', assetType, timeframe] as const,
+  screenerStrategies:   (assetType: string = 'stock', timeframe: '1d' | '1m' | '1w' | '1M' | 'all' = '1d') => ['screener-strategies', assetType, timeframe] as const,
   /** 策略池 v2 (后端权威: 条目/分组/档案库), 排序是本地视图偏好不进 key */
   strategyPool:         ['strategy-pool'] as const,
   strategyProfiles:     ['strategy-profiles'] as const,
@@ -129,6 +129,7 @@ export const QK = {
   factorLibrary:        (assetType: string) => ['factors-library', assetType] as const,
   /** 统一定义目录 (信号+因子, P4) — 定义选择器数据源 */
   definitions:          ['definitions'] as const,
+  definitionDiagnostics: ['definition-diagnostics'] as const,
   resourceCatalog:      ['resource-catalog'] as const,
   /** 用户自定义仓位策略 (设置→定义 与 回测设置共用) */
   positionPolicies:     ['backtest-position-policies'] as const,

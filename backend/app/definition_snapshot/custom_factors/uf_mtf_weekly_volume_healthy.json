@@ -1,0 +1,11 @@
+{
+  "id": "uf_mtf_weekly_volume_healthy",
+  "label": "跨周期：上一完整周收阳且成交量处于5周均量1~2.5倍",
+  "formula": "w_open = ctx.col(\"w_open\")\nw_close = ctx.col(\"w_close\")\nw_volume = ctx.col(\"w_volume\")\nw_vma5 = ctx.col(\"w_volume_ma5\")\nhealthy = (w_close > w_open) & (w_volume >= w_vma5) & (w_volume <= 2.5 * w_vma5)\npl.when(healthy.fill_null(False)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 跨周期",
+  "direction": "none"
+}

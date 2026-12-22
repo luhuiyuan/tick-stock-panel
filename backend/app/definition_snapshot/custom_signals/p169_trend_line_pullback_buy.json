@@ -1,0 +1,22 @@
+{
+  "id": "p169_trend_line_pullback_buy",
+  "name": "P169 趋势线线上回踩低吸买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p169_uptrend_pullback_setup",
+        "days": 0
+      },
+      {
+        "ref": "p169_reversal_volume_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

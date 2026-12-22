@@ -1,0 +1,37 @@
+{
+  "id": "p115_shrink_down_no_fall_setup",
+  "name": "P115 连跌两日且成交量逐日缩小",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:close",
+      "leftDays": 1,
+      "rightDays": 2
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:close",
+      "leftDays": 2,
+      "rightDays": 3
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:volume",
+      "leftDays": 1,
+      "rightDays": 2
+    },
+    {
+      "left": "volume",
+      "op": "<",
+      "right": "field:volume",
+      "leftDays": 2,
+      "rightDays": 3
+    }
+  ]
+}

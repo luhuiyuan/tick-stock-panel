@@ -1,0 +1,16 @@
+{
+  "id": "p201_ascending_triangle_breakout_buy",
+  "name": "P201 上升三角形放量突破水平顶买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p201_ascending_triangle_breakout",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

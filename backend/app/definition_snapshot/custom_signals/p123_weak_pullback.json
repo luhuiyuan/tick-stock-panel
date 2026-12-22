@@ -1,0 +1,30 @@
+{
+  "id": "p123_weak_pullback",
+  "name": "P123 回调浅而磨、小实体不吞涨幅",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p123_pullback_hold_ratio",
+      "op": ">=",
+      "right": 1.0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p123_avg_body_ratio_3",
+      "op": "<=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p123_min_change_3",
+      "op": ">=",
+      "right": -0.05,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

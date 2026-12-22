@@ -1,0 +1,30 @@
+{
+  "id": "p293_513_buy",
+  "name": "P293 513战法异动后三日缩量整理买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p293_prior_five_yang",
+        "days": 0
+      },
+      {
+        "ref": "p293_abnormal_volume_bar",
+        "days": 0
+      },
+      {
+        "ref": "p293_three_day_range_hold",
+        "days": 0
+      },
+      {
+        "ref": "p293_three_day_volume_shrink",
+        "days": 0
+      }
+    ]
+  }
+}

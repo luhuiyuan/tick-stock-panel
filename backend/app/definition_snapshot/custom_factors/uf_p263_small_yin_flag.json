@@ -1,0 +1,11 @@
+{
+  "id": "uf_p263_small_yin_flag",
+  "label": "P263 小阴线标记（收阴且实体/开盘≤2%）",
+  "formula": "if_else(close < open, if_else((open - close) / open <= 0.02, 1, 0), 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P263",
+  "direction": "none"
+}

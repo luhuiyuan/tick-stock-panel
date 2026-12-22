@@ -1,0 +1,26 @@
+{
+  "id": "p178_boll_kdj_buy",
+  "name": "P178 布林中轨上穿与KDJ低位金叉共振买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p178_ma20_breakout",
+        "days": 0
+      },
+      {
+        "ref": "p178_kdj_low_golden",
+        "days": 0
+      },
+      {
+        "ref": "p150_ma20_rising",
+        "days": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "id": "p204_platform_breakout_confirm",
+  "name": "P204 放量突破横盘平台",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p204_platform_high",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p204_breakout_vol_ratio",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

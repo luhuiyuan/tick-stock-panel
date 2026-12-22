@@ -1,0 +1,11 @@
+{
+  "id": "uf_p060_box_vol_shrink_7",
+  "label": "P060 近7日均量/近20日均量",
+  "formula": "ts_mean(volume, 7) / ts_mean(volume, 20)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P060",
+  "direction": "none"
+}

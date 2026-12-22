@@ -1,0 +1,23 @@
+{
+  "id": "p314_break_ma20_two_days",
+  "name": "P314 连续两日收盘跌破MA20离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:ma20",
+      "leftDays": 1,
+      "rightDays": 1
+    }
+  ]
+}

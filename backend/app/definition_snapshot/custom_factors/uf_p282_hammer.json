@@ -1,0 +1,11 @@
+{
+  "id": "uf_p282_hammer",
+  "label": "P282 锤子线（下影≥收盘1%且下影≥2倍实体）",
+  "formula": "op = ctx.col(\"open\")\ncl = ctx.col(\"close\")\nlow = ctx.col(\"low\")\nbody = (cl - op).abs() / cl\nlower = (pl.min_horizontal(op, cl) - low) / cl\n((lower >= 0.01) & (lower >= 2.0 * body)).cast(pl.Int8)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P282",
+  "direction": "none"
+}

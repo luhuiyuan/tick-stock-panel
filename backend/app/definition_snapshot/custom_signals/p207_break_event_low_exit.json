@@ -1,0 +1,16 @@
+{
+  "id": "p207_break_event_low_exit",
+  "name": "P207 跌破爆量阳最低价离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p187_signal_low",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

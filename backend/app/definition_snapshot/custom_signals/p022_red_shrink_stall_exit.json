@@ -1,0 +1,44 @@
+{
+  "id": "p022_red_shrink_stall_exit",
+  "name": "P022 红柱缩短且放量滞涨离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "macd_hist",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p022_hist_delta_1d",
+      "op": "<",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "vol_ratio_5d",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": "<=",
+      "right": 0.02,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": -0.02,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

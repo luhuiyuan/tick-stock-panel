@@ -1,0 +1,23 @@
+{
+  "id": "p218_divergence_line_valid",
+  "name": "P218 近15日存在未解决的放量分歧线",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p218_divergence_high_15",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p218_divergence_vol_15",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

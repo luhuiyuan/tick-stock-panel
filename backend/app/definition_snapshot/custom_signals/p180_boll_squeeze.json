@@ -1,0 +1,16 @@
+{
+  "id": "p180_boll_squeeze",
+  "name": "P180 前一日布林带处于挤压低位",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p180_width_ratio_120",
+      "op": "<=",
+      "right": 1.1,
+      "leftDays": 1,
+      "rightDays": 0
+    }
+  ]
+}

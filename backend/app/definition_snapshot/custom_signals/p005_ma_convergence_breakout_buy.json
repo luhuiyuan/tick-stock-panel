@@ -1,0 +1,26 @@
+{
+  "id": "p005_ma_convergence_breakout_buy",
+  "name": "P005 均线粘合后放量突破箱体买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p005_ma_converged",
+        "days": 0
+      },
+      {
+        "ref": "p005_box_breakout",
+        "days": 0
+      },
+      {
+        "ref": "p005_volume_expand",
+        "days": 0
+      }
+    ]
+  }
+}

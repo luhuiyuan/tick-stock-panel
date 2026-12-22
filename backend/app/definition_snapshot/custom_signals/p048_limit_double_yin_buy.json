@@ -1,0 +1,26 @@
+{
+  "id": "p048_limit_double_yin_buy",
+  "name": "P048 涨停双阴后放量阳线买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "limit_up",
+        "days": 3
+      },
+      {
+        "ref": "p048_double_yin_pattern",
+        "days": 0
+      },
+      {
+        "ref": "p231_reversal_volume",
+        "days": 0
+      }
+    ]
+  }
+}

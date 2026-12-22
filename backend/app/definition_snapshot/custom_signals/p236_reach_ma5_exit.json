@@ -1,0 +1,16 @@
+{
+  "id": "p236_reach_ma5_exit",
+  "name": "P236 反弹触及MA5离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

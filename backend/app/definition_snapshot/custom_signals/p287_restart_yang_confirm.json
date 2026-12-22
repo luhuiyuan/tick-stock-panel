@@ -1,0 +1,30 @@
+{
+  "id": "p287_restart_yang_confirm",
+  "name": "P287 回踩后再放量阳线启动确认",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

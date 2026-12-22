@@ -1,0 +1,16 @@
+{
+  "id": "p159_break_event_low_exit",
+  "name": "P159 收盘跌破3倍量分歧日最低价离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p213_event_low",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

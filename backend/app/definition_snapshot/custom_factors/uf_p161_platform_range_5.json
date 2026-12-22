@@ -1,0 +1,11 @@
+{
+  "id": "uf_p161_platform_range_5",
+  "label": "P161 前5日平台振幅",
+  "formula": "ts_delay((ts_max(high, 5) - ts_min(low, 5)) / ts_min(low, 5), 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P161",
+  "direction": "none"
+}

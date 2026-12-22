@@ -13,6 +13,7 @@
  * 费用/滑点参数与回测引擎同名同默认值。
  * 多账户: 所有查询按账户隔离 (queryKey 前缀 'paper'), 切换即换一套数据。
  */
+import { timeframeLabel } from '@/lib/strategyTimeframe'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { Banknote, ChevronDown, ChevronUp, CircleDollarSign, GitCompare, History, ListChecks, PieChart, Plus, RefreshCw, Settings, ShieldAlert, SlidersHorizontal, Snowflake, Trash2, TrendingUp, Wallet, X, Zap } from 'lucide-react'
@@ -177,7 +178,7 @@ function SetupCard({ accId, onDone, onCancel }: { accId: string; onDone: (create
           desc: s.description || undefined,
           badges: [
             ...(s.library?.group_name ? [s.library.group_name] : []),
-            ...(s.timeframes ?? []).map(tf => tf === '1d' ? '日线' : tf === '1m' ? '分钟' : tf),
+            ...(s.timeframes ?? []).map(tf => timeframeLabel(tf)),
             ...(s.tags ?? []).slice(0, 2),
           ].slice(0, 3),
         }))
@@ -1785,7 +1786,7 @@ function BatchCreateModal({ onClose, onCreated }: { onClose: () => void; onCreat
           desc: s.description || undefined,
           badges: [
             ...(s.library?.group_name ? [s.library.group_name] : []),
-            ...(s.timeframes ?? []).map(tf => tf === '1d' ? '日线' : tf === '1m' ? '分钟' : tf),
+            ...(s.timeframes ?? []).map(tf => timeframeLabel(tf)),
             ...(s.tags ?? []).slice(0, 2),
           ].slice(0, 3),
         }))

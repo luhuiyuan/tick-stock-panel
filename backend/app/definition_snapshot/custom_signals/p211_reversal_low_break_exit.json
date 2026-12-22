@@ -1,0 +1,23 @@
+{
+  "id": "p211_reversal_low_break_exit",
+  "name": "P211 跌破放量反包阳线低点离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p211_pattern_recent_3",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "uf_p211_reversal_low_anchor",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

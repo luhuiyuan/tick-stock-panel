@@ -1,0 +1,22 @@
+{
+  "id": "p022_green_shrink_golden_buy",
+  "name": "P022 绿柱缩短且MACD金叉买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p022_green_shrink",
+        "days": 0
+      },
+      {
+        "ref": "p022_macd_golden",
+        "days": 0
+      }
+    ]
+  }
+}

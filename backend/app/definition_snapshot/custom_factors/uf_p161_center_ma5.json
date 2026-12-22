@@ -1,0 +1,11 @@
+{
+  "id": "uf_p161_center_ma5",
+  "label": "P161 5日平台中枢收盘均值",
+  "formula": "ts_mean(close, 5)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P161",
+  "direction": "none"
+}

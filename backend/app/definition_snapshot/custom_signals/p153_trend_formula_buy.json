@@ -1,0 +1,22 @@
+{
+  "id": "p153_trend_formula_buy",
+  "name": "P153 趋势票选股公式确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p153_trend_formula_setup",
+        "days": 0
+      },
+      {
+        "ref": "p153_stand_ma5_volume_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

@@ -70,7 +70,7 @@ ALLOWED_FIELDS: frozenset[str] = frozenset({
     "prev_close", "change_pct", "change_amount", "amplitude",
     # 均线 / 指数均线
     "ma5", "ma10", "ma20", "ma30", "ma60",
-    "ema5", "ema10", "ema20", "ema30", "ema60",
+    "ema5", "ema10", "ema20", "ema30", "ema60", "ema_200",
     # MACD / BOLL / KDJ / ATR
     "macd_dif", "macd_dea", "macd_hist",
     "boll_upper", "boll_lower",
@@ -81,7 +81,10 @@ ALLOWED_FIELDS: frozenset[str] = frozenset({
     "high_60d", "low_60d",
     "momentum_5d", "momentum_10d", "momentum_20d", "momentum_30d", "momentum_60d",
     "annual_vol_20d",
-    "rsi_6", "rsi_14", "rsi_24",
+    "rsi_6", "rsi_7", "rsi_14", "rsi_24",
+    "stochrsi_k", "stochrsi_d",
+    "ha_open", "ha_high", "ha_low", "ha_close",
+    "ha_body_pct", "ha_lower_shadow_pct", "ha_upper_shadow_pct",
     # 异动偏离 (交易所异动规则口径, 运行时列)
     "deviate_3d", "deviate_10d", "deviate_30d",
 })
@@ -185,6 +188,11 @@ _STORE = JsonDefinitionStore("user_data/custom_signals", label="custom signal")
 
 def _dir(data_dir: Path) -> Path:
     return _STORE.dir(data_dir)
+
+
+def load_all_with_errors(data_dir: Path) -> tuple[list[dict], list[dict]]:
+    """读取全部自定义信号定义，并返回损坏文件的加载错误明细。"""
+    return _STORE.load_all_with_errors(data_dir)
 
 
 def load_all(data_dir: Path) -> list[dict]:

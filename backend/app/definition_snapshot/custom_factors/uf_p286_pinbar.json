@@ -1,0 +1,11 @@
+{
+  "id": "uf_p286_pinbar",
+  "label": "P286 Pinbar探底针（下影≥2倍实体且≥收盘2%）",
+  "formula": "if_else((min(open, close) - low) >= 2 * abs(close - open), if_else((min(open, close) - low) / close >= 0.02, 1, 0), 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P286",
+  "direction": "none"
+}

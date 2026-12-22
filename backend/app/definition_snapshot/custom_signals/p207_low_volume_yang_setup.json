@@ -1,0 +1,37 @@
+{
+  "id": "p207_low_volume_yang_setup",
+  "name": "P207 低位爆量大阳试盘",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.05,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p207_gain_from_low",
+      "op": "<=",
+      "right": 0.3,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

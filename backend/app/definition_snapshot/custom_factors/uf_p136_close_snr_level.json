@@ -1,0 +1,11 @@
+{
+  "id": "uf_p136_close_snr_level",
+  "label": "P136 收盘价前10日摆动低点（只取收盘价）",
+  "formula": "ts_delay(ts_min(close, 10), 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P136",
+  "direction": "none"
+}

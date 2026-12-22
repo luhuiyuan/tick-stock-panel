@@ -1,0 +1,11 @@
+{
+  "id": "uf_p135_yang_engulf_flag",
+  "label": "P135 次日大阳完全反包前阴且创高标记（阳线、收盘>昨日开盘、最高>昨日最高、涨幅≥4%）",
+  "formula": "if_else(close > open, if_else(close > ts_delay(open, 1), if_else(high > ts_delay(high, 1), if_else(close / ts_delay(close, 1) - 1 >= 0.04, 1, 0), 0), 0), 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P135",
+  "direction": "none"
+}

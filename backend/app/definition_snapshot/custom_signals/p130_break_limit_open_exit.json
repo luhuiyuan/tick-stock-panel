@@ -1,0 +1,16 @@
+{
+  "id": "p130_break_limit_open_exit",
+  "name": "P130 收盘跌破首板开盘价离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p130_limit_open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

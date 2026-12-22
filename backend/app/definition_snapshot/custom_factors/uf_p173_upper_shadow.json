@@ -1,0 +1,11 @@
+{
+  "id": "uf_p173_upper_shadow",
+  "label": "P173 十字星上影相对前收",
+  "formula": "(high - max(open, close)) / prev_close",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P173",
+  "direction": "none"
+}

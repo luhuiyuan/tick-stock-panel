@@ -1,0 +1,16 @@
+{
+  "id": "p162_broadening_break_exit",
+  "name": "P162 喇叭形跌破前低离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p162_broadening_break",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

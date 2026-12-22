@@ -1,0 +1,11 @@
+{
+  "id": "uf_p280_trend_filter_pass",
+  "label": "P280 趋势解构四步过滤：多头排列+非顶背离+实体饱满+FVG+MACD零轴上方",
+  "formula": "open_ = ctx.col(\"open\")\nhigh = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nclose = ctx.col(\"close\")\ndif = ctx.col(\"macd_dif\")\ndea = ctx.col(\"macd_dea\")\nma5 = close.rolling_mean(window_size=5).over(\"symbol\")\nma10 = close.rolling_mean(window_size=10).over(\"symbol\")\nma20 = close.rolling_mean(window_size=20).over(\"symbol\")\nma60 = close.rolling_mean(window_size=60).over(\"symbol\")\ndirection = (ma5 > ma10) & (ma10 > ma20) & (ma20 > ma60)\ntop_div = (high >= high.rolling_max(60).over(\"symbol\")) & (dif < dif.shift(60).over(\"symbol\"))\nbody_ratio = (close - open_).abs() / pl.when(high > low).then(high - low).otherwise(None)\nenergy = body_ratio.rolling_mean(window_size=5).over(\"symbol\") >= 0.6\nformed_fvg = low > high.shift(2).over(\"symbol\")\nfvg_ok = formed_fvg.cast(pl.Int8).rolling_max(window_size=10).over(\"symbol\") >= 1\nlevel_ok = (dif > 0) & (dea > 0)\npl.when(direction & (~top_div) & energy & fvg_ok & level_ok).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P280",
+  "direction": "none"
+}

@@ -1,0 +1,30 @@
+{
+  "id": "p194_yellow_trend_start_buy",
+  "name": "P194 黄柱趋势启动：中轨拐头向上且收盘站上中轨",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p194_mid",
+      "op": ">",
+      "right": "field:uf_p194_mid",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p194_mid",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<=",
+      "right": "field:uf_p194_mid",
+      "leftDays": 1,
+      "rightDays": 1
+    }
+  ]
+}

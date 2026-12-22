@@ -1,0 +1,16 @@
+{
+  "id": "p320_below_zlsma_exit",
+  "name": "P320 收盘跌破ZLSMA50离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p320_zlsma50",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

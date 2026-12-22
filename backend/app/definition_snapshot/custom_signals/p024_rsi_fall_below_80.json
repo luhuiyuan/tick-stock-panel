@@ -1,0 +1,22 @@
+{
+  "id": "p024_rsi_fall_below_80",
+  "name": "P024 RSI7高位拐头跌破80离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p024_rsi7_below_80",
+        "days": 0
+      },
+      {
+        "ref": "p024_rsi7_prev_above_80",
+        "days": 0
+      }
+    ]
+  }
+}

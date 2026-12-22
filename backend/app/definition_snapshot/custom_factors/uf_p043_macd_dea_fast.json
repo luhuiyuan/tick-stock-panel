@@ -1,0 +1,11 @@
+{
+  "id": "uf_p043_macd_dea_fast",
+  "label": "P043 快MACD(5,10) DEA",
+  "formula": "ctx.col(\"uf_p043_macd_dif_fast\").ewm_mean(alpha=0.2, adjust=False).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P043",
+  "direction": "none"
+}

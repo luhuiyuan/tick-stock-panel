@@ -1,0 +1,16 @@
+{
+  "id": "p131_break_4w_platform_buy",
+  "name": "P131 周线突破4周整理平台买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p131_break_4w_platform",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

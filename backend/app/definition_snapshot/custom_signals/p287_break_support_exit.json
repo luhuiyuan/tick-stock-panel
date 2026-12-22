@@ -1,0 +1,16 @@
+{
+  "id": "p287_break_support_exit",
+  "name": "P287 收盘跌破突破前高支撑离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p287_prior_high_12",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p185_uptrend_flag",
+  "label": "P185 近10日高点低点均高于前10日（高低点同步抬高）",
+  "formula": "recent_h = ctx.col(\"high\").rolling_max(window_size=10).over(\"symbol\")\nprev_h = ctx.col(\"high\").rolling_max(window_size=10).shift(10).over(\"symbol\")\nrecent_l = ctx.col(\"low\").rolling_min(window_size=10).over(\"symbol\")\nprev_l = ctx.col(\"low\").rolling_min(window_size=10).shift(10).over(\"symbol\")\npl.when((recent_h > prev_h) & (recent_l > prev_l)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P185",
+  "direction": "none"
+}

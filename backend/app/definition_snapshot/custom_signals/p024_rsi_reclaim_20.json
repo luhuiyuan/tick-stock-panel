@@ -1,0 +1,22 @@
+{
+  "id": "p024_rsi_reclaim_20",
+  "name": "P024 RSI7从20下方重新突破确认转强",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p024_rsi7_above_20",
+        "days": 0
+      },
+      {
+        "ref": "p024_rsi7_prev_below_20",
+        "days": 0
+      }
+    ]
+  }
+}

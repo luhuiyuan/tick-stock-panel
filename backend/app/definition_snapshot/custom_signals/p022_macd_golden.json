@@ -1,0 +1,23 @@
+{
+  "id": "p022_macd_golden",
+  "name": "P022 MACD金叉",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "macd_dif",
+      "op": ">",
+      "right": "field:macd_dea",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "macd_dif",
+      "op": "<=",
+      "right": "field:macd_dea",
+      "leftDays": 1,
+      "rightDays": 1
+    }
+  ]
+}

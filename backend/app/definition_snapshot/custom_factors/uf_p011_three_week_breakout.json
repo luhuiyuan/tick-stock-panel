@@ -1,0 +1,11 @@
+{
+  "id": "uf_p011_three_week_breakout",
+  "label": "P011 周线实体突破前3周高点且成交量较前周放大30%",
+  "formula": "open_ = ctx.col(\"open\")\nclose = ctx.col(\"close\")\nhigh = ctx.col(\"high\")\nvolume = ctx.col(\"volume\")\nref_high = high.shift(1).over(\"symbol\").rolling_max(window_size=3).over(\"symbol\")\nbody_break = (open_ < ref_high) & (close > ref_high)\nvol_boost = volume >= 1.3 * volume.shift(1).over(\"symbol\")\npl.when(body_break & vol_boost).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P011",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p159_event_vol_ratio5",
+  "label": "P159 5日前量相对此前5日均量",
+  "formula": "ts_delay(volume, 5) / ts_delay(ts_mean(volume, 5), 6)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P159",
+  "direction": "none"
+}

@@ -1,0 +1,51 @@
+{
+  "id": "p072_bull_harami_setup",
+  "name": "P072 孕线形态：长阴后低位小实体孕线",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "change_pct",
+      "op": "<=",
+      "right": -0.04,
+      "leftDays": 2,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p072_body_high",
+      "op": "<=",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 2
+    },
+    {
+      "left": "uf_p072_body_low",
+      "op": ">=",
+      "right": "field:close",
+      "leftDays": 1,
+      "rightDays": 2
+    },
+    {
+      "left": "uf_p072_body_pct",
+      "op": "<=",
+      "right": 0.03,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p004_drawdown_20d",
+      "op": "<=",
+      "right": -0.08,
+      "leftDays": 1,
+      "rightDays": 0
+    }
+  ]
+}

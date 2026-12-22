@@ -1,0 +1,38 @@
+{
+  "id": "p222_huge_fake_yin_buy",
+  "name": "P222 相对低位巨量假阴线+次日显著缩量+放量突破假阴高点买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "type": "composite",
+  "conditions": [],
+  "expr": {
+    "op": "or",
+    "args": [
+      {
+        "ref": "p222_huge_fake_yin_buy_d3",
+        "days": 0
+      },
+      {
+        "ref": "p222_huge_fake_yin_buy_d4",
+        "days": 0
+      },
+      {
+        "ref": "p222_huge_fake_yin_buy_d5",
+        "days": 0
+      },
+      {
+        "ref": "p222_huge_fake_yin_buy_d6",
+        "days": 0
+      },
+      {
+        "ref": "p222_huge_fake_yin_buy_d7",
+        "days": 0
+      },
+      {
+        "ref": "p222_huge_fake_yin_buy_d8",
+        "days": 0
+      }
+    ]
+  }
+}

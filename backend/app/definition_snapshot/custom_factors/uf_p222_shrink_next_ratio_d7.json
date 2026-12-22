@@ -1,0 +1,11 @@
+{
+  "id": "uf_p222_shrink_next_ratio_d7",
+  "label": "P222 假阴线次日量相对假阴线量比值（假阴在7日前）",
+  "formula": "ts_delay(volume, 6) / ts_delay(volume, 7)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P222",
+  "direction": "none"
+}

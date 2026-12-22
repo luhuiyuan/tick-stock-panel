@@ -1,0 +1,11 @@
+{
+  "id": "uf_p143_dev_3std",
+  "label": "P143 收盘价相对20日3倍标准差下轨偏离",
+  "formula": "close - (ts_mean(close, 20) - 3 * ts_std(close, 20))",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P143",
+  "direction": "none"
+}

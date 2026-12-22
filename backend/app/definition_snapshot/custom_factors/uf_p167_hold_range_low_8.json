@@ -1,0 +1,11 @@
+{
+  "id": "uf_p167_hold_range_low_8",
+  "label": "P167 近8日最低相对高量K最低价",
+  "formula": "ts_min(low, 8) / ts_delay(low, 9) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P167",
+  "direction": "none"
+}

@@ -1,0 +1,22 @@
+{
+  "id": "p204_limit_hold_high_buy",
+  "name": "P204 涨停不破高后再突破买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p204_limit_hold_high_setup",
+        "days": 0
+      },
+      {
+        "ref": "p204_platform_breakout_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

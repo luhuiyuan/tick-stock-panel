@@ -1,0 +1,38 @@
+{
+  "id": "p150_macd_ma20_resonance_buy",
+  "name": "P150 MACD零上金叉与MA20回踩共振买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p150_ma20_rising",
+        "days": 0
+      },
+      {
+        "ref": "p150_pullback_ma20",
+        "days": 0
+      },
+      {
+        "ref": "p022_macd_golden",
+        "days": 0
+      },
+      {
+        "ref": "p020_macd_bull_above_zero",
+        "days": 0
+      },
+      {
+        "ref": "p150_macd_hist_positive_expand",
+        "days": 0
+      },
+      {
+        "ref": "p150_volume_mild_expand",
+        "days": 0
+      }
+    ]
+  }
+}

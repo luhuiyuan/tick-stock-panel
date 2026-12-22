@@ -1,0 +1,16 @@
+{
+  "id": "p024_rsi7_above_20",
+  "name": "P024 RSI7上破20",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "rsi_7",
+      "op": ">",
+      "right": "20",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

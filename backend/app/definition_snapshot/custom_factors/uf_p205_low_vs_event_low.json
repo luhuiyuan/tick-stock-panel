@@ -1,0 +1,11 @@
+{
+  "id": "uf_p205_low_vs_event_low",
+  "label": "P205 近2日低点相对爆量日低点",
+  "formula": "ts_min(low, 2) / ts_delay(low, 3) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P205",
+  "direction": "none"
+}

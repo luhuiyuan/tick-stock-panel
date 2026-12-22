@@ -1,0 +1,23 @@
+{
+  "id": "p123_strong_impulse",
+  "name": "P123 近5日出现强劲拉升",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p123_gain_5d",
+      "op": ">=",
+      "right": 0.08,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p123_max_gain_5d",
+      "op": ">=",
+      "right": 0.05,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

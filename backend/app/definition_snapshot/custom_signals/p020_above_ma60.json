@@ -1,0 +1,16 @@
+{
+  "id": "p020_above_ma60",
+  "name": "P020 收盘在MA60上方",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma60",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

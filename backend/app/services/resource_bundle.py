@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import hashlib
 import io
 import json
@@ -26,6 +27,7 @@ from zoneinfo import ZoneInfo
 from app import definitions
 from app.factors import registry, store
 from app.services import config_backup
+from app.services.definition_duplicates import duplicate_groups, strategy_definition_from_source
 from app.strategy import custom_signals
 from app.strategy.ai_generator import AIStrategyGenerator, find_meta_assignment
 
@@ -34,6 +36,9 @@ RESOURCE_FORMAT = "tick-resource-bundle"
 RESOURCE_VERSION = 1
 _PROJECT_SNAPSHOT = Path(__file__).resolve().parents[1] / "definition_snapshot"
 _IMPORT_LOCK = threading.RLock()
+_PROJECT_PREVIEW_LOCK = threading.Lock()
+_PROJECT_PREVIEW_CACHE: dict[str, dict] = {}
+_PROJECT_PREVIEW_LIMIT = 4
 _KIND_BY_CATEGORY = {"strategies": "strategy", "custom_signals": "signal", "custom_factors": "factor", "strategy_overrides": "settings"}
 
 
@@ -487,9 +492,17 @@ def _hash(payload: bytes | None) -> str:
 def _same(left: bytes, right: bytes, suffix: str) -> bool:
     if suffix == ".json":
         try:
-            return json.loads(left) == json.loads(right)
+            ldoc, rdoc = json.loads(left), json.loads(right)
         except (ValueError, UnicodeDecodeError):
             return False
+        # 自定义信号是同一 ID 的语义定义；展示名变化不算冲突，也不覆盖本机名称。
+        is_signal = lambda d: isinstance(d, dict) and (
+            "conditions" in d or (d.get("type") == "composite" and "expr" in d)
+        )
+        if is_signal(ldoc) and is_signal(rdoc):
+            ldoc.pop("name", None)
+            rdoc.pop("name", None)
+        return ldoc == rdoc
     return left == right
 
 
@@ -818,7 +831,8 @@ def _analyze(resources: dict[str, dict]) -> dict[str, registry.FactorSpec]:
             except (ValueError, TypeError, KeyError) as exc:
                 if f"factor:{fid}" in resources:
                     resources[f"factor:{fid}"]["issues"].append(str(exc))
-        known = definitions._known_input_columns() | {"symbol", "date"}
+        from app.services.timeframe_data import MTF_ALIGNED_COLUMNS
+        known = definitions._known_input_columns() | {"symbol", "date"} | set(MTF_ALIGNED_COLUMNS)
         signal_keys = dict(local_signals)
         for item in resources.values():
             if item["kind"] == "signal":
@@ -1100,21 +1114,167 @@ def build_resources(data_dir: Path, engine: Any, roots: list[dict[str, str]]) ->
 
 
 def _project_uploads() -> list[tuple[str, bytes]]:
-    return [(path.name, path.read_bytes())
-            for category in ("custom_factors", "custom_signals")
-            for path in sorted((_PROJECT_SNAPSHOT / category).glob("*.json"))]
+    uploads: list[tuple[str, bytes]] = []
+    for category, pattern in (
+        ("custom_factors", "*.json"),
+        ("custom_signals", "*.json"),
+        ("strategies", "*.py"),
+    ):
+        uploads.extend(
+            (path.name, path.read_bytes())
+            for path in sorted((_PROJECT_SNAPSHOT / category).glob(pattern))
+        )
+    return uploads
+
+
+def clear_project_inspection_cache() -> None:
+    """清空项目快照预检缓存 (测试或维护使用)。"""
+    with _PROJECT_PREVIEW_LOCK:
+        _PROJECT_PREVIEW_CACHE.clear()
+
+
+def _project_preview_key(uploads: list[tuple[str, bytes]], data_dir: Path) -> str:
+    digest = hashlib.sha256()
+    digest.update(str(data_dir).encode("utf-8"))
+    for name, payload in sorted(uploads):
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(payload).digest())
+    # 预检 action/revision 也取决于本机运行时定义; 任一文件内容变化都令缓存失效。
+    for directory in ("custom_factors", "custom_signals", "strategy_overrides"):
+        folder = data_dir / "user_data" / directory
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.glob("*.json")):
+            digest.update(path.relative_to(data_dir).as_posix().encode("utf-8"))
+            try:
+                digest.update(hashlib.sha256(path.read_bytes()).digest())
+            except OSError:
+                digest.update(b"<unreadable>")
+    for source in ("custom", "ai", "composite"):
+        folder = data_dir / "strategies" / source
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.glob("*.py")):
+            digest.update(path.relative_to(data_dir).as_posix().encode("utf-8"))
+            try:
+                digest.update(hashlib.sha256(path.read_bytes()).digest())
+            except OSError:
+                digest.update(b"<unreadable>")
+    return digest.hexdigest()
+
+
+def _preview_duplicate_groups(preview: dict, resources: dict[str, dict], data_dir: Path) -> dict[str, list[dict]]:
+    """预检阶段附上语义重复告警：项目内新条目之间、以及项目条目与本机已有定义之间。"""
+    incoming: dict[str, list[dict]] = {"signal": [], "factor": [], "strategy": []}
+    labels: dict[str, str] = {}
+    scopes: dict[str, str] = {}
+    for key, item in resources.items():
+        kind = item.get("kind")
+        if kind not in incoming or item.get("action") != "create":
+            continue
+        if kind == "strategy":
+            try:
+                definition = strategy_definition_from_source(
+                    item["payload"].decode("utf-8-sig"), str(item["id"])
+                )
+            except (UnicodeDecodeError, SyntaxError):
+                definition = None
+        else:
+            try:
+                definition = _json(item["payload"])
+            except ValueError:
+                definition = None
+        if not isinstance(definition, dict):
+            continue
+        definition.setdefault("id", item["id"])
+        incoming[kind].append(definition)
+        labels[str(item["id"])] = str(item.get("label") or item["id"])
+        scopes[str(item["id"])] = "project"
+
+    local: dict[str, list[dict]] = {"signal": [], "factor": [], "strategy": []}
+    try:
+        local["signal"] = custom_signals.load_all(data_dir)
+        local["factor"] = store.load_all(data_dir)
+    except Exception:  # noqa: BLE001 — 诊断不阻断预检
+        pass
+    for source in ("custom", "ai", "composite"):
+        folder = data_dir / "strategies" / source
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.glob("*.py")):
+            if path.stem.startswith("_"):
+                continue
+            try:
+                definition = strategy_definition_from_source(path.read_text(encoding="utf-8-sig"), path.stem)
+            except (OSError, UnicodeDecodeError):
+                definition = None
+            if definition:
+                definition["id"] = str(definition.get("id") or path.stem)
+                local["strategy"].append(definition)
+    for kind, items in local.items():
+        for definition in items:
+            sid = str(definition.get("id") or "")
+            if sid:
+                labels.setdefault(sid, str(definition.get("label") or definition.get("name") or sid))
+                scopes.setdefault(sid, "local")
+
+    result: dict[str, list[dict]] = {"signal": [], "factor": [], "strategy": []}
+    warnings: dict[tuple[str, str], list[dict]] = {}
+    for kind in ("signal", "factor", "strategy"):
+        # 本机同名 ID 与项目同 ID 不会同时进入这里（同 ID 会落在 conflict/reuse）；
+        # 仅保留至少包含一个项目 create 条目的重复组。
+        groups = duplicate_groups(kind, [*local[kind], *incoming[kind]], labels=labels, scopes=scopes)
+        kept: list[dict] = []
+        for group in groups:
+            if not any(item.get("scope") == "project" for item in group["items"]):
+                continue
+            kept.append(group)
+            for item in group["items"]:
+                if item.get("scope") != "project":
+                    continue
+                for peer in group["items"]:
+                    if peer is item:
+                        continue
+                    warnings.setdefault((kind, item["id"]), []).append({
+                        "kind": kind,
+                        "id": peer["id"],
+                        "label": peer["label"],
+                        "reason": group["reason"],
+                        "scope": peer.get("scope", "local"),
+                    })
+        result[kind] = kept
+    for entry in preview["entries"]:
+        if entry["kind"] in result:
+            entry["duplicate_warnings"] = warnings.get((entry["kind"], entry["id"]), [])
+    preview["duplicates"] = result
+    return result
 
 
 def inspect_project_definitions() -> dict:
     uploads = _project_uploads()
     if not uploads:
-        return {"entries": [], "revision": "", "roots": [], "counts": {}}
+        return {"entries": [], "revision": "", "roots": [], "counts": {},
+                "duplicates": {"signal": [], "factor": [], "strategy": []}}
+    data_dir = config_backup._data_dir()
+    cache_key = _project_preview_key(uploads, data_dir)
+    with _PROJECT_PREVIEW_LOCK:
+        cached = _PROJECT_PREVIEW_CACHE.get(cache_key)
+        if cached is not None:
+            return copy.deepcopy(cached)
+
     preview, resources, _ = _inspect(uploads)
     for entry in preview["entries"]:
         item = resources[entry["key"]]
-        doc = _json(item["payload"])
         entry.pop("comparison", None)
-        entry["detail"] = doc.get("group") if item["kind"] == "factor" else doc.get("timeframe", "daily")
+        if item["kind"] == "strategy":
+            meta = AIStrategyGenerator._extract_meta(item["payload"].decode("utf-8-sig"))
+            entry["detail"] = str(meta.get("description") or "策略")
+        else:
+            doc = _json(item["payload"])
+            entry["detail"] = (
+                doc.get("group") if item["kind"] == "factor" else doc.get("timeframe", "daily")
+            )
         entry["required"] = []
         if item["action"] != "create":
             continue
@@ -1129,12 +1289,31 @@ def inspect_project_definitions() -> dict:
                     entry["required"].append(key)
         except ResourceBundleError as exc:
             entry["issues"].append(str(exc))
+    _preview_duplicate_groups(preview, resources, data_dir)
+    with _PROJECT_PREVIEW_LOCK:
+        _PROJECT_PREVIEW_CACHE[cache_key] = copy.deepcopy(preview)
+        while len(_PROJECT_PREVIEW_CACHE) > _PROJECT_PREVIEW_LIMIT:
+            _PROJECT_PREVIEW_CACHE.pop(next(iter(_PROJECT_PREVIEW_CACHE)))
     return preview
 
 
-def apply_project_definitions(kind: str, ids: list[str], revision: str, *, refresh: Callable[[], None]) -> dict:
-    return apply_resources(_project_uploads(), selected=[f"{kind}:{rid}" for rid in ids],
-                           overwrite=[], revision=revision, refresh=refresh, additions_only=True)
+def apply_project_definitions(
+    kind: str,
+    ids: list[str],
+    revision: str,
+    *,
+    refresh: Callable[[], None],
+    engine: Any = None,
+) -> dict:
+    return apply_resources(
+        _project_uploads(),
+        selected=[f"{kind}:{rid}" for rid in ids],
+        overwrite=[],
+        revision=revision,
+        engine=engine,
+        refresh=refresh,
+        additions_only=True,
+    )
 
 
 def _create_payload(target: Path, payload: bytes) -> None:

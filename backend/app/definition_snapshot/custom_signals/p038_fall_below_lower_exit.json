@@ -1,0 +1,16 @@
+{
+  "id": "p038_fall_below_lower_exit",
+  "name": "P038 收盘跌破楔形下轨离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p038_lower_recent",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

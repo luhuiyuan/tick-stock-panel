@@ -1,0 +1,16 @@
+{
+  "id": "p236_not_extended",
+  "name": "P236 MA10与MA20距离不过高",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p236_ma10_ma20_spread",
+      "op": "<=",
+      "right": 0.05,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

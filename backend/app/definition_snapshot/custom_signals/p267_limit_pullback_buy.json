@@ -1,0 +1,58 @@
+{
+  "id": "p267_limit_pullback_buy",
+  "name": "P267 首板/二板后不破MA10、放量突破MA5买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p267_recent_board_le2_10",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": ">=",
+      "right": "field:ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": ">=",
+      "right": "field:ma10",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "low",
+      "op": ">=",
+      "right": "field:ma10",
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<=",
+      "right": "field:ma5",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

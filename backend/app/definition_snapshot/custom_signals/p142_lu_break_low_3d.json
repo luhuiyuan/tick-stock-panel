@@ -1,0 +1,30 @@
+{
+  "id": "p142_lu_break_low_3d",
+  "name": "P142 收盘跌破3日前涨停日最低价",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">",
+      "right": "0",
+      "leftDays": 3,
+      "rightDays": 0
+    },
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 3,
+      "rightDays": 3
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:low",
+      "leftDays": 0,
+      "rightDays": 3
+    }
+  ]
+}

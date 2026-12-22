@@ -77,16 +77,9 @@ def _data_dir(request: Request) -> Path:
 
 
 def _invalidate_strategy_runtime(request: Request) -> None:
-    from app.services import strategy_cache
+    from app.services.definition_runtime import refresh_definition_runtime
 
-    strategy_cache.clear_cache(_data_dir(request))
-    monitor_engine = getattr(request.app.state, "monitor_engine", None)
-    if monitor_engine is not None:
-        monitor_engine.invalidate_strategy_state()
-    # 策略删除/失效 → 清掉指向它的模拟盘合成评估规则
-    from app.strategy import paper_watch
-
-    paper_watch.sync_from_state(request.app.state, _data_dir(request))
+    refresh_definition_runtime(request, strategies=True)
 
 
 def _missing_custom_signals(data_dir: Path, required_features) -> list[str]:

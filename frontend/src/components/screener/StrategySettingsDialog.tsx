@@ -7,6 +7,7 @@ import { QK } from '@/lib/queryKeys'
 import { selectableStrategies, strategyOptionLabel } from '@/lib/strategyLibrary'
 import { toPercentages, normalizeWeights } from '@/lib/weights'
 import { changeUnitHint, groupParams, visibleParams } from '@/lib/strategyParams'
+import { timeframeLabel } from '@/lib/strategyTimeframe'
 import { toast } from '@/components/Toast'
 import { BUILTIN_COLUMNS } from '@/lib/watchlist-columns'
 import { color } from '@/lib/colors'
@@ -301,7 +302,6 @@ const BACKEND_LABEL: Record<string, string> = {
   composite: '叠加融合',
   minute_filter: '分钟过滤',
 }
-const TF_LABEL: Record<string, string> = { '1d': '日线', '1m': '分钟' }
 
 export function StrategySettingsDialog({ strategyId, onClose, onSaved, onRemoveFromPool, onAiModify, onDeleted }: Props) {
   const closeButtonRef = useRef<HTMLButtonElement>(null)
@@ -690,7 +690,7 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onRemoveF
                     {detail.timeframes.length > 0 && (
                       <div className="flex items-center justify-between text-[10px] text-muted/50">
                         <span>周期</span>
-                        <span className="text-muted/70">{detail.timeframes.map(t => TF_LABEL[t] ?? t).join(' / ')}</span>
+                        <span className="text-muted/70">{detail.timeframes.map(t => timeframeLabel(t)).join(' / ')}</span>
                       </div>
                     )}
                   </div>

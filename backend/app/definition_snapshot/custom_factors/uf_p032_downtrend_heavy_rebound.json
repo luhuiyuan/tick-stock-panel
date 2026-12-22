@@ -1,0 +1,11 @@
+{
+  "id": "uf_p032_downtrend_heavy_rebound",
+  "label": "P032 下跌趋势中放量巨阳反抽（MA20<MA60、涨幅≥3%、量比5日≥2）",
+  "formula": "open_ = ctx.col(\"open\")\nclose = ctx.col(\"close\")\nchange_pct = ctx.col(\"change_pct\")\nma20 = ctx.col(\"ma20\")\nma60 = ctx.col(\"ma60\")\nvol_ratio = ctx.col(\"vol_ratio_5d\")\ndowntrend = ma20 < ma60\nbig_yang = (close > open_) & (change_pct >= 0.03)\nheavy = vol_ratio >= 2.0\npl.when(downtrend & big_yang & heavy).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P032",
+  "direction": "none"
+}

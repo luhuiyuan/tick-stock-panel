@@ -1,0 +1,51 @@
+{
+  "id": "p049_break_board_reversal_buy",
+  "name": "P049 断板次日反包涨停且收过断板日最高价买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "limit_up_price",
+      "op": ">",
+      "right": 0,
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "raw_close",
+      "op": "<",
+      "right": "field:limit_up_price",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "raw_close",
+      "op": ">",
+      "right": "field:limit_down_price",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 1
+    }
+  ]
+}

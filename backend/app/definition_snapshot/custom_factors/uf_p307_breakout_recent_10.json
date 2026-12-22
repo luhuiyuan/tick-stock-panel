@@ -1,0 +1,11 @@
+{
+  "id": "uf_p307_breakout_recent_10",
+  "label": "P307 近1~10日出现放量突破前20日高点",
+  "formula": "ts_delay(ts_max(if_else(close > ts_delay(ts_max(high, 20), 1), if_else(volume >= 1.5 * ts_mean(volume, 5), 1, 0), 0), 10), 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P307",
+  "direction": "none"
+}

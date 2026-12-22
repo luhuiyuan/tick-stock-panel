@@ -1,0 +1,11 @@
+{
+  "id": "uf_p046_limit_high_recent",
+  "label": "P046 近20日低位放量涨停K最高价（倍量≥前5日均量2倍）",
+  "formula": "raw_close = ctx.col(\"raw_close\")\nlimit_up = ctx.col(\"limit_up_price\")\nhigh = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nvolume = ctx.col(\"volume\")\nprior_vol5 = volume.rolling_mean(window_size=5).over(\"symbol\").shift(1).over(\"symbol\")\nlow60 = low.rolling_min(window_size=60).over(\"symbol\")\nis_limit = (limit_up > 0) & (raw_close >= limit_up)\nlow_base = (raw_close / low60 - 1) <= 0.30\nvol_spike = volume >= 2.0 * prior_vol5\nsetup = is_limit & low_base & vol_spike\nrecent = setup.cast(pl.Int8).rolling_max(window_size=20).over(\"symbol\")\nlevel = pl.when(setup).then(high).otherwise(None).forward_fill().over(\"symbol\")\npl.when((recent >= 1) & level.is_not_null()).then(level).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P046",
+  "direction": "none"
+}

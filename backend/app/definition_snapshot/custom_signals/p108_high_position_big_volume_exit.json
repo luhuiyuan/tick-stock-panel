@@ -1,0 +1,23 @@
+{
+  "id": "p108_high_position_big_volume_exit",
+  "name": "P108 高位量比≥5天量离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p067_range_position_60",
+      "op": ">=",
+      "right": 0.8,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p204_breakout_vol_ratio",
+      "op": ">=",
+      "right": 5.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

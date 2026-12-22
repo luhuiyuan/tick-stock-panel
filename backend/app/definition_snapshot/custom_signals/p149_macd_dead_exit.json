@@ -1,0 +1,16 @@
+{
+  "id": "p149_macd_dead_exit",
+  "name": "P149 MACD快线下穿慢线离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "macd_dif",
+      "op": "<",
+      "right": "field:macd_dea",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

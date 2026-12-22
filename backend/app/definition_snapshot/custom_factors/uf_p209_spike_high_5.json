@@ -1,0 +1,11 @@
+{
+  "id": "uf_p209_spike_high_5",
+  "label": "P209 近5日最近一次爆量K（量≥5日均量2倍）的最高价",
+  "formula": "close = ctx.col(\"close\")\nhigh = ctx.col(\"high\")\nvolume = ctx.col(\"volume\")\nvol_avg5 = volume.rolling_mean(window_size=5).over(\"symbol\").shift(1).over(\"symbol\")\nspike = volume >= 2.0 * vol_avg5\nrecent = spike.cast(pl.Int8).rolling_max(window_size=5).over(\"symbol\")\nlevel = pl.when(spike).then(high).otherwise(None).forward_fill().over(\"symbol\")\npl.when(recent >= 1).then(level).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P209",
+  "direction": "none"
+}

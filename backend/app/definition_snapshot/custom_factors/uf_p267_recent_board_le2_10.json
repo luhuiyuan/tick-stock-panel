@@ -1,0 +1,11 @@
+{
+  "id": "uf_p267_recent_board_le2_10",
+  "label": "P267 近10日有首板或二板且无三板以上",
+  "formula": "is_lu = (ctx.col(\"raw_close\") >= ctx.col(\"limit_up_price\")) & (ctx.col(\"limit_up_price\") > 0)\nboard = ctx.col(\"consecutive_limit_ups\")\nqual = is_lu & (board >= 1) & (board <= 2)\nrecent_qual = qual.cast(pl.Int8).rolling_max(10, min_samples=1).over(\"symbol\")\nrecent_ge3 = (is_lu & (board >= 3)).cast(pl.Int8).rolling_max(10, min_samples=1).over(\"symbol\")\npl.when((recent_qual > 0) & (recent_ge3 == 0)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P267",
+  "direction": "none"
+}

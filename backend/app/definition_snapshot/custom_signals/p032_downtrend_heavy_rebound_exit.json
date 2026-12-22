@@ -1,0 +1,16 @@
+{
+  "id": "p032_downtrend_heavy_rebound_exit",
+  "name": "P032 下跌趋势巨量反抽离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p032_downtrend_heavy_rebound",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

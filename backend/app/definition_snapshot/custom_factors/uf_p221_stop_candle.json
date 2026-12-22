@@ -1,0 +1,11 @@
+{
+  "id": "uf_p221_stop_candle",
+  "label": "P221 止跌K线（下影线≥收盘1%且收阳或平盘）",
+  "formula": "op = ctx.col(\"open\")\ncl = ctx.col(\"close\")\nlow = ctx.col(\"low\")\nlower_shadow = (pl.min_horizontal(op, cl) - low) / cl\n((lower_shadow >= 0.01) & (cl >= op)).cast(pl.Int8)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P221",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p188_adx",
+  "label": "P188 DMI ADX(14,6)",
+  "formula": "prev_close = ctx.col(\"close\").shift(1).over(\"symbol\")\nprev_high = ctx.col(\"high\").shift(1).over(\"symbol\")\nprev_low = ctx.col(\"low\").shift(1).over(\"symbol\")\nhd = ctx.col(\"high\") - prev_high\nld = prev_low - ctx.col(\"low\")\ntr = pl.max_horizontal(ctx.col(\"high\") - ctx.col(\"low\"), (ctx.col(\"high\") - prev_close).abs(), (ctx.col(\"low\") - prev_close).abs())\npdm = pl.when((hd > 0) & (hd > ld)).then(hd).otherwise(0.0)\nmdm = pl.when((ld > 0) & (ld > hd)).then(ld).otherwise(0.0)\ntr14 = tr.rolling_sum(window_size=14).over(\"symbol\")\npdi = pdm.rolling_sum(window_size=14).over(\"symbol\") / tr14 * 100\nmdi = mdm.rolling_sum(window_size=14).over(\"symbol\") / tr14 * 100\ndx = pl.when((pdi + mdi) > 0).then((pdi - mdi).abs() / (pdi + mdi) * 100).otherwise(0.0)\ndx.rolling_mean(window_size=6).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P188",
+  "direction": "none"
+}

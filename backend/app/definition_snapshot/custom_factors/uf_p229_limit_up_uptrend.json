@@ -1,0 +1,11 @@
+{
+  "id": "uf_p229_limit_up_uptrend",
+  "label": "P229 上涨趋势中的涨停条件（原文其余条件缺失）",
+  "formula": "raw_close = ctx.col(\"raw_close\")\nlimit_up = ctx.col(\"limit_up_price\")\nclose = ctx.col(\"close\")\nma20 = close.rolling_mean(window_size=20).over(\"symbol\")\nma60 = close.rolling_mean(window_size=60).over(\"symbol\")\nma60_prev = ma60.shift(5).over(\"symbol\")\nis_limit = (limit_up > 0) & (raw_close >= limit_up)\nrecent = is_limit.cast(pl.Int8).rolling_max(window_size=20).over(\"symbol\") >= 1\nuptrend = (close > ma20) & (ma20 > ma60) & (ma60 > ma60_prev)\npl.when(recent & uptrend).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P229",
+  "direction": "none"
+}

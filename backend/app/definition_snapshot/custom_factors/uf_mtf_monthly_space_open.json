@@ -1,0 +1,11 @@
+{
+  "id": "uf_mtf_monthly_space_open",
+  "label": "跨周期：上一完整月收盘距12月高点至少5%空间",
+  "formula": "m_close = ctx.col(\"m_close\")\nm_high12 = ctx.col(\"m_high_12\")\nok = m_close < 0.95 * m_high12\npl.when(ok.fill_null(False)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 跨周期",
+  "direction": "none"
+}

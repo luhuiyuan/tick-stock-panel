@@ -1,0 +1,30 @@
+{
+  "id": "p155_volume_below_first",
+  "name": "P155 后三根量不高于首根阳线量",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "volume",
+      "op": "<=",
+      "right": "field:volume",
+      "leftDays": 0,
+      "rightDays": 3
+    },
+    {
+      "left": "volume",
+      "op": "<=",
+      "right": "field:volume",
+      "leftDays": 1,
+      "rightDays": 3
+    },
+    {
+      "left": "volume",
+      "op": "<=",
+      "right": "field:volume",
+      "leftDays": 2,
+      "rightDays": 3
+    }
+  ]
+}

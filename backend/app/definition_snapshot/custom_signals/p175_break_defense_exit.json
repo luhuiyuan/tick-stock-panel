@@ -1,0 +1,23 @@
+{
+  "id": "p175_break_defense_exit",
+  "name": "P175 收盘跌破上涨生命线（防守位）离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p175_defense_line",
+      "op": "<",
+      "right": 1000000000,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p175_defense_line",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p194_lower",
+  "label": "P194 EMA20-2倍ATR20下轨",
+  "formula": "ctx.col(\"close\").ewm_mean(alpha=0.1, adjust=False).over(\"symbol\") - 2 * (pl.max_horizontal(ctx.col(\"high\") - ctx.col(\"low\"), (ctx.col(\"high\") - ctx.col(\"close\").shift(1).over(\"symbol\")).abs(), (ctx.col(\"low\") - ctx.col(\"close\").shift(1).over(\"symbol\")).abs()).rolling_mean(window_size=20).over(\"symbol\"))",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P194",
+  "direction": "none"
+}

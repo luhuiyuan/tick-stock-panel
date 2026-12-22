@@ -1,0 +1,16 @@
+{
+  "id": "p171_top_fractal_defense_break_exit",
+  "name": "P171 跌破顶分型最高量K线防守位离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "uf_p171_top_fractal_defense_low",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

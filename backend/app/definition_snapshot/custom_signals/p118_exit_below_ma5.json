@@ -1,0 +1,16 @@
+{
+  "id": "p118_exit_below_ma5",
+  "name": "P118 收盘跌破MA5离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

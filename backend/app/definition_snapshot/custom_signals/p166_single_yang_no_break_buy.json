@@ -1,0 +1,22 @@
+{
+  "id": "p166_single_yang_no_break_buy",
+  "name": "P166 单阳不破蓄势后放量突破买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p166_single_big_yang_hold_setup",
+        "days": 0
+      },
+      {
+        "ref": "p166_big_yang_break_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

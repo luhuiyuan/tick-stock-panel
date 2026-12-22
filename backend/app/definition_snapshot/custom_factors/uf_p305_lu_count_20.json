@@ -1,0 +1,11 @@
+{
+  "id": "uf_p305_lu_count_20",
+  "label": "P305 近20日涨停次数",
+  "formula": "ts_sum(if_else(raw_close >= limit_up_price, 1, 0), 20)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P305",
+  "direction": "none"
+}

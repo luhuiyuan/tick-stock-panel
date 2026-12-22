@@ -1,0 +1,22 @@
+{
+  "id": "p178_boll_kdj_exit",
+  "name": "P178 KDJ死叉且跌破布林中轨离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p178_kdj_dead",
+        "days": 0
+      },
+      {
+        "ref": "s_close_below_ma20",
+        "days": 0
+      }
+    ]
+  }
+}

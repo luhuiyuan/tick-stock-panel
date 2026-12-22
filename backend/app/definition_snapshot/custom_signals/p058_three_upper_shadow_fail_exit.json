@@ -1,0 +1,16 @@
+{
+  "id": "p058_three_upper_shadow_fail_exit",
+  "name": "P058 连续三根上影线不过前高回落离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p058_three_upper_shadow_fail",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

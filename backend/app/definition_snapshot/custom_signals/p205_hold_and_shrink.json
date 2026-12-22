@@ -1,0 +1,23 @@
+{
+  "id": "p205_hold_and_shrink",
+  "name": "P205 爆量后2日不破爆量低点且缩量",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p205_low_vs_event_low",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p205_vol_shrink",
+      "op": "<=",
+      "right": 0.8,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

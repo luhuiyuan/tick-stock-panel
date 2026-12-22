@@ -1,0 +1,11 @@
+{
+  "id": "uf_p055_vol_ratio_prev",
+  "label": "P055 相对前日量比",
+  "formula": "volume / ts_delay(volume, 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P055",
+  "direction": "none"
+}

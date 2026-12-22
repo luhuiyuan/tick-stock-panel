@@ -1,0 +1,34 @@
+{
+  "id": "p236_pullback_ma10_buy",
+  "name": "P236 多头缩量阴线回踩MA10买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p236_bull_stack",
+        "days": 0
+      },
+      {
+        "ref": "p236_recent_burst",
+        "days": 0
+      },
+      {
+        "ref": "p236_ma10_rising",
+        "days": 0
+      },
+      {
+        "ref": "p236_not_extended",
+        "days": 0
+      },
+      {
+        "ref": "p236_pullback_yin_shrink",
+        "days": 0
+      }
+    ]
+  }
+}

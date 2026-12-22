@@ -1,0 +1,54 @@
+{
+  "id": "p165_second_board_pullback_buy",
+  "name": "P165 二板回调低吸买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "or",
+    "args": [
+      {
+        "ref": "p165_second_board_reversal_d6",
+        "days": 0
+      },
+      {
+        "ref": "p165_second_board_reversal_d7",
+        "days": 0
+      },
+      {
+        "ref": "p165_second_board_reversal_d8",
+        "days": 0
+      },
+      {
+        "ref": "p165_second_board_reversal_d9",
+        "days": 0
+      },
+      {
+        "ref": "p165_second_board_reversal_d10",
+        "days": 0
+      },
+      {
+        "ref": "p165_second_board_reversal_d11",
+        "days": 0
+      },
+      {
+        "ref": "p165_second_board_reversal_d12",
+        "days": 0
+      },
+      {
+        "ref": "p165_second_board_reversal_d13",
+        "days": 0
+      },
+      {
+        "ref": "p165_second_board_reversal_d14",
+        "days": 0
+      },
+      {
+        "ref": "p165_second_board_reversal_d15",
+        "days": 0
+      }
+    ]
+  }
+}

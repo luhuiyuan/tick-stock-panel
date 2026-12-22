@@ -1,0 +1,16 @@
+{
+  "id": "p158_fall_inside_bowl_exit",
+  "name": "P158 收盘跌回碗口内离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p158_rim_prior",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

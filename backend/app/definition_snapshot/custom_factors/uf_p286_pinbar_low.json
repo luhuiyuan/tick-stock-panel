@@ -1,0 +1,11 @@
+{
+  "id": "uf_p286_pinbar_low",
+  "label": "P286 最近Pinbar最低价锚定",
+  "formula": "open_ = ctx.col(\"open\")\nclose = ctx.col(\"close\")\nlow = ctx.col(\"low\")\nbody = (close - open_).abs()\nlower = pl.min_horizontal(open_, close) - low\nis_pin = (lower >= 2 * body) & (lower / close >= 0.02)\nanchor = pl.when(is_pin).then(low).otherwise(None).forward_fill().over(\"symbol\")\nanchor.fill_null(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P286",
+  "direction": "none"
+}

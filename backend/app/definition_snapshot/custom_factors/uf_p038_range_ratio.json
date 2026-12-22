@@ -1,0 +1,11 @@
+{
+  "id": "uf_p038_range_ratio",
+  "label": "P038 近6日振幅相对前6日",
+  "formula": "(uf_p038_upper_recent - uf_p038_lower_recent) / (uf_p038_upper_prev - uf_p038_lower_prev)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P038",
+  "direction": "none"
+}

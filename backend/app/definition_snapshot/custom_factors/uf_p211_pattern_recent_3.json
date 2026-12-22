@@ -1,0 +1,11 @@
+{
+  "id": "uf_p211_pattern_recent_3",
+  "label": "P211 近3日出现放量反包形态",
+  "formula": "open_ = ctx.col(\"open\")\nclose = ctx.col(\"close\")\nvolume = ctx.col(\"volume\")\nvol_ma20 = volume.rolling_mean(window_size=20).over(\"symbol\")\nprev_open = open_.shift(1).over(\"symbol\")\nprev_close = close.shift(1).over(\"symbol\")\nprev_yin = prev_close < prev_open\nprev_vol = volume.shift(1).over(\"symbol\") >= 1.5 * vol_ma20.shift(1).over(\"symbol\")\nengulf = (close > open_) & (close > prev_open) & (open_ <= prev_close)\nvol_now = volume >= 1.5 * vol_ma20\npattern = prev_yin & prev_vol & engulf & vol_now\npattern.cast(pl.Int8).rolling_max(window_size=3).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P211",
+  "direction": "none"
+}

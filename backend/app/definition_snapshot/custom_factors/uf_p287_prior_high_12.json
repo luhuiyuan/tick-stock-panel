@@ -1,0 +1,11 @@
+{
+  "id": "uf_p287_prior_high_12",
+  "label": "P287 突破前10日高点",
+  "formula": "ts_delay(ts_max(high, 10), 3)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P287",
+  "direction": "none"
+}

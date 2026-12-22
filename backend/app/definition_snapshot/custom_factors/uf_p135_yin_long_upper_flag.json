@@ -1,0 +1,11 @@
+{
+  "id": "uf_p135_yin_long_upper_flag",
+  "label": "P135 光脚大阴带长上影标记（阴线、无下影、上影≥2%且≥实体、实体≥4%）",
+  "formula": "if_else(close < open, if_else(low >= close, if_else((high - open) / close >= 0.02, if_else((high - open) >= (open - close), if_else((open - close) / close >= 0.04, 1, 0), 0), 0), 0), 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P135",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p258_touch_count_10",
+  "label": "P258 近10日上影试探压力区次数（最高触及压力±2%且收盘未站上）",
+  "formula": "res = ctx.col(\"uf_p258_resistance\")\ntouched = ((ctx.col(\"high\") >= res * 0.98) & (ctx.col(\"high\") <= res * 1.02) & (ctx.col(\"close\") <= res)).cast(pl.Int8)\ntouched.rolling_sum(window_size=10, min_samples=1).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P258",
+  "direction": "none"
+}

@@ -1,11 +1,10 @@
 """旧数据目录升级的宽容降级与一次性自动迁移 — 去内置化配套。
 
-内置策略移除后, 老环境的用户数据仍引用旧世界。此处回归:
-  1. builtin.factor_rank_research 兼容垫片透明转发到 research 模块;
-  2. /run_all 混合未知 ID → 跳过并回 skipped_unknown; 全部未知才 404;
-  3. 信号种子 seed_if_empty: 空目录一次写入全部种子默认定义, 标记防重,
+内置策略移除后, 老环境的用户数据仍有旧 ID/旧状态, 此处回归:
+  1. /run_all 混合未知 ID → 跳过并回 skipped_unknown; 全部未知才 404;
+  2. 信号种子 seed_if_empty: 空目录一次写入全部种子默认定义, 标记防重,
      用户已有定义/再次启动不重复种入;
-  4. 失效策略文件归档: 仅「内置残留」类错误归档, 语法错误不动。
+  3. 失效策略文件归档: 仅「内置残留」类错误归档, 语法错误不动。
 """
 from __future__ import annotations
 
@@ -46,15 +45,6 @@ class _Svc:
 
     def build_strategy_context(self, engine, as_of, strategy_ids, *, timeframe="1d", params_map=None, overrides_map=None):
         return types.SimpleNamespace(as_of=as_of)
-
-
-def test_builtin_factor_rank_research_shim_forwards_to_research_module():
-    import app.strategy.builtin.factor_rank_research as legacy
-    import app.strategy.research.factor_rank_research as current
-
-    assert legacy is current
-    # 旧策略文件的真实用法: from ... import 常量/类
-    from app.strategy.builtin.factor_rank_research import META  # noqa: F401
 
 
 def test_run_all_skips_unknown_ids_and_reports_them(monkeypatch, tmp_path):

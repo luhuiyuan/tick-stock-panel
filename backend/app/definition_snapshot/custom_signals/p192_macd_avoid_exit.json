@@ -1,0 +1,16 @@
+{
+  "id": "p192_macd_avoid_exit",
+  "name": "P192 MACD三不碰过滤（回避）",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p192_macd_avoid_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p223_surge_after_box",
+  "label": "P223 近30日出现窄幅缩量箱体后的20日累计涨幅≥30%异动",
+  "formula": "close = ctx.col(\"close\")\nhigh = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nvolume = ctx.col(\"volume\")\ngain20 = close / close.shift(20).over(\"symbol\") - 1\nprev_high = high.rolling_max(window_size=20).over(\"symbol\").shift(20).over(\"symbol\")\nprev_low = low.rolling_min(window_size=20).over(\"symbol\").shift(20).over(\"symbol\")\nprev_range = prev_high / prev_low - 1\nvol20_prev = volume.rolling_mean(window_size=20).over(\"symbol\").shift(20).over(\"symbol\")\nvol20_base = volume.rolling_mean(window_size=20).over(\"symbol\").shift(40).over(\"symbol\")\nflag = (gain20 >= 0.30) & (prev_range <= 0.15) & (vol20_prev / vol20_base <= 0.80)\nrecent = flag.cast(pl.Int8).rolling_max(window_size=30).over(\"symbol\")\npl.when(recent >= 1).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P223",
+  "direction": "none"
+}

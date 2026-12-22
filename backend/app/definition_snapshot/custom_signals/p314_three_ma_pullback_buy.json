@@ -1,0 +1,26 @@
+{
+  "id": "p314_three_ma_pullback_buy",
+  "name": "P314 多头排列回踩MA10不破买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p314_bull_stack",
+        "days": 0
+      },
+      {
+        "ref": "p236_ma10_rising",
+        "days": 0
+      },
+      {
+        "ref": "p314_pullback_ma10_hold",
+        "days": 0
+      }
+    ]
+  }
+}

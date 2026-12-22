@@ -1,0 +1,22 @@
+{
+  "id": "p207_low_volume_test_buy",
+  "name": "P207 低位爆量大阳后缩量涨确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p207_low_volume_yang_setup",
+        "days": 0
+      },
+      {
+        "ref": "p207_shrink_yang_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

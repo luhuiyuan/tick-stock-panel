@@ -1,0 +1,30 @@
+{
+  "id": "p123_trend_pullback_buy",
+  "name": "P123 顺大势逆小势回调买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p123_strong_uptrend",
+        "days": 0
+      },
+      {
+        "ref": "p123_strong_impulse",
+        "days": 0
+      },
+      {
+        "ref": "p123_weak_pullback",
+        "days": 0
+      },
+      {
+        "ref": "p123_reversal_yang",
+        "days": 0
+      }
+    ]
+  }
+}

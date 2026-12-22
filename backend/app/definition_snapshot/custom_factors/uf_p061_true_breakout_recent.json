@@ -1,0 +1,11 @@
+{
+  "id": "uf_p061_true_breakout_recent",
+  "label": "P061 3~12日前真突破（收盘与成交量同超前60日高）",
+  "formula": "ts_delay(ts_max(if_else(close > ts_delay(ts_max(high, 60), 1), if_else(volume > ts_delay(ts_max(volume, 60), 1), 1, 0), 0), 10), 3)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P061",
+  "direction": "none"
+}

@@ -1,0 +1,16 @@
+{
+  "id": "p076_bias_above_10_exit",
+  "name": "P076 收盘相对MA120偏离≥+10%卖出",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p148_above_ma120",
+      "op": ">=",
+      "right": 0.1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

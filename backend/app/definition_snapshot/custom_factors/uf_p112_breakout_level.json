@@ -1,0 +1,11 @@
+{
+  "id": "uf_p112_breakout_level",
+  "label": "P112 近20日内最近一次3倍放量突破前60日高点的前高价位（回踩需守住）",
+  "formula": "close = ctx.col(\"close\")\nhigh = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nvolume = ctx.col(\"volume\")\nprior_high = high.rolling_max(window_size=60).over(\"symbol\").shift(1).over(\"symbol\")\nvol_avg20 = volume.rolling_mean(window_size=20).over(\"symbol\").shift(1).over(\"symbol\")\nflag = (close > prior_high) & (volume >= 3.0 * vol_avg20)\nrecent = flag.cast(pl.Int8).rolling_max(window_size=20).over(\"symbol\")\nlevel = pl.when(flag).then(prior_high).otherwise(None).forward_fill().over(\"symbol\")\nhold_ok = close.rolling_min(window_size=3).over(\"symbol\") >= level\nvalid = (recent >= 1) & hold_ok & (close >= level)\npl.when(valid).then(level).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P112",
+  "direction": "none"
+}

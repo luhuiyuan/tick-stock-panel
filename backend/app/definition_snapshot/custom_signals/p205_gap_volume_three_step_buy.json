@@ -1,0 +1,26 @@
+{
+  "id": "p205_gap_volume_three_step_buy",
+  "name": "P205 高开爆量异动三步确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p205_downtrend_gap_volume_setup",
+        "days": 0
+      },
+      {
+        "ref": "p205_hold_and_shrink",
+        "days": 0
+      },
+      {
+        "ref": "p205_volume_breakout_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

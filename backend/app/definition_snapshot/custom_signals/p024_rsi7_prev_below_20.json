@@ -1,0 +1,16 @@
+{
+  "id": "p024_rsi7_prev_below_20",
+  "name": "P024 前一日RSI7不高于20",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "rsi_7",
+      "op": "<=",
+      "right": "20",
+      "leftDays": 1,
+      "rightDays": 0
+    }
+  ]
+}

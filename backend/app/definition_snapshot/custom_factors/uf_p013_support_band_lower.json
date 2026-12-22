@@ -1,0 +1,11 @@
+{
+  "id": "uf_p013_support_band_lower",
+  "label": "P013 支撑带下沿（前60日最低价×0.97）",
+  "formula": "ts_delay(ts_min(low, 60), 1) * 0.97",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P013",
+  "direction": "none"
+}

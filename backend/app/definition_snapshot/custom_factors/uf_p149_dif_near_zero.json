@@ -1,0 +1,11 @@
+{
+  "id": "uf_p149_dif_near_zero",
+  "label": "P149 MACD DIF距零轴相对收盘价",
+  "formula": "diff = ctx.col(\"close\").ewm_mean(alpha=0.15384615384615385, adjust=False).over(\"symbol\") - ctx.col(\"close\").ewm_mean(alpha=0.07407407407407407, adjust=False).over(\"symbol\")\ndiff.abs() / ctx.col(\"close\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P149",
+  "direction": "none"
+}

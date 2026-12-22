@@ -1,0 +1,22 @@
+{
+  "id": "p106_limit_pullback_breakout_buy",
+  "name": "P106 涨停回调缩量后放量突围买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p106_limit_pullback_shrink_setup",
+        "days": 0
+      },
+      {
+        "ref": "p106_volume_breakout_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

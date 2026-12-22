@@ -1,0 +1,44 @@
+{
+  "id": "p158_arc_bottom_breakout_buy",
+  "name": "P158 圆弧底价格与量能双碗确认突破",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p158_rim_prior",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p158_bowl_depth",
+      "op": ">=",
+      "right": 0.1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p158_ma20_slope_10",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p158_vol_vs_bowl_max",
+      "op": ">=",
+      "right": 0.95,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p158_vol_ratio_20",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

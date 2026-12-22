@@ -1,0 +1,11 @@
+{
+  "id": "uf_p134_decline_120",
+  "label": "P134 收盘较近120日最高收盘跌幅",
+  "formula": "close / ts_max(close, 120) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P134",
+  "direction": "none"
+}

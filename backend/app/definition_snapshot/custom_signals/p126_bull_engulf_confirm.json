@@ -1,0 +1,30 @@
+{
+  "id": "p126_bull_engulf_confirm",
+  "name": "P126 放量阳线收盘吞没前阴最高价",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "field:volume",
+      "leftDays": 0,
+      "rightDays": 1
+    }
+  ]
+}

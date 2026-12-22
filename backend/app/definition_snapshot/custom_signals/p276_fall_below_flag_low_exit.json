@@ -1,0 +1,16 @@
+{
+  "id": "p276_fall_below_flag_low_exit",
+  "name": "P276 收盘跌破旗形下轨离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p276_flag_low_recent",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

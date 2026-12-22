@@ -1,0 +1,11 @@
+{
+  "id": "uf_p231_ma250",
+  "label": "P231 250日牛熊线",
+  "formula": "ts_mean(close, 250)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P231",
+  "direction": "none"
+}

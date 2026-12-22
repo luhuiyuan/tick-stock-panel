@@ -1,0 +1,16 @@
+{
+  "id": "p030_gap_down_over_3pct_exit",
+  "name": "P030 开盘低开超过3%离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p030_gap_down_3pct",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

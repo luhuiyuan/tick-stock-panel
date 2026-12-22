@@ -1,0 +1,11 @@
+{
+  "id": "uf_p214_pullback_high",
+  "label": "P214 近7日回调区间最高价",
+  "formula": "ctx.col(\"high\").shift(1).over(\"symbol\").rolling_max(window_size=7).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P214",
+  "direction": "none"
+}

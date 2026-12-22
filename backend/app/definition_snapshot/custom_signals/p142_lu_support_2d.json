@@ -1,0 +1,44 @@
+{
+  "id": "p142_lu_support_2d",
+  "name": "P142 2日前涨停后回踩开盘价不破且缩量",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">",
+      "right": "0",
+      "leftDays": 2,
+      "rightDays": 0
+    },
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 2
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 2
+    },
+    {
+      "left": "uf_p142_vol_vs_lu_d2",
+      "op": "<=",
+      "right": "0.5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

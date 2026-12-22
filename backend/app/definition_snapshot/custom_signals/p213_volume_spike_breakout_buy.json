@@ -1,0 +1,22 @@
+{
+  "id": "p213_volume_spike_breakout_buy",
+  "name": "P213 爆量调整突破买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p213_volume_spike_consolidation",
+        "days": 0
+      },
+      {
+        "ref": "p213_consolidation_breakout_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

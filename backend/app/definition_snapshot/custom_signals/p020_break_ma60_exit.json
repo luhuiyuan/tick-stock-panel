@@ -1,0 +1,22 @@
+{
+  "id": "p020_break_ma60_exit",
+  "name": "P020 连续两日收于MA60下方退出",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p020_below_ma60",
+        "days": 0
+      },
+      {
+        "ref": "p020_below_ma60",
+        "days": 1
+      }
+    ]
+  }
+}

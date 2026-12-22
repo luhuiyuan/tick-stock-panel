@@ -1,0 +1,30 @@
+{
+  "id": "p142_lu_break_low_2d",
+  "name": "P142 收盘跌破2日前涨停日最低价",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">",
+      "right": "0",
+      "leftDays": 2,
+      "rightDays": 0
+    },
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:low",
+      "leftDays": 0,
+      "rightDays": 2
+    }
+  ]
+}

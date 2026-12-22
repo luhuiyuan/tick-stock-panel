@@ -1,0 +1,11 @@
+{
+  "id": "uf_p300_er20",
+  "label": "P300 20日效率比ER（净位移绝对值/逐日路径长度之和）",
+  "formula": "cl = ctx.col(\"close\")\nnum = (cl - cl.shift(20).over(\"symbol\")).abs()\nden = (cl - cl.shift(1).over(\"symbol\")).abs().rolling_sum(window_size=20).over(\"symbol\")\npl.when(den > 0).then(num / den).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P300",
+  "direction": "none"
+}

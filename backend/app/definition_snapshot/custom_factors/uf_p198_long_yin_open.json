@@ -1,0 +1,11 @@
+{
+  "id": "uf_p198_long_yin_open",
+  "label": "P198 4日前放量长阴开盘价",
+  "formula": "ts_delay(open, 4)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P198",
+  "direction": "none"
+}

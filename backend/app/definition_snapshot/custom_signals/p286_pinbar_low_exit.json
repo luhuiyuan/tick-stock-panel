@@ -1,0 +1,16 @@
+{
+  "id": "p286_pinbar_low_exit",
+  "name": "P286 跌破Pinbar最低价离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "uf_p286_pinbar_low",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

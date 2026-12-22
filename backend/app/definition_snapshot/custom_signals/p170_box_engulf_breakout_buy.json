@@ -1,0 +1,58 @@
+{
+  "id": "p170_box_engulf_breakout_buy",
+  "name": "P170 横盘箱体一阳放量吞三阴突破买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p052_box_range_20",
+      "op": "<=",
+      "right": 0.08,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p170_prev3_yin_count",
+      "op": ">=",
+      "right": 3,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "open",
+      "op": "<=",
+      "right": "uf_p170_prev3_close_min",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "uf_p045_prev3_open_max",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "uf_p005_prev_box_high_20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p158_vol_ratio_20",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

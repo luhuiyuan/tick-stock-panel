@@ -1,0 +1,11 @@
+{
+  "id": "uf_p021_trap_flag",
+  "label": "P021 多头陷阱过滤：EMA21/55/144缠绕或空头排列，或MACD顶背离代理",
+  "formula": "close = ctx.col(\"close\")\nhigh = ctx.col(\"high\")\ndif = ctx.col(\"macd_dif\")\nema21 = close.ewm_mean(alpha=1/21, adjust=False).over(\"symbol\")\nema55 = close.ewm_mean(alpha=1/55, adjust=False).over(\"symbol\")\nema144 = close.ewm_mean(alpha=1/144, adjust=False).over(\"symbol\")\nclean_bull = (ema21 > ema55) & (ema55 > ema144) & (ema21 / ema144 - 1 >= 0.01)\nbear_or_tangle = ~clean_bull\ndiv = (high >= high.rolling_max(60).over(\"symbol\")) & (dif < dif.shift(60).over(\"symbol\"))\npl.when(bear_or_tangle | div).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P021",
+  "direction": "none"
+}

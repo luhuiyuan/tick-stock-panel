@@ -1,0 +1,11 @@
+{
+  "id": "uf_p130_limit_open",
+  "label": "P130 10日前首板开盘价",
+  "formula": "ts_delay(open, 10)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P130",
+  "direction": "none"
+}

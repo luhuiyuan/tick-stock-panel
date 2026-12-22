@@ -1,0 +1,31 @@
+{
+  "id": "p092_macd_boll_resonance_exit",
+  "name": "P092 MACD死叉且跌破布林中轨离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "s_dif_below_dea",
+        "days": 0
+      },
+      {
+        "op": "not",
+        "args": [
+          {
+            "ref": "s_dif_below_dea",
+            "days": 1
+          }
+        ]
+      },
+      {
+        "ref": "s_close_below_ma20",
+        "days": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p139_ma10_slope_1d",
+  "label": "P139 MA10单日斜率",
+  "formula": "ts_mean(close, 10) / ts_delay(ts_mean(close, 10), 1) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P139",
+  "direction": "none"
+}

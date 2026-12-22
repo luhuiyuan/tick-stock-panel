@@ -1,0 +1,22 @@
+{
+  "id": "p038_falling_wedge_buy",
+  "name": "P038 下降楔形突破买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p038_descending_wedge_setup",
+        "days": 0
+      },
+      {
+        "ref": "p038_wedge_breakout_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "id": "p045_model2_three_yin_setup",
+  "name": "P045 模型二三阴反转前置：涨停后三连阴缩量不破底",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 4,
+      "rightDays": 4
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 3,
+      "rightDays": 3
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p045_prev3_low_min",
+      "op": ">=",
+      "right": "field:low",
+      "leftDays": 0,
+      "rightDays": 4
+    },
+    {
+      "left": "uf_p045_vol_shrink_chain_3d",
+      "op": "<=",
+      "right": 1.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

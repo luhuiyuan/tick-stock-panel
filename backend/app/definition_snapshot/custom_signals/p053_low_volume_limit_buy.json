@@ -1,0 +1,22 @@
+{
+  "id": "p053_low_volume_limit_buy",
+  "name": "P053 低位爆量涨停邀约首日买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p053_low_volume_limit_setup",
+        "days": 0
+      },
+      {
+        "ref": "p053_first_yang_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

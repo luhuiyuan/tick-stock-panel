@@ -1,0 +1,11 @@
+{
+  "id": "uf_p276_flag_high_prev",
+  "label": "P276 旗形前5日上轨",
+  "formula": "ts_delay(ts_max(high, 5), 6)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P276",
+  "direction": "none"
+}

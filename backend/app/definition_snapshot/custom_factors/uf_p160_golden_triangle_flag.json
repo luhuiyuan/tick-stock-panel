@@ -1,0 +1,11 @@
+{
+  "id": "uf_p160_golden_triangle_flag",
+  "label": "P160 近10日出现均线金三角且当前多头排列",
+  "formula": "ma5 = ctx.col(\"close\").rolling_mean(window_size=5).over(\"symbol\")\nma10 = ctx.col(\"close\").rolling_mean(window_size=10).over(\"symbol\")\nma20 = ctx.col(\"close\").rolling_mean(window_size=20).over(\"symbol\")\nc_5_10 = ((ma5 > ma10) & (ma5.shift(1).over(\"symbol\") <= ma10.shift(1).over(\"symbol\"))).cast(pl.Int8).rolling_max(10, min_samples=1).over(\"symbol\")\nc_5_20 = ((ma5 > ma20) & (ma5.shift(1).over(\"symbol\") <= ma20.shift(1).over(\"symbol\"))).cast(pl.Int8).rolling_max(10, min_samples=1).over(\"symbol\")\nc_10_20 = ((ma10 > ma20) & (ma10.shift(1).over(\"symbol\") <= ma20.shift(1).over(\"symbol\"))).cast(pl.Int8).rolling_max(10, min_samples=1).over(\"symbol\")\npl.when((c_5_10 > 0) & (c_5_20 > 0) & (c_10_20 > 0) & (ma5 > ma10) & (ma10 > ma20)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P160",
+  "direction": "none"
+}

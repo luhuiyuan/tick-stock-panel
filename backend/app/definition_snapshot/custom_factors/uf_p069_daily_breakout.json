@@ -1,0 +1,11 @@
+{
+  "id": "uf_p069_daily_breakout",
+  "label": "P069 日线放量突破前20日最高价",
+  "formula": "close = ctx.col(\"close\")\nhigh = ctx.col(\"high\")\nvolume = ctx.col(\"volume\")\nprev_high20 = high.shift(1).over(\"symbol\").rolling_max(window_size=20).over(\"symbol\")\nprev_vol5 = volume.shift(1).over(\"symbol\").rolling_mean(window_size=5).over(\"symbol\")\nok = (close > prev_high20) & (volume >= 1.5 * prev_vol5)\npl.when(ok.fill_null(False)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 跨周期",
+  "direction": "none"
+}

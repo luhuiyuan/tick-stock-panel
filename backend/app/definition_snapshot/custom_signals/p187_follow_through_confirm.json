@@ -1,0 +1,37 @@
+{
+  "id": "p187_follow_through_confirm",
+  "name": "P187 次日强势阳线收盘突破信号K高点",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p187_body_ratio",
+      "op": ">=",
+      "right": 0.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p187_upper_shadow_ratio",
+      "op": "<=",
+      "right": 0.25,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 1
+    }
+  ]
+}

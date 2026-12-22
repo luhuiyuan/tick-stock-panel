@@ -1,0 +1,16 @@
+{
+  "id": "p179_bias_over_10_exit",
+  "name": "P179 中轨乖离率超过10%离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p179_bias_mid",
+      "op": ">",
+      "right": 0.1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

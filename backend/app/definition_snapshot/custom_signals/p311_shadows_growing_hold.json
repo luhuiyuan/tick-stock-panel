@@ -1,0 +1,30 @@
+{
+  "id": "p311_shadows_growing_hold",
+  "name": "P311 三连阴下影线依次增长且不破首板开盘价",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p187_lower_shadow_ratio",
+      "op": "<",
+      "right": "uf_p187_lower_shadow_ratio",
+      "leftDays": 3,
+      "rightDays": 2
+    },
+    {
+      "left": "uf_p187_lower_shadow_ratio",
+      "op": "<",
+      "right": "uf_p187_lower_shadow_ratio",
+      "leftDays": 2,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p311_low_vs_first_limit_open",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

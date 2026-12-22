@@ -1,0 +1,11 @@
+{
+  "id": "uf_p187_body_ratio",
+  "label": "P187 K线实体占振幅比例",
+  "formula": "if_else(high > low, abs(close - open) / (high - low), 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P187",
+  "direction": "none"
+}

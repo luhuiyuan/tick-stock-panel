@@ -1,0 +1,44 @@
+{
+  "id": "p028_gap_up_absorb_setup",
+  "name": "P028 低位放量高开拉升且近3日不回补缺口",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.45,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p028_gap_open",
+      "op": ">=",
+      "right": 0.02,
+      "leftDays": 3,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 3,
+      "rightDays": 3
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 1.5,
+      "leftDays": 3,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p028_gap_hold",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

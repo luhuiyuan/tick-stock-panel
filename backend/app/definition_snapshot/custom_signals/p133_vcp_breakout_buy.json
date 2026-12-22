@@ -1,0 +1,26 @@
+{
+  "id": "p133_vcp_breakout_buy",
+  "name": "P133 VCP波动率收缩后放量突破买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p133_prior_uptrend",
+        "days": 0
+      },
+      {
+        "ref": "p133_vcp_contraction",
+        "days": 0
+      },
+      {
+        "ref": "p133_pivot_breakout",
+        "days": 0
+      }
+    ]
+  }
+}

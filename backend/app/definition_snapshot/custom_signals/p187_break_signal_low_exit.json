@@ -1,0 +1,16 @@
+{
+  "id": "p187_break_signal_low_exit",
+  "name": "P187 跌破反转K线最低点离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p187_signal_low",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

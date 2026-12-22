@@ -1,0 +1,11 @@
+{
+  "id": "uf_p204_breakout_vol_ratio",
+  "label": "P204 当日量相对此前5日均量",
+  "formula": "volume / ts_delay(ts_mean(volume, 5), 1)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P204",
+  "direction": "none"
+}

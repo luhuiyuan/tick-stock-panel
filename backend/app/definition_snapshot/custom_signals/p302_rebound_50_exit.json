@@ -1,0 +1,16 @@
+{
+  "id": "p302_rebound_50_exit",
+  "name": "P302 相对250日低点反弹50%离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p302_rebound_250",
+      "op": ">=",
+      "right": 0.5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

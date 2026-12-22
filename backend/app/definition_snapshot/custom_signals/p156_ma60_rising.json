@@ -1,0 +1,16 @@
+{
+  "id": "p156_ma60_rising",
+  "name": "P156 MA60向上拐头",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p156_ma60_slope_1d",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

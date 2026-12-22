@@ -1,0 +1,16 @@
+{
+  "id": "p011_bearish_engulf_reversal_buy",
+  "name": "P011 周线破阴起爆买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p011_bearish_engulf_reversal",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

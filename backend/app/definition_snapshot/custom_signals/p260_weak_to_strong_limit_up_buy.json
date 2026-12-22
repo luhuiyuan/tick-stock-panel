@@ -1,0 +1,51 @@
+{
+  "id": "p260_weak_to_strong_limit_up_buy",
+  "name": "P260 昨日放量非一字涨停、今日高开再封涨停买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "open",
+      "op": "<",
+      "right": "field:limit_up_price",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p204_breakout_vol_ratio",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "open",
+      "op": ">",
+      "right": "field:close",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "limit_up_price",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

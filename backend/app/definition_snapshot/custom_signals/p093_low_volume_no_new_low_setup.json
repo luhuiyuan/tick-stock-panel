@@ -1,0 +1,23 @@
+{
+  "id": "p093_low_volume_no_new_low_setup",
+  "name": "P093 连续缩量且股价不再创新低",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p093_new_low_count_4",
+      "op": "<=",
+      "right": 0,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p093_vol_shrink_5_20",
+      "op": "<=",
+      "right": 0.7,
+      "leftDays": 1,
+      "rightDays": 0
+    }
+  ]
+}

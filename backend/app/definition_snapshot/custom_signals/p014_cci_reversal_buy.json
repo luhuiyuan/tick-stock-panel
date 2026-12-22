@@ -1,0 +1,22 @@
+{
+  "id": "p014_cci_reversal_buy",
+  "name": "P014 CCI极值折返或零轴弹簧买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "or",
+    "args": [
+      {
+        "ref": "p014_cci_extreme_reclaim",
+        "days": 0
+      },
+      {
+        "ref": "p014_cci_zero_spring",
+        "days": 0
+      }
+    ]
+  }
+}

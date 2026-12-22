@@ -1,0 +1,44 @@
+{
+  "id": "p263_big_yang_volume_yin_breakout_buy",
+  "name": "P263 大阳后爆量小阴、收盘上破爆量阴上沿买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p127_yang_gain5",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "uf_p263_small_yin_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p204_breakout_vol_ratio",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 1
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

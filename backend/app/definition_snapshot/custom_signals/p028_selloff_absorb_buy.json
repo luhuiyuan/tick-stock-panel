@@ -1,0 +1,22 @@
+{
+  "id": "p028_selloff_absorb_buy",
+  "name": "P028 低位砸盘抢筹放量反包买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p028_selloff_absorb_setup",
+        "days": 0
+      },
+      {
+        "ref": "p028_absorb_reversal_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

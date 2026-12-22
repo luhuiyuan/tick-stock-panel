@@ -1,0 +1,16 @@
+{
+  "id": "p311_break_signal_low_exit",
+  "name": "P311 跌破最后阴线最低价离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p187_signal_low",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "p320_ha_below_chandelier_exit",
+  "name": "P320 平均K线收盘跌破吊灯多头止损线离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "ha_close",
+      "op": "<",
+      "right": "field:uf_p320_chandelier_stop",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

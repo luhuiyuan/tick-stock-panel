@@ -1,0 +1,11 @@
+{
+  "id": "uf_p067_range_position_60",
+  "label": "P067 60日价格区间位置",
+  "formula": "(close - ts_min(low, 60)) / (ts_max(high, 60) - ts_min(low, 60))",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P067",
+  "direction": "none"
+}

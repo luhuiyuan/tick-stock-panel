@@ -1,0 +1,23 @@
+{
+  "id": "p233_touch_ma5",
+  "name": "P233 回踩MA5支撑",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "low",
+      "op": "<=",
+      "right": "field:ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

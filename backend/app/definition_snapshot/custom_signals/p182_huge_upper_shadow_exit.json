@@ -1,0 +1,30 @@
+{
+  "id": "p182_huge_upper_shadow_exit",
+  "name": "P182 高位巨量长上影线离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p187_upper_shadow_ratio",
+      "op": ">=",
+      "right": 0.6,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p173_upper_shadow",
+      "op": ">=",
+      "right": 0.03,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p158_vol_ratio_20",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

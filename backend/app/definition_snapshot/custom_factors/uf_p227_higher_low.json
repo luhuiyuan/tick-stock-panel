@@ -1,0 +1,11 @@
+{
+  "id": "uf_p227_higher_low",
+  "label": "P227 近5日低点高于前5日低点",
+  "formula": "if_else(ts_min(low, 5) > ts_delay(ts_min(low, 5), 5), 1, 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P227",
+  "direction": "none"
+}

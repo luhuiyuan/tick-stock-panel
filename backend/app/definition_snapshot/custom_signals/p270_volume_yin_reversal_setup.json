@@ -1,0 +1,44 @@
+{
+  "id": "p270_volume_yin_reversal_setup",
+  "name": "P270 爆量阴后缩倍量阳且不破爆量阴低点",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 2,
+      "rightDays": 2
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 2,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": "<=",
+      "right": 0.5,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": ">=",
+      "right": "field:low",
+      "leftDays": 1,
+      "rightDays": 2
+    }
+  ]
+}

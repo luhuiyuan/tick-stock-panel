@@ -1,0 +1,22 @@
+{
+  "id": "p173_cross_star_confirmed_buy",
+  "name": "P173 低位十字星次日放量阳线确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p173_low_cross_star_setup",
+        "days": 0
+      },
+      {
+        "ref": "p173_next_yang_engulf_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

@@ -523,6 +523,48 @@ class ScreenerService:
         from app.strategy.engine import StrategyDataContext
 
         self._assert_integrity(as_of)
+        from app.services.timeframe_data import (
+            RESAMPLED_TIMEFRAMES,
+            collect_custom_signal_columns,
+            normalize_timeframe,
+            required_daily_bars,
+            resample_daily_bars,
+        )
+        timeframe = normalize_timeframe(timeframe)
+        if timeframe in RESAMPLED_TIMEFRAMES:
+            from app.indicators.pipeline import compute_indicators, compute_signals
+
+            history_bars = engine.required_history_bars(
+                strategy_ids,
+                params_map=params_map,
+                overrides_map=overrides_map,
+            ) if engine is not None else 1
+            daily_bars = required_daily_bars(timeframe, history_bars)
+            daily_history = self._load_enriched_history(as_of, daily_bars)
+            weekly = resample_daily_bars(daily_history, timeframe) if not daily_history.is_empty() else pl.DataFrame()
+            if not weekly.is_empty():
+                weekly = compute_indicators(weekly)
+                needed = collect_custom_signal_columns(engine, strategy_ids, overrides_map)
+                if needed:
+                    weekly = compute_signals(weekly, needed=needed)
+                instruments = self.repo.get_instruments_asset(self.asset_type)
+                if instruments is not None and not instruments.is_empty():
+                    weekly = _join_instruments(weekly, instruments)
+            current_frame = weekly.filter(pl.col("date") == as_of) if not weekly.is_empty() else weekly
+            try:
+                data_generation = self.repo.get_matrix_data_generation(self.asset_type)
+            except Exception:  # noqa: BLE001
+                data_generation = None
+            return StrategyDataContext(
+                asset_type=self.asset_type,
+                timeframe=timeframe,
+                as_of=as_of,
+                current=current_frame,
+                history=weekly,
+                market=market,
+                cache_key=cache_key,
+                data_generation=data_generation,
+            )
         if current is None:
             current = self._load_enriched_for_date(as_of)
         if timeframe == "1m":
@@ -554,6 +596,17 @@ class ScreenerService:
         history = None
         if history_bars > 1:
             history = self._load_enriched_history(as_of, history_bars)
+        from app.services.timeframe_data import (
+            attach_higher_timeframe_features,
+            strategies_need_higher_timeframe,
+        )
+        if strategies_need_higher_timeframe(engine, strategy_ids) and history is not None and not history.is_empty():
+            from app.indicators.pipeline import compute_signals
+            history = attach_higher_timeframe_features(history)
+            needed = collect_custom_signal_columns(engine, strategy_ids, overrides_map)
+            if needed:
+                history = compute_signals(history, needed=needed)
+            current = history.filter(pl.col("date") == as_of)
         # enriched 换代号: 供 engine.build_shared_matrix 的矩阵缓存做失效指纹
         # (取不到时 None → 缓存 fail-closed 不启用)
         try:

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p209_min_vol_ratio_5",
+  "label": "P209 近5日最低单日量/5日均量",
+  "formula": "ts_min(volume / ts_mean(volume, 5), 5)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P209",
+  "direction": "none"
+}

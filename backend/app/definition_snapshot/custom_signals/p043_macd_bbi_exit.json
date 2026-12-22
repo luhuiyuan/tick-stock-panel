@@ -1,0 +1,22 @@
+{
+  "id": "p043_macd_bbi_exit",
+  "name": "P043 快MACD死叉或BBI转弱离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "or",
+    "args": [
+      {
+        "ref": "p043_macd_fast_dead",
+        "days": 0
+      },
+      {
+        "ref": "p043_bbi_bear",
+        "days": 0
+      }
+    ]
+  }
+}

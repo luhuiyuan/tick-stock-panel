@@ -1,0 +1,11 @@
+{
+  "id": "uf_p093_vol_shrink_5_20",
+  "label": "P093 5日均量相对20日均量",
+  "formula": "ts_mean(volume, 5) / ts_mean(volume, 20)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P093",
+  "direction": "none"
+}

@@ -1,0 +1,44 @@
+{
+  "id": "p159_three_vol_divergence_setup",
+  "name": "P159 低位3倍量阳线后缩量至一半且不破低点",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.45,
+      "leftDays": 5,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p159_event_vol_ratio5",
+      "op": ">=",
+      "right": 3.0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 5,
+      "rightDays": 5
+    },
+    {
+      "left": "uf_p213_hold_low",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p159_shrink_ratio",
+      "op": "<=",
+      "right": 0.5,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

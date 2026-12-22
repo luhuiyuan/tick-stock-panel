@@ -1,0 +1,22 @@
+{
+  "id": "p093_first_volume_yang_buy",
+  "name": "P093 缩量止跌后首根放量阳买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p093_low_volume_no_new_low_setup",
+        "days": 0
+      },
+      {
+        "ref": "p093_first_volume_yang_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "id": "p305_four_signals_buy",
+  "name": "P305 四信号共振：20日涨停+4连阳+跳空+倍量",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "limit_up_price",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p305_lu_count_20",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p305_yang_count_4",
+      "op": ">=",
+      "right": 4,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p305_gap_count_5",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p305_vol_ratio_20",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

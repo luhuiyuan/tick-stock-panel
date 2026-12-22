@@ -1,0 +1,30 @@
+{
+  "id": "p118_ma50_breakout",
+  "name": "P118 放量重回MA50上方",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p118_ma50",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<=",
+      "right": "field:uf_p118_ma50",
+      "leftDays": 1,
+      "rightDays": 1
+    },
+    {
+      "left": "uf_p118_ma50_slope_1d",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

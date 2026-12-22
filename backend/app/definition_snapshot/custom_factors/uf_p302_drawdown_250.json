@@ -1,0 +1,11 @@
+{
+  "id": "uf_p302_drawdown_250",
+  "label": "P302 相对250日最高价回撤",
+  "formula": "close / ts_max(high, 250) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P302",
+  "direction": "none"
+}

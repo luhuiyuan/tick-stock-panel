@@ -1,0 +1,16 @@
+{
+  "id": "p102_hold_breakout_high",
+  "name": "P102 次日收盘守住前日最高价",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p102_prev_high_break",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

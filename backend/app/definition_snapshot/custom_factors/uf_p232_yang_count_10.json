@@ -1,0 +1,11 @@
+{
+  "id": "uf_p232_yang_count_10",
+  "label": "P232 近10日收阳根数",
+  "formula": "ts_sum(if_else(close > open, 1, 0), 10)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P232",
+  "direction": "none"
+}

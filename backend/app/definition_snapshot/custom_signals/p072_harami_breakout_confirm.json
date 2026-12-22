@@ -1,0 +1,30 @@
+{
+  "id": "p072_harami_breakout_confirm",
+  "name": "P072 次日阳线放量突破长阴开盘价",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 2
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

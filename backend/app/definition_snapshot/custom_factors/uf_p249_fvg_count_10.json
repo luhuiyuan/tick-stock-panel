@@ -1,0 +1,11 @@
+{
+  "id": "uf_p249_fvg_count_10",
+  "label": "P249 近10日看涨FVG数量（当日最低>2日前最高）",
+  "formula": "high = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nfvg = low > high.shift(2).over(\"symbol\")\nfvg.cast(pl.Int8).rolling_sum(window_size=10).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P249",
+  "direction": "none"
+}

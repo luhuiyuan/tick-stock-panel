@@ -1,0 +1,16 @@
+{
+  "id": "p133_break_contraction_low_exit",
+  "name": "P133 跌破最近收缩低点离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p133_recent_low_10",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

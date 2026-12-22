@@ -1,0 +1,11 @@
+{
+  "id": "uf_p305_yang_count_4",
+  "label": "P305 近4日阳线数",
+  "formula": "ts_sum(if_else(close > open, 1, 0), 4)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P305",
+  "direction": "none"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p195_dif_dea_gap",
+  "label": "P195 DIF与DEA相对差值（DIF-DEA）/DEA",
+  "formula": "(ctx.col(\"macd_dif\") - ctx.col(\"macd_dea\")) / ctx.col(\"macd_dea\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P195",
+  "direction": "none"
+}

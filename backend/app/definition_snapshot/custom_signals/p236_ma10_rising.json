@@ -1,0 +1,16 @@
+{
+  "id": "p236_ma10_rising",
+  "name": "P236 MA10向右上倾斜",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p139_ma10_slope_1d",
+      "op": ">",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

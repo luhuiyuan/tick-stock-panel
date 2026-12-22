@@ -1,0 +1,16 @@
+{
+  "id": "p280_trend_filter_avoid_exit",
+  "name": "P280 垃圾行情趋势过滤（不通过时回避）",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p280_trend_filter_pass",
+      "op": "<",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

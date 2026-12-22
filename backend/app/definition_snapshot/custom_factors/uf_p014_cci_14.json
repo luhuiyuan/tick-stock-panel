@@ -1,0 +1,11 @@
+{
+  "id": "uf_p014_cci_14",
+  "label": "P014 CCI(14)",
+  "formula": "((high + low + close) / 3 - ts_mean((high + low + close) / 3, 14)) / (0.015 * ts_mean(abs((high + low + close) / 3 - ts_mean((high + low + close) / 3, 14)), 14))",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P014",
+  "direction": "none"
+}

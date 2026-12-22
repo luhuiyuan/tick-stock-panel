@@ -1,0 +1,16 @@
+{
+  "id": "p024_rsi7_prev_above_80",
+  "name": "P024 前一日RSI7不低于80",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "rsi_7",
+      "op": ">=",
+      "right": "80",
+      "leftDays": 1,
+      "rightDays": 0
+    }
+  ]
+}

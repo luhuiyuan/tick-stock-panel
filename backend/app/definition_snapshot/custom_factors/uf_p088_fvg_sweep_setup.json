@@ -1,0 +1,11 @@
+{
+  "id": "uf_p088_fvg_sweep_setup",
+  "label": "P088 近15日看涨FVG回踩 + 扫前10日低点收回 + 放量强阳位移",
+  "formula": "close = ctx.col(\"close\")\nopen_ = ctx.col(\"open\")\nhigh = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nfvg_bottom = high.shift(2).over(\"symbol\")\nformed = low > fvg_bottom\nrecent = formed.cast(pl.Int8).rolling_max(window_size=15).over(\"symbol\")\ngap_bottom = pl.when(formed).then(fvg_bottom).otherwise(None).forward_fill().over(\"symbol\")\ngap_top = pl.when(formed).then(low).otherwise(None).forward_fill().over(\"symbol\")\nprior_low = low.rolling_min(window_size=10).over(\"symbol\").shift(1).over(\"symbol\")\ntouch_gap = (low <= gap_top) & (high >= gap_bottom)\nsweep = (low < prior_low) & (close > prior_low)\ndisplace = (close > open_) & ((close / close.shift(1).over(\"symbol\") - 1) >= 0.04)\nsetup = (recent >= 1) & touch_gap & sweep & displace & (close >= gap_bottom)\npl.when(setup).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P088",
+  "direction": "none"
+}

@@ -1,0 +1,30 @@
+{
+  "id": "p311_first_limit_low_position",
+  "name": "P311 中低位首板涨停",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 4,
+      "rightDays": 4
+    },
+    {
+      "left": "uf_p311_prior_limit_count5",
+      "op": "<=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.6,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

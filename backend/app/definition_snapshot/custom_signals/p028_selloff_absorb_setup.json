@@ -1,0 +1,44 @@
+{
+  "id": "p028_selloff_absorb_setup",
+  "name": "P028 低位连跌台阶放量后止跌缩量企稳",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.35,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p028_yin_count_5",
+      "op": ">=",
+      "right": 3,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p028_vol_step_3",
+      "op": ">=",
+      "right": 1.3,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p028_new_low_count_3",
+      "op": "<=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": "<=",
+      "right": 0.7,
+      "leftDays": 1,
+      "rightDays": 0
+    }
+  ]
+}

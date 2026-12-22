@@ -1,0 +1,11 @@
+{
+  "id": "uf_p158_vol_vs_bowl_max",
+  "label": "P158 成交量相对45日最大量",
+  "formula": "volume / ts_max(volume, 45)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P158",
+  "direction": "none"
+}

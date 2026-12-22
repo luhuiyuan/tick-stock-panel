@@ -1,0 +1,16 @@
+{
+  "id": "p156_volume_expand",
+  "name": "P156 成交量高于MAV5",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "field:vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

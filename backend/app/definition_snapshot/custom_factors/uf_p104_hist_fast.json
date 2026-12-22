@@ -1,0 +1,11 @@
+{
+  "id": "uf_p104_hist_fast",
+  "label": "P104 短线MACD柱(6,13,5)",
+  "formula": "2 * (ctx.col(\"uf_p104_dif_fast\") - ctx.col(\"uf_p104_dea_fast\"))",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P104",
+  "direction": "none"
+}

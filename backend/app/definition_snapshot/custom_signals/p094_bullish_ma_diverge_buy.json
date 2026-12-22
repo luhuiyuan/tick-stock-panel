@@ -1,0 +1,51 @@
+{
+  "id": "p094_bullish_ma_diverge_buy",
+  "name": "P094 均线粘合后多头排列向上发散买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "ma5",
+      "op": ">",
+      "right": "ma10",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ma10",
+      "op": ">",
+      "right": "ma20",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "ma20",
+      "op": ">",
+      "right": "ma60",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p094_prior_spread4",
+      "op": "<=",
+      "right": 0.02,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p115_ma_spread4",
+      "op": ">",
+      "right": "uf_p094_prior_spread4",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

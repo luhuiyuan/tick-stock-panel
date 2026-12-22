@@ -1,0 +1,16 @@
+{
+  "id": "p131_ma5_ma20_bull_trend_buy",
+  "name": "P131 周线均线多头趋势买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p131_ma5_ma20_bull_trend",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

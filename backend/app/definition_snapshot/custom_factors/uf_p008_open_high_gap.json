@@ -1,0 +1,11 @@
+{
+  "id": "uf_p008_open_high_gap",
+  "label": "P008 开盘与最高价偏离度",
+  "formula": "abs(open - high) / close",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P008",
+  "direction": "none"
+}

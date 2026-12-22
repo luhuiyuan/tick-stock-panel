@@ -1,0 +1,11 @@
+{
+  "id": "uf_p286_bottom_divergence_60",
+  "label": "P286 60日新低但MACD DIF未同步走低（底背驰代理）",
+  "formula": "close = ctx.col(\"close\")\nlow = ctx.col(\"low\")\ndif = ctx.col(\"macd_dif\")\nmin60 = low.rolling_min(window_size=60).over(\"symbol\")\nnew_low = low <= min60\nprev_dif = dif.shift(60).over(\"symbol\")\npl.when(new_low & (dif > prev_dif)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P286",
+  "direction": "none"
+}

@@ -1,0 +1,23 @@
+{
+  "id": "p279_last_defense_break_exit",
+  "name": "P279 上涨结构跌破前20日低点防守位离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "ma20",
+      "op": ">",
+      "right": "ma60",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "uf_p282_support_level",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

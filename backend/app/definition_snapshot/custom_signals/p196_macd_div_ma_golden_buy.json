@@ -1,0 +1,22 @@
+{
+  "id": "p196_macd_div_ma_golden_buy",
+  "name": "P196 MACD底背离加5/10日线金叉买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p196_macd_bottom_div_recent",
+        "days": 0
+      },
+      {
+        "ref": "p196_ma5_golden_cross",
+        "days": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "id": "p120_two_crows_exit",
+  "name": "P120 乌鸦双飞（连续两根阴线）离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p120_two_yin_count_2",
+      "op": ">=",
+      "right": 2,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

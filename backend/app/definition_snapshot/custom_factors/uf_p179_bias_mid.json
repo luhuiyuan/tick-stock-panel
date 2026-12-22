@@ -1,0 +1,11 @@
+{
+  "id": "uf_p179_bias_mid",
+  "label": "P179 收盘相对布林中轨乖离率",
+  "formula": "close / ts_mean(close, 20) - 1",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P179",
+  "direction": "none"
+}

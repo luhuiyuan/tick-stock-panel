@@ -1,0 +1,16 @@
+{
+  "id": "p167_break_limit_low_exit",
+  "name": "P167 收盘跌破首板最低价离场",
+  "kind": "exit",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:uf_p167_limit_low",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

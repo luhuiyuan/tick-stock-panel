@@ -1,0 +1,11 @@
+{
+  "id": "uf_p058_three_upper_shadow_fail",
+  "label": "P058 连续三根上影线且逐日不创新高、第三日回落",
+  "formula": "open_ = ctx.col(\"open\")\nhigh = ctx.col(\"high\")\nclose = ctx.col(\"close\")\nprev_close = close.shift(1).over(\"symbol\")\nupper = (high - pl.max_horizontal(open_, close)) / prev_close\nh1 = high.shift(1).over(\"symbol\")\nh2 = high.shift(2).over(\"symbol\")\nthree = (upper >= 0.02) & (upper.shift(1).over(\"symbol\") >= 0.02) & (upper.shift(2).over(\"symbol\") >= 0.02)\nno_break = (high < h1) & (h1 < h2)\nfall = close < prev_close\npl.when(three & no_break & fall).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P058",
+  "direction": "none"
+}

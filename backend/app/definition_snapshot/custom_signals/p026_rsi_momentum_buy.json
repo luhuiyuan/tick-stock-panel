@@ -1,0 +1,22 @@
+{
+  "id": "p026_rsi_momentum_buy",
+  "name": "P026 RSI动能共振右侧确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p026_rsi_pullback_setup",
+        "days": 0
+      },
+      {
+        "ref": "p026_bullish_confirm",
+        "days": 0
+      }
+    ]
+  }
+}

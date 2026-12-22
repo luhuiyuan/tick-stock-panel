@@ -1,0 +1,11 @@
+{
+  "id": "uf_p206_uptrend_exhaustion",
+  "label": "P206 上涨趋势末期：突破延伸缩短且回调加深",
+  "formula": "high = ctx.col(\"high\")\nlow = ctx.col(\"low\")\nclose = ctx.col(\"close\")\nma20 = close.rolling_mean(window_size=20).over(\"symbol\")\nma60 = close.rolling_mean(window_size=60).over(\"symbol\")\nh_rec = high.rolling_max(window_size=10).over(\"symbol\")\nh_prev = h_rec.shift(10).over(\"symbol\")\nh_prev2 = h_prev.shift(10).over(\"symbol\")\next_now = h_rec / h_prev - 1\next_prev = h_prev / h_prev2 - 1\nl_rec = low.rolling_min(window_size=10).over(\"symbol\")\nl_prev = l_rec.shift(10).over(\"symbol\")\npull_now = (h_rec - l_rec) / h_rec\npull_prev = (h_prev - l_prev) / h_prev\npl.when((ma20 > ma60) & (ext_now < ext_prev) & (pull_now > pull_prev)).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P206",
+  "direction": "none"
+}

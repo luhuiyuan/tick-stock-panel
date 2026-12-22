@@ -1,0 +1,16 @@
+{
+  "id": "p082_outside_reversal_buy",
+  "name": "P082 外包线收破前低且实体放大2倍做多",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p082_outside_reversal_flag",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "uf_p083_bottom_structure_flag",
+  "label": "P083 深跌≥30%+近5日不新低+底部10%~20%反弹+回踩40%~80%不破底部结构",
+  "formula": "low = ctx.col(\"low\")\nhigh = ctx.col(\"high\")\nmin_low30 = low.rolling_min(window_size=30).over(\"symbol\")\nmax_high120 = high.rolling_max(window_size=120).over(\"symbol\")\ndeep = (min_low30 / max_high120 - 1) <= -0.30\nprior_low30 = min_low30.shift(5).over(\"symbol\")\nno_new_low = low.rolling_min(window_size=5).over(\"symbol\") >= prior_low30\nrally_high = high.rolling_max(window_size=15).over(\"symbol\")\nrally = rally_high / min_low30 - 1\npullback = (rally_high - low) / (rally_high - min_low30)\nhold_bottom = (low / min_low30) >= 1.02\npl.when(deep & no_new_low & (rally >= 0.10) & (rally <= 0.20) & (pullback >= 0.40) & (pullback <= 0.80) & hold_bottom).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P083",
+  "direction": "none"
+}

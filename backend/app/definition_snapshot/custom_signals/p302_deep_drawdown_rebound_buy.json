@@ -1,0 +1,23 @@
+{
+  "id": "p302_deep_drawdown_rebound_buy",
+  "name": "P302 相对250日高点腰斩后阳线抄底买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p302_drawdown_250",
+      "op": "<=",
+      "right": -0.5,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

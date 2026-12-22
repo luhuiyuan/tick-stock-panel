@@ -1,0 +1,11 @@
+{
+  "id": "uf_p179_boll_width_change",
+  "label": "P179 布林带宽相对前一日变化",
+  "formula": "close = ctx.col(\"close\")\nboll_upper = ctx.col(\"boll_upper\")\nboll_lower = ctx.col(\"boll_lower\")\nma20 = ctx.col(\"ma20\")\nwidth = (boll_upper - boll_lower) / ma20\nwidth - width.shift(1).over(\"symbol\")",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P179",
+  "direction": "none"
+}

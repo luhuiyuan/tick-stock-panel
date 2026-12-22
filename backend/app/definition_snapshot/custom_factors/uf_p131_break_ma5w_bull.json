@@ -1,0 +1,11 @@
+{
+  "id": "uf_p131_break_ma5w_bull",
+  "label": "P131 周线放量阳线实体站上5周线且不再创新低",
+  "formula": "open_ = ctx.col(\"open\")\nclose = ctx.col(\"close\")\nlow = ctx.col(\"low\")\nma5 = ctx.col(\"ma5\")\nvolume = ctx.col(\"volume\")\nprev_suppressed = close.shift(1).over(\"symbol\") < ma5.shift(1).over(\"symbol\")\nbody_above = (open_ > ma5) & (close > ma5)\nbull = close > open_\nno_new_low = low.rolling_min(window_size=4).over(\"symbol\") >= low.shift(4).over(\"symbol\").rolling_min(window_size=8).over(\"symbol\")\nvol_avg5 = volume.shift(1).over(\"symbol\").rolling_mean(window_size=5).over(\"symbol\")\nvol_boost = volume >= 1.5 * vol_avg5\npl.when(prev_suppressed & body_above & bull & no_new_low & vol_boost).then(1.0).otherwise(0.0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P131",
+  "direction": "none"
+}

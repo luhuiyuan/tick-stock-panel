@@ -1,0 +1,11 @@
+{
+  "id": "uf_p030_gap_down_3pct",
+  "label": "P030 开盘低开超过3%",
+  "formula": "if_else(open / ts_delay(close, 1) - 1 <= -0.03, 1, 0)",
+  "kind": "custom",
+  "status": "active",
+  "lang": "dsl",
+  "version": 1,
+  "group": "待实现策略 P030",
+  "direction": "none"
+}

@@ -1,0 +1,39 @@
+{
+  "id": "p233_pullback_low_absorb_buy",
+  "name": "P233 强势股缩量回踩5/10日线低吸",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p233_trend_above_ma20",
+        "days": 0
+      },
+      {
+        "ref": "p233_recent_strong_move",
+        "days": 0
+      },
+      {
+        "ref": "p233_pullback_shrink",
+        "days": 0
+      },
+      {
+        "op": "or",
+        "args": [
+          {
+            "ref": "p233_touch_ma5",
+            "days": 0
+          },
+          {
+            "ref": "p233_touch_ma10",
+            "days": 0
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "id": "p310_2560_buy",
+  "name": "P310 2560战法量价双突破或双回踩买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "or",
+    "args": [
+      {
+        "ref": "p310_price_volume_breakout",
+        "days": 0
+      },
+      {
+        "ref": "p310_price_volume_pullback",
+        "days": 0
+      }
+    ]
+  }
+}

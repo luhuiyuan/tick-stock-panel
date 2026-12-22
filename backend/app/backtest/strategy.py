@@ -39,6 +39,12 @@ from app.backtest.engine import (
     loss_cooldown_enabled,
 )
 from app.backtest.entry_inputs import EntryFilters, EntryInputData
+from app.services.timeframe_data import (
+    RESAMPLED_TIMEFRAMES,
+    required_daily_bars,
+    resample_strategy_panel,
+    strategy_primary_timeframe,
+)
 from app.backtest.fundamentals import FUNDAMENTAL_FACTOR_NAMES
 from app.backtest.matrix import (
     MarketDataMatrix,
@@ -320,10 +326,14 @@ class StrategyDependencyResolver:
             matrix_columns.update({"ma5", "ma10", "ma20"})
             base_columns = frozenset(set(base_columns) | {"close"})
 
+        mtf_warmup = 0
+        if any(str(name).startswith("uf_mtf_") for name in required_features):
+            from app.services.timeframe_data import MTF_DAILY_HISTORY_BARS
+            mtf_warmup = MTF_DAILY_HISTORY_BARS
         plan = FeaturePlan(
             required_features=frozenset(required_features),
             required_signals=frozenset(required_signals),
-            warmup_bars=max(60, int(strategy.lookback_days or 1), scoring_warmup_bars(scoring), chan_signals.WARMUP_BARS if chan_needed else 0),
+            warmup_bars=max(60, int(strategy.lookback_days or 1), scoring_warmup_bars(scoring), chan_signals.WARMUP_BARS if chan_needed else 0, mtf_warmup),
         )
         return ResolvedFeaturePlan(
             base_columns=base_columns,
@@ -1616,16 +1626,32 @@ class StrategyBacktestService:
                 config = replace(config, entry_fill="open_t+1", exit_fill="open_t+1")
             if s.entry_signal_logic == "and":
                 config = replace(config, entry_signal_logic="and")
+            strategy_timeframe = strategy_primary_timeframe(s.meta, s.execution_backend)
             StrategyEngine.validate_context(
                 s,
                 StrategyDataContext(
                     asset_type=config.asset_type,
-                    timeframe="1m" if s.execution_backend == "minute_filter" else "1d",
+                    timeframe=strategy_timeframe,
                     as_of=config.end,
                 ),
             )
         except ValueError as e:
             return _err(str(e))
+
+        weekly_timeframe = strategy_timeframe if strategy_timeframe in RESAMPLED_TIMEFRAMES else None
+        if weekly_timeframe:
+            if s.execution_backend != "polars_expr":
+                return _err("周/月线回测暂仅支持 polars_expr 策略")
+            if config.minute_fill:
+                return _err("周/月线回测不支持分钟K成交")
+            if config.price_basis == "dynamic":
+                return _err("周/月线回测不支持动态复权")
+            if config.snapshot is not None or prepared is not None or prepared_panel is not None:
+                return _err("周/月线回测暂不支持快照或共享面板")
+            if s.meta.get("entry_execution") == "post_auction":
+                return _err("周/月线回测不支持 09:26 竞价成交")
+            if config.entry_filters is not None or (config.overrides or {}).get("overlay_filter"):
+                return _err("周/月线回测暂不支持扩展字段过滤或叠加条件")
 
         opening_order = s.meta.get("entry_execution") == "post_auction"
         if opening_order:
@@ -1878,8 +1904,11 @@ class StrategyBacktestService:
         if snapshot is not None:
             load_start = snapshot.scope.start
         else:
+            warmup_bars = feature_plan.warmup_bars
+            if weekly_timeframe:
+                warmup_bars = required_daily_bars(weekly_timeframe, warmup_bars)
             load_start = shared.load_start if shared is not None else history_load_start(
-                self.engine, config.start, config.asset_type, feature_plan.warmup_bars,
+                self.engine, config.start, config.asset_type, warmup_bars,
             )
 
         # 全量模式: entries 只在正式区间触发, exits 需要 end 之后的尾部数据继续执行策略卖点。
@@ -1888,7 +1917,10 @@ class StrategyBacktestService:
         full_horizon_days = max(full_horizon_days, 1)
         load_end = config.end
         if config.mode == "full":
-            fwd_buffer = full_horizon_days + 5  # 多取几天, 容错停牌缺口/open_t+1
+            if weekly_timeframe:
+                fwd_buffer = required_daily_bars(weekly_timeframe, full_horizon_days) + 5
+            else:
+                fwd_buffer = full_horizon_days + 5  # 多取几天, 容错停牌缺口/open_t+1
             load_end = config.end + timedelta(days=fwd_buffer * 2)  # 日历日放宽, 确保覆盖 N 个交易日
             if snapshot is not None:
                 load_end = min(load_end, snapshot.scope.end)
@@ -2094,6 +2126,22 @@ class StrategyBacktestService:
                 if load_attempt + 1 >= load_attempts or (cancel_event is not None and cancel_event.is_set()):
                     raise
                 gc.collect()
+
+        if weekly_timeframe and panel is not None and not panel.is_empty():
+            carry_columns = [c for c in feature_plan.instrument_columns if c in panel.columns]
+            try:
+                panel = resample_strategy_panel(
+                    panel,
+                    weekly_timeframe,
+                    carry_columns=carry_columns,
+                    signal_columns=feature_plan.signal_columns,
+                )
+            except Exception as exc:
+                return _err(f"周/月线特征面板准备失败: {exc}")
+            formal_range = self._date_range_mask(panel, config.start, config.end)
+            if not formal_range.any():
+                return _err(f"正式回测区间内无{weekly_timeframe}周期K数据")
+            feature_width = int(panel.width)
 
         if dynamic and progress_cb is not None:
             progress_cb({"day": 0, "total": 0, "date": str(config.start), "equity": 0,

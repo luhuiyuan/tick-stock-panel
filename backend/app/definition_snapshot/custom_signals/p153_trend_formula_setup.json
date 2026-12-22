@@ -1,0 +1,30 @@
+{
+  "id": "p153_trend_formula_setup",
+  "name": "P153 均线多头30日、涨幅≤70%且回踩MA24或MA72±5%",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p153_bull_stack_days_30",
+      "op": ">=",
+      "right": 30,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p153_gain_30",
+      "op": "<=",
+      "right": 0.7,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p153_near_ma24_or_ma72",
+      "op": "==",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

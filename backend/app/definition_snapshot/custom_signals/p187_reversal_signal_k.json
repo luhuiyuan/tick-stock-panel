@@ -1,0 +1,37 @@
+{
+  "id": "p187_reversal_signal_k",
+  "name": "P187 反转信号K：止跌、长下影、短上影、脱离前3日区间",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">=",
+      "right": "field:close",
+      "leftDays": 1,
+      "rightDays": 2
+    },
+    {
+      "left": "uf_p187_lower_shadow_ratio",
+      "op": ">=",
+      "right": 0.33,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "uf_p187_upper_shadow_ratio",
+      "op": "<=",
+      "right": 0.25,
+      "leftDays": 1,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:uf_p187_prior_high_3",
+      "leftDays": 1,
+      "rightDays": 0
+    }
+  ]
+}

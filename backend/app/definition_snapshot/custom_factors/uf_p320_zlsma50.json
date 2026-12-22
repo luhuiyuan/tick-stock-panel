@@ -1,0 +1,11 @@
+{
+  "id": "uf_p320_zlsma50",
+  "label": "P320 零延迟SMA50（2*SMA50-SMA(SMA50,50)）",
+  "formula": "cl = ctx.col(\"close\")\nsma = cl.rolling_mean(window_size=50).over(\"symbol\")\nsma2 = sma.rolling_mean(window_size=50).over(\"symbol\")\n2.0 * sma - sma2",
+  "kind": "custom",
+  "status": "active",
+  "lang": "python",
+  "version": 1,
+  "group": "待实现策略 P320",
+  "direction": "none"
+}

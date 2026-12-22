@@ -1,0 +1,65 @@
+{
+  "id": "p075_breakout_d16",
+  "name": "P075 分歧后16日回踩不破首板底并放量突破分歧高点",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "raw_close",
+      "op": ">=",
+      "right": "field:limit_up_price",
+      "leftDays": 17,
+      "rightDays": 17
+    },
+    {
+      "left": "close",
+      "op": "<",
+      "right": "field:open",
+      "leftDays": 16,
+      "rightDays": 16
+    },
+    {
+      "left": "uf_p055_vol_ratio_prev",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 16,
+      "rightDays": 0
+    },
+    {
+      "left": "low",
+      "op": ">=",
+      "right": "field:low",
+      "leftDays": 16,
+      "rightDays": 17
+    },
+    {
+      "left": "uf_p075_support_d16",
+      "op": ">=",
+      "right": 1.0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:high",
+      "leftDays": 0,
+      "rightDays": 16
+    },
+    {
+      "left": "volume",
+      "op": ">",
+      "right": "field:vol_ma5",
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

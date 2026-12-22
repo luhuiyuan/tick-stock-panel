@@ -1,0 +1,16 @@
+{
+  "id": "p011_three_week_breakout_buy",
+  "name": "P011 周线三周突破拐点买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p011_three_week_breakout",
+      "op": ">=",
+      "right": 1,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

@@ -1,0 +1,92 @@
+{
+  "id": "p055_big_yang_verify_buy",
+  "name": "P055 放量大阳线后三天走势确认买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "or",
+    "args": [
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p055_big_yang",
+            "days": 1
+          },
+          {
+            "ref": "p055_pullback_buy_d1",
+            "days": 0
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p055_big_yang",
+            "days": 1
+          },
+          {
+            "ref": "p055_consolidate_buy_d1",
+            "days": 0
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p055_big_yang",
+            "days": 2
+          },
+          {
+            "ref": "p055_pullback_buy_d2",
+            "days": 0
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p055_big_yang",
+            "days": 2
+          },
+          {
+            "ref": "p055_consolidate_buy_d2",
+            "days": 0
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p055_big_yang",
+            "days": 3
+          },
+          {
+            "ref": "p055_pullback_buy_d3",
+            "days": 0
+          }
+        ]
+      },
+      {
+        "op": "and",
+        "args": [
+          {
+            "ref": "p055_big_yang",
+            "days": 3
+          },
+          {
+            "ref": "p055_consolidate_buy_d3",
+            "days": 0
+          }
+        ]
+      }
+    ]
+  }
+}

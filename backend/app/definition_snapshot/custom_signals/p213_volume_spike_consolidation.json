@@ -1,0 +1,37 @@
+{
+  "id": "p213_volume_spike_consolidation",
+  "name": "P213 爆量阳后4日调整不破爆量阳低点",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p213_event_vol_ratio",
+      "op": ">=",
+      "right": 2.0,
+      "leftDays": 0,
+      "rightDays": 0
+    },
+    {
+      "left": "change_pct",
+      "op": ">=",
+      "right": 0.04,
+      "leftDays": 5,
+      "rightDays": 0
+    },
+    {
+      "left": "close",
+      "op": ">",
+      "right": "field:open",
+      "leftDays": 5,
+      "rightDays": 5
+    },
+    {
+      "left": "uf_p213_hold_low",
+      "op": ">=",
+      "right": 0,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

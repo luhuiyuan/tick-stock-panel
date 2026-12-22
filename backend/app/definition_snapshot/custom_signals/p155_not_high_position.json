@@ -1,0 +1,16 @@
+{
+  "id": "p155_not_high_position",
+  "name": "P155 处于60日区间中低位",
+  "kind": "both",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [
+    {
+      "left": "uf_p067_range_position_60",
+      "op": "<=",
+      "right": 0.7,
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ]
+}

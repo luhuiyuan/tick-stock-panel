@@ -1,0 +1,22 @@
+{
+  "id": "p159_three_vol_divergence_buy",
+  "name": "P159 三倍分歧量缩量企稳买入",
+  "kind": "entry",
+  "timeframe": "daily",
+  "enabled": true,
+  "conditions": [],
+  "type": "composite",
+  "expr": {
+    "op": "and",
+    "args": [
+      {
+        "ref": "p159_three_vol_divergence_setup",
+        "days": 0
+      },
+      {
+        "ref": "p159_stabilize_yang_confirm",
+        "days": 0
+      }
+    ]
+  }
+}
