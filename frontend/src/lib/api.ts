@@ -3643,8 +3643,52 @@ export interface RulebookOverview {
   settings: Record<string, any>
 }
 
+export interface SystemResources {
+  cpu: {
+    percent: number
+    count: number
+    quota_cores: number | null
+    process_percent: number
+  }
+  memory: {
+    percent: number
+    used_bytes: number
+    available_bytes: number
+    total_bytes: number
+    anon_bytes: number
+    file_cache_bytes: number
+    cgroup_percent: number
+    process_rss_bytes: number
+    system_total_bytes: number
+    system_available_bytes: number
+    system_percent: number
+    cgroup_current_bytes: number | null
+    cgroup_max_bytes: number | null
+    cgroup_oom_kill: number | null
+  }
+  disk: {
+    path: string
+    total_bytes: number | null
+    used_bytes: number | null
+    free_bytes: number | null
+    percent: number | null
+  }
+  history: {
+    window_seconds: number
+    step_seconds: number
+    t: number[]
+    cpu: number[]
+    mem: number[]
+    cache: number[]
+  }
+  uptime_seconds: number
+  pid: number
+  collected_at: number
+}
+
 export const api = {
   health: () => request<{ status: string; version: string; mode: string }>('/health'),
+  systemResources: () => request<SystemResources>('/api/system/resources', { quiet: true }),
 
   engineJobSchema: () => request<Record<string, unknown>>('/api/engine-jobs/schema'),
   engineInputs: () => request<EngineInputCatalog>('/api/engine-jobs/inputs', { quiet: true }),

@@ -375,6 +375,45 @@ html.dark :is(.tsp-sidebar, .tsp-nav-flyout, .tsp-sidebar-trigger) {
 .tsp-sidebar-success { color: var(--sidebar-fall); }
 .tsp-sidebar-warning { color: var(--sidebar-warning); }
 
+
+.tsp-sidebar-resources {
+  display: block;
+  flex: none;
+  padding: 8px 12px 10px;
+  border-block-start: 1px solid var(--sidebar-line);
+  color: inherit;
+  text-decoration: none;
+  transition: background-color 140ms var(--sidebar-ease);
+}
+
+.tsp-sidebar-resources:hover {
+  background: var(--sidebar-hover);
+}
+
+.tsp-sidebar-resources-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0;
+}
+
+.tsp-sidebar-resource-rail-track {
+  display: block;
+  width: 20px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--sidebar-line);
+}
+
+.tsp-sidebar-resource-rail-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 500ms var(--sidebar-ease);
+}
+
 .tsp-sidebar-footer {
   display: flex;
   flex: none;

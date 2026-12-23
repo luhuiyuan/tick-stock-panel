@@ -64,6 +64,7 @@ import { toggleTheme, useTheme } from '@/lib/theme'
 import { setCurrentTotal as setAlertTotal, useUnreadAlerts } from '@/lib/monitorBadge'
 import { ExtensionSlot } from '@/extensions/ExtensionSlot'
 import './navigation/sidebar.css'
+import { ServerResourceStatus } from './ServerResources'
 
 // 核心四只指数 — 与后端 index_const.py 单一权威对齐 (前端展示层固定清单)
 export const CORE_INDEXES = [
@@ -997,6 +998,8 @@ export function Layout() {
             </section>
           )}
         </div>
+
+        <ServerResourceStatus rail={railMode} />
 
         <div className="tsp-sidebar-footer">
           <ThemeToggle />

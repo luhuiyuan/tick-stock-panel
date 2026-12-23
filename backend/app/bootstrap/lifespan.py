@@ -613,7 +613,9 @@ async def _shutdown_runtime(
 ) -> None:
     """阶段 5：逆序优雅关闭全部后台任务、调度器与投递线程池。"""
     from app.api.backtest_jobs import shutdown_owner
+    from app.services.resource_history import stop_resource_history
 
+    stop_resource_history()
     shutdown_owner()
     engine_manager = getattr(app.state, "engine_job_manager", None)
     if engine_manager and not engine_manager.shutdown():
@@ -688,6 +690,10 @@ async def run_application_lifespan(
         seeded_signals,
         log=log,
     )
+    # 运行状态卡片的历史曲线采样 (每 5s, 环形缓冲 30 分钟), 与业务互不阻塞。
+    from app.services.resource_history import start_resource_history
+
+    start_resource_history()
     try:
         yield
     finally:

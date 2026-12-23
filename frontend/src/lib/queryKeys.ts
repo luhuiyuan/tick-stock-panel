@@ -56,6 +56,7 @@ export const QK = {
   preferences:    ['preferences'] as const,
   automaticBackup: ['automatic-config-backup'] as const,
   soundPacks:     ['sound-packs'] as const,
+  systemResources: ['system-resources'] as const,
   dataSources:    ['data-sources'] as const,
   capabilityMatrix: ['capability-matrix'] as const,
   quoteStatus:    ['quote-status'] as const,

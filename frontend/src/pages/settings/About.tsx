@@ -9,8 +9,9 @@ import { useUpdateCheck } from '@/lib/updateCheck'
 import { Modal } from '@/components/Modal'
 import { OssLicenseDialog, LicenseComplianceNotice, TiveloLicenseNotice } from '@/components/OssLicenseDialog'
 import { PROJECT_LICENSE_NAME, PROJECT_REPO_URL } from '@/data/ossLicenses'
+import { ServerResourceCard } from '@/components/ServerResources'
 
-export function SettingsAboutPanel() {
+export function SettingsAboutPanel({ highlight = '' }: { highlight?: string } = {}) {
   const { data: versionData } = useVersion()
   const [licenseOpen, setLicenseOpen] = useState(false)
   const [qrZoom, setQrZoom] = useState<{ src: string; alt: string; caption: string } | null>(null)
@@ -37,6 +38,8 @@ export function SettingsAboutPanel() {
 
   return (
     <div className="pb-8 flex flex-col gap-6">
+      <ServerResourceCard highlight={highlight === 'server-resources'} />
+
       {/* ===== 版权 ===== */}
       <section className="rounded-card border border-border bg-surface p-5">
         <div className="flex items-center justify-between gap-3 mb-4">

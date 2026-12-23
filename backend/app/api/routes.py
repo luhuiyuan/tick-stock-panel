@@ -77,6 +77,16 @@ def health() -> dict:
     }
 
 
+@router.get("/api/system/resources")
+def system_resources(request: Request) -> dict:
+    """当前服务器资源使用情况 (CPU / 内存 / 磁盘), 前端运行状态展示用。"""
+    from app.services.system_resources import system_resources_snapshot
+
+    repo = getattr(request.app.state, "repo", None)
+    data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
+    return system_resources_snapshot(data_dir)
+
+
 @router.get("/api/capabilities")
 def capabilities() -> dict:
     """前端用来决定哪些功能可用、哪些灰显。"""
