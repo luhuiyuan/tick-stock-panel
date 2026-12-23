@@ -2563,6 +2563,9 @@ class QuoteService:
                     # 盘中限价由当日标的与规则确定，不依赖整张股票维表或无日期的旧限价。
                     instruments = daily_ohlcv.select("symbol").unique()
 
+                # 全量回退只在冷启动出现: 只注入页面展示信号, 不物化全部 800+ 自定义信号/因子
+                from app.strategy.custom_signals import DISPLAY_SIGNAL_COLUMNS
+
                 enriched_full = compute_enriched(
                     full_df,
                     factors=factors,
@@ -2572,6 +2575,7 @@ class QuoteService:
                         if asset_type == "stock"
                         else None
                     ),
+                    needed=set(DISPLAY_SIGNAL_COLUMNS),
                 )
                 # momentum_3d 不在指标全集里, 但 deviate_3d 需要; 多日帧上 shift 补算
                 enriched_full = enriched_full.sort(["symbol", "date"]).with_columns(

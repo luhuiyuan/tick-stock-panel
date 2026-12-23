@@ -7,6 +7,7 @@ import time
 from bisect import bisect_right
 from collections import OrderedDict
 from datetime import date
+from pathlib import Path
 
 import polars as pl
 
@@ -28,6 +29,31 @@ logger = logging.getLogger(__name__)
 
 # 历史切片缓存的短临界区锁 (只保护字典增删, 不包含任何计算)。
 _HISTORY_SLICE_LOCK = threading.Lock()
+
+
+def _history_cache_signal_needed(data_dir: Path) -> set[str]:
+    """历史缓存按需注入的信号集合: 展示信号 + 涨跌停存储列 + 已加载策略引用的信号。
+
+    300 天全市场历史若注入全部 800+ 自定义信号/因子, 单份缓存可达数 GB;
+    按需集合只保留页面展示与策略实际引用的信号, 缺列时由读取方按需重算。
+    """
+    from app.indicators.pipeline import _STORAGE_LIMIT_OUTPUTS
+    from app.strategy.custom_signals import DISPLAY_SIGNAL_COLUMNS
+
+    needed = set(DISPLAY_SIGNAL_COLUMNS) | set(_STORAGE_LIMIT_OUTPUTS)
+    try:
+        from app.services.timeframe_data import collect_custom_signal_columns
+        from app.strategy.engine import StrategyEngine
+        from app.strategy_library import strategy_dirs
+
+        dirs = strategy_dirs(data_dir)
+        if dirs:
+            engine = StrategyEngine(strategy_dirs=dirs)
+            ids = [str(item["id"]) for item in engine.list_strategies() if item.get("id")]
+            needed |= collect_custom_signal_columns(engine, ids)
+    except Exception:  # noqa: BLE001 — 策略收集失败只保留展示信号 (读取方缺列时按需重算)
+        logger.warning("历史缓存策略信号收集失败, 仅注入展示信号", exc_info=True)
+    return needed
 
 
 class CacheMixin:
@@ -296,6 +322,7 @@ class CacheMixin:
                             else None
                         ),
                         include_instrument_metadata=True,
+                        needed=_history_cache_signal_needed(self.store.data_dir),
                     )
                     del df_hist
                     logger.info("enriched refresh step done: compute window rows=%d (%.2fs)",

@@ -1679,14 +1679,21 @@ def _sweep_stale_staging(data_dir: Path) -> None:
             pass
 
 
-def _materialize_cross_section_signal_factors(df: pl.DataFrame) -> pl.DataFrame:
-    """自定义信号引用的截面 RS 因子在全市场帧上一次算好 (只依赖 OHLCV, 可先于指标计算)。"""
+def _materialize_cross_section_signal_factors(
+    df: pl.DataFrame, needed: set[str] | None = None,
+) -> pl.DataFrame:
+    """自定义信号引用的截面 RS 因子在全市场帧上一次算好 (只依赖 OHLCV, 可先于指标计算)。
+
+    needed 给出时只物化被请求信号引用的 RS 因子, 避免为全部信号预计算截面因子。
+    """
     try:
         from app.factors import relative_strength as rs
         from app.strategy import custom_signals
 
         roots: set[str] = set()
-        for deps in custom_signals.expression_dependencies(_get_custom_signal_exprs()).values():
+        for name, deps in custom_signals.expression_dependencies(_get_custom_signal_exprs()).items():
+            if needed is not None and name not in needed:
+                continue
             roots |= deps
         wanted = {
             name for name in roots
@@ -1708,30 +1715,37 @@ def compute_enriched_history_window(
     sym_batch: int | None = None,
     *,
     include_instrument_metadata: bool = False,
+    include_signals: bool = True,
+    needed: set[str] | None = None,
 ) -> pl.DataFrame:
     """按 symbol 分批执行历史窗口计算: 指标 → 偏离列 → 信号 → 涨跌停。
 
     分批约束计算中间表, 最终完整历史仍常驻内存。排序和可选元数据关联
     均在单批完成, 避免合并后再复制整张宽表。
     sym_batch 显式传入时跳过自适应 (测试用)。
+    include_signals=False 跳过自定义信号注入; needed 只注入请求的信号列及其
+    因子依赖闭包 (None 保持全量语义)。
     """
     if df_hist.is_empty() or "symbol" not in df_hist.columns:
         return df_hist
     symbols = df_hist["symbol"].unique().sort().to_list()
     if sym_batch is None:
+        from app.services import preferences
+
         rows_per_sym = max(1, df_hist.height // max(len(symbols), 1))
-        sym_batch = _adaptive_sym_batch(2000, rows_per_sym)
-    if len(symbols) > sym_batch:
+        sym_batch = _adaptive_sym_batch(preferences.get_enriched_batch_size(), rows_per_sym)
+    if include_signals and len(symbols) > sym_batch:
         # 截面因子 (rps_* / 行业 RPS) 要全市场同日排名, 批内排名是错的 (被覆盖率守卫置空)。
         # 信号引用到的这类列在分批前对整帧物化一次, 批内 materialize 见列已存在即跳过。
-        df_hist = _materialize_cross_section_signal_factors(df_hist)
+        df_hist = _materialize_cross_section_signal_factors(df_hist, needed)
     parts: list[pl.DataFrame] = []
     for bs in range(0, len(symbols), sym_batch):
         batch = symbols[bs:bs + sym_batch]
         part = df_hist.filter(pl.col("symbol").is_in(batch)).sort(["symbol", "date"])
         part = compute_indicators(part)
         part = attach_deviation_columns(part, data_dir)
-        part = compute_signals(part)
+        if include_signals:
+            part = compute_signals(part, needed=needed)
         if instruments is not None and not instruments.is_empty():
             inst_batch = instruments.filter(pl.col("symbol").is_in(batch))
             shares_batch = (
@@ -1739,7 +1753,19 @@ def compute_enriched_history_window(
                 if historical_shares is not None and not historical_shares.is_empty()
                 else historical_shares
             )
-            part = compute_limit_signals(part, inst_batch, historical_shares=shares_batch)
+            if include_signals:
+                part = compute_limit_signals(
+                    part, inst_batch,
+                    needed=_expand_limit_needed(needed),
+                    historical_shares=shares_batch,
+                )
+            else:
+                part = compute_limit_signals(
+                    part, inst_batch,
+                    needed=set(_STORAGE_LIMIT_OUTPUTS),
+                    historical_shares=shares_batch,
+                    include_custom_signals=False,
+                )
             if include_instrument_metadata:
                 inst_cols = [c for c in ("name", "total_shares", "float_shares")
                              if c in inst_batch.columns and c not in part.columns]

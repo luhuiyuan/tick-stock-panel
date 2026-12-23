@@ -182,8 +182,16 @@ class ScreenerService:
         """
         self._assert_integrity(target_date, enriched_only=True)
         # 优先使用 repo 最新日缓存
+        # 缓存按需注入展示/策略信号: 请求的 needed 未被覆盖时落到慢路径按需重算,
+        # 避免 SQL 引用未缓存信号列时静默缺列 (DuckDB Binder Error)。
+        def _covers(frame: pl.DataFrame | None) -> bool:
+            return (
+                frame is not None and not frame.is_empty()
+                and (not needed or set(needed) <= set(frame.columns))
+            )
+
         cache, cache_date = self.repo.get_enriched_latest_asset(self.asset_type)
-        if cache is not None and not cache.is_empty() and cache_date == target_date:
+        if cache_date == target_date and _covers(cache):
             return _join_instruments(cache, self.repo.get_instruments_asset(self.asset_type))
 
         # 尝试从 repo 级预计算历史缓存中提取目标日期 (仅 stock: 该缓存为股票专用)
@@ -191,7 +199,7 @@ class ScreenerService:
             cached_hist = self.repo.get_enriched_history(target_date, 1)
             if cached_hist is not None and not cached_hist.is_empty() and "date" in cached_hist.columns:
                 df = cached_hist.filter(pl.col("date") == target_date)
-                if not df.is_empty():
+                if _covers(df):
                     logger.debug("_load_enriched_for_date: repo history cache for %s", target_date)
                     return _join_instruments(df, self.repo.get_instruments_asset(self.asset_type))
 
@@ -358,7 +366,8 @@ class ScreenerService:
                 self.repo.get_enriched_history(target_date, lookback_days) if include_target
                 else self.repo.get_enriched_history(target_date, lookback_days, include_target=False)
             )
-            if cached is not None and not cached.is_empty():
+            if (cached is not None and not cached.is_empty()
+                    and (needed is None or set(needed) <= set(cached.columns))):
                 # JOIN instruments (repo 缓存不含 name 等列)
                 instruments = self.repo.get_instruments_asset(self.asset_type)
                 if instruments is not None and not instruments.is_empty() and "name" not in cached.columns:

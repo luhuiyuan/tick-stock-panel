@@ -21,7 +21,6 @@ from pathlib import Path
 import polars as pl
 
 from app.market_time import cn_today
-from app.parquet import parquet_glob
 from app.services.fs_utils import atomic_write_parquet
 
 logger = logging.getLogger(__name__)
@@ -335,6 +334,30 @@ _REGIME_BATCH_DAYS_DEFAULT = 60
 _REGIME_WARMUP_DAYS_DEFAULT = 40
 
 
+def _enriched_partition_files(enriched_dir: Path, start: date, end: date) -> list[str]:
+    """按 date= 分区目录裁剪 [start, end] 内的 enriched 文件, 避免全树扫描。"""
+    files: list[str] = []
+    if not enriched_dir.exists():
+        return files
+    try:
+        entries = list(enriched_dir.iterdir())
+    except OSError:
+        return files
+    for entry in entries:
+        if not entry.name.startswith("date=") or not entry.is_dir():
+            continue
+        try:
+            day = date.fromisoformat(entry.name[5:])
+        except ValueError:
+            continue
+        if start <= day <= end:
+            part = entry / "part.parquet"
+            if part.exists():
+                files.append(str(part))
+    files.sort()
+    return files
+
+
 def _compute_batch(repo, enriched_dir, instruments, historical_shares,
                    batch_start: date, batch_end: date, warmup_days: int) -> pl.DataFrame:
     """单批: 读 [batch_start-warmup, batch_end] → 算指标 → 截断回 [batch_start, batch_end]。
@@ -344,8 +367,12 @@ def _compute_batch(repo, enriched_dir, instruments, historical_shares,
     """
     from datetime import timedelta
     from app.indicators.pipeline import compute_indicators, compute_limit_signals
+    from app.parquet import scan_enriched_parquet
     warmup_start = batch_start - timedelta(days=warmup_days)
-    df = pl.scan_parquet(parquet_glob(enriched_dir)).filter(
+    files = _enriched_partition_files(enriched_dir, warmup_start, batch_end)
+    if not files:
+        return pl.DataFrame()
+    df = scan_enriched_parquet(files, glob=False).filter(
         (pl.col("date") >= warmup_start) & (pl.col("date") <= batch_end)
     ).collect()
     if df.is_empty():
@@ -461,10 +488,12 @@ def _load_index_pct(repo, start: date, end: date, symbol: str = "000001.SH") -> 
         return {}
 
 
-def run_regime_batch(repo, start: date, end: date) -> pl.DataFrame:
+def run_regime_batch(repo, start: date, end: date, *, use_cache: bool = True) -> pl.DataFrame:
     """批算 [start, end] 的环境时序。
 
     性能: 优先 repo.get_enriched_range(内存缓存); 缓存不覆盖走 scan_parquet 慢路径。
+    use_cache=False: 跳过内存缓存 (含缓存缺失时的 300 天全量重建), 直接走小窗口
+    分区扫描 —— 修补链路刚失效缓存时使用, 避免连带触发全量重建。
     按 date group_by 聚合, 不逐日重算。返回完整时序 DataFrame(可能为空)。
     """
     if start > end:
@@ -490,7 +519,7 @@ def run_regime_batch(repo, start: date, end: date) -> pl.DataFrame:
 
     # enriched 多日数据(优先缓存)。慢路径在每批内部完成过滤和日级聚合,
     # 避免把所有批次的个股明细同时保留到最终 group_by。
-    df = repo.get_enriched_range(start, end)
+    df = repo.get_enriched_range(start, end) if use_cache else None
     if df is None or df.is_empty():
         logger.info("regime batch: enriched cache miss [%s~%s], fallback to scan", start, end)
         result = _scan_enriched_fallback(

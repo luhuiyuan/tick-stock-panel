@@ -104,7 +104,7 @@ class DailyQueryMixin:
         runtime_cols = set(columns or ()) - ENRICHED_STORAGE_SCHEMA.keys()
         hist = self._enriched_history_cache
         if (hist is not None and not hist.is_empty() and "date" in hist.columns
-                and (not runtime_cols or not runtime_cols.isdisjoint(hist.columns))):
+                and (not runtime_cols or runtime_cols <= set(hist.columns))):
             hist_min = self._enriched_history_start
             hist_max = hist["date"].max()
             if hist_min is not None and hist_min <= start and hist_max >= start:

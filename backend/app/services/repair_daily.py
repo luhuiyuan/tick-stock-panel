@@ -208,7 +208,8 @@ def _refresh_market_statistics(repo, start: date, emit) -> None:
         return
     if not regime_builder.load_regime_history(root).is_empty():
         emit("compute_regime", 92, "重算受影响日期的市场环境")
-        rows = regime_builder.run_regime_batch(repo, start=start, end=end)
+        # 缓存刚被失效: 不走会触发 300 天全量重建的缓存路径, 直接按分区小窗口扫描
+        rows = regime_builder.run_regime_batch(repo, start=start, end=end, use_cache=False)
         regime_builder.replace_regime_range(root, start, end, rows)
         regime_builder.refresh_phase_labels(root, start=start)
     for kind in ("concept", "industry"):
