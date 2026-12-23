@@ -60,13 +60,13 @@ def test_incremental_batches_preserve_values_and_generation(sample, tmp_path, mo
             out.parent.mkdir(parents=True)
             frame.write_parquet(out)
     monkeypatch.setattr(pipeline, "_load_recent_history", lambda *args, **kwargs: pl.DataFrame())
-    original_compute = pipeline.compute_enriched
+    original_compute = pipeline.compute_storage_frame
 
     def bounded_compute(frame, **kwargs):
         assert frame["symbol"].n_unique() <= 2, "incremental wide compute must be batched"
         return original_compute(frame, **kwargs)
 
-    monkeypatch.setattr(pipeline, "compute_enriched", bounded_compute)
+    monkeypatch.setattr(pipeline, "compute_storage_frame", bounded_compute)
     generation = get_enriched_generation(tmp_path)
     symbols = raw["symbol"].unique().to_list() if adjustment_only else None
     written = pipeline.run_pipeline(tmp_path, symbols=symbols, new_dates_only=True)
@@ -79,7 +79,7 @@ def test_incremental_batches_preserve_values_and_generation(sample, tmp_path, mo
 
 
 def test_failed_compute_batch_publishes_no_partial_new_dates(sample, tmp_path, monkeypatch):
-    original_compute = pipeline.compute_enriched
+    original_compute = pipeline.compute_storage_frame
     calls = 0
 
     def fail_second(frame, **kwargs):
@@ -89,7 +89,7 @@ def test_failed_compute_batch_publishes_no_partial_new_dates(sample, tmp_path, m
             raise RuntimeError("batch failed")
         return original_compute(frame, **kwargs)
 
-    monkeypatch.setattr(pipeline, "compute_enriched", fail_second)
+    monkeypatch.setattr(pipeline, "compute_storage_frame", fail_second)
     monkeypatch.setattr(pipeline, "_load_recent_history", lambda *args, **kwargs: pl.DataFrame())
     generation = get_enriched_generation(tmp_path)
     with pytest.raises(RuntimeError, match="batch failed"):

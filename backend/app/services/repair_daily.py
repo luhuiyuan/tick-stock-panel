@@ -130,7 +130,8 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
             daily_health.record_scan(root, [], assets=[target.asset_type], start=target.day, end=target.day)
             repo.refresh_view(table, parquet_glob(root / table))
 
-        # 每只股票各自的最早异常日起点; 只有无法定位的整日异常才扩大到整类资产。
+        # 每只股票各自的最早异常日起点; 无法定位标的的整日异常按日期分片逐日重算,
+        # 不再用 symbols=None 一次拉全市场全历史。
         handled = {(data_integrity.TABLE_FAMILY[i.table], i.day.isoformat()) for i in issues}
         entries = [e for e in daily_health.snapshot(root)["entries"]
                    if (e["asset_type"], e["day"]) in handled]
@@ -138,26 +139,37 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
         handled_days = {asset: {date.fromisoformat(day) for a, day in handled if a == asset}
                         for asset in assets}
         scopes = {}
+        full_days: dict[str, set[date]] = {}
         for entry in entries:
             if entry["asset_type"] not in assets or not entry.get("needs_enriched", True):
                 continue
-            key = entry["asset_type"], entry["symbol"]
             day = date.fromisoformat(entry["day"])
+            if entry["symbol"] is None:
+                full_days.setdefault(entry["asset_type"], set()).add(day)
+                continue
+            key = entry["asset_type"], entry["symbol"]
             scopes[key] = min(scopes.get(key, day), day)
         grouped = {}
         for (asset, symbol), start in scopes.items():
-            full_start = scopes.get((asset, None))
-            if symbol is not None and full_start is not None and start >= full_start:
-                continue
             grouped.setdefault((asset, start), []).append(symbol)
         for (asset, start), symbols in sorted(grouped.items()):
-            selected = None if None in symbols else sorted(symbols)
+            selected = sorted(symbols)
             emit("compute_enriched", 60, f"重算{daily_health.ASSET_LABELS[asset]} {start} 起的受影响指标")
             recompute_daily_symbols(repo, asset, start=start, symbols=selected,
                                     on_batch_done=lambda cur, total: emit("compute_enriched", 60 + int(30 * cur / total),
                                         f"受影响股票指标 {cur}/{total}", stage_pct=int(100 * cur / total)))
             daily_health.mark_enriched_ready(root, asset, start=start, symbols=selected,
                                              days=handled_days[asset])
+        for asset, days in sorted(full_days.items()):
+            label = daily_health.ASSET_LABELS[asset]
+            for day in sorted(days):
+                emit("compute_enriched", 60, f"重算{label} {day} 起的受影响指标")
+                recompute_daily_symbols(repo, asset, start=day, end=day, symbols=None,
+                                        on_batch_done=lambda cur, total, d=day: emit(
+                                            "compute_enriched", 60 + int(30 * cur / total),
+                                            f"{d} 受影响股票指标 {cur}/{total}",
+                                            stage_pct=int(100 * cur / total)))
+                daily_health.mark_enriched_ready(root, asset, start=day, symbols=None, days={day})
 
         _refresh_repair_dependents(repo, entries, assets, emit)
         for asset in assets:

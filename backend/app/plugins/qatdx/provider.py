@@ -40,6 +40,14 @@ _DATASETS = (
 # iter_daily 每多少只标的合并成一帧再上交(见 iter_daily 注释: 一只一帧会让
 # 按 date 落地的分区文件数爆炸)。200 只 × 约 250 个交易日 ≈ 5 万行/帧。
 _DAILY_CHUNK = 200
+# 单票日K连续失败达到该数量即中止整批修补, 避免主站故障时空转上千只标的。
+_DAILY_MAX_CONSECUTIVE_FAILURES = 20
+
+
+class QatdxDailyAbortError(RuntimeError):
+    """qatdx 日K连续失败达到阈值, 中止修补。"""
+
+
 _ADJ_SCHEMA = {
     "symbol": pl.String,
     "trade_date": pl.Date,
@@ -526,11 +534,22 @@ class QatdxProvider:
                 on_chunk_done(0, 0)
             return
         pending: list[pl.DataFrame] = []
+        consecutive_failures = 0
         for index, symbol in enumerate(symbols, start=1):
             try:
                 frame = self._daily_one(symbol, start_time, end_time, asset_type)
+                consecutive_failures = 0
             except Exception as exc:  # noqa: BLE001
-                logger.warning("qatdx 日K %s 失败: %s", symbol, exc)
+                consecutive_failures += 1
+                logger.warning(
+                    "qatdx 日K %s 失败 (%d/%d): %s",
+                    symbol, consecutive_failures, _DAILY_MAX_CONSECUTIVE_FAILURES, exc,
+                )
+                if consecutive_failures >= _DAILY_MAX_CONSECUTIVE_FAILURES:
+                    raise QatdxDailyAbortError(
+                        f"qatdx 日K连续 {consecutive_failures} 只标的失败，中止修补"
+                        f"（最近标的 {symbol}，错误 {exc}）"
+                    ) from exc
                 frame = pl.DataFrame()
             if not frame.is_empty():
                 pending.append(frame)

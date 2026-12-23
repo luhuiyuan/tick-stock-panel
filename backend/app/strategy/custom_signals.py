@@ -219,6 +219,28 @@ def delete_one(data_dir: Path, signal_id: str) -> bool:
 
 # ── 校验 ────────────────────────────────────────────────
 
+# 前端列表/自选固定展示的内置信号列 (与 frontend/src/lib/stock-table.ts、
+# api/watchlist._WATCHLIST_COLS 对齐); 按需注入时至少保留这些列。
+DISPLAY_SIGNAL_COLUMNS: frozenset[str] = frozenset({
+    "signal_limit_up",
+    "signal_limit_down",
+    "signal_broken_limit_up",
+    "signal_broken_board_recovery",
+    "signal_limit_down_recovery",
+    "signal_volume_surge",
+    "signal_ma_golden_5_20",
+    "signal_ma_dead_5_20",
+    "signal_ma_golden_20_60",
+    "signal_macd_golden",
+    "signal_macd_dead",
+    "signal_ma20_breakout",
+    "signal_ma20_breakdown",
+    "signal_n_day_high",
+    "signal_n_day_low",
+    "signal_boll_breakout_upper",
+    "signal_boll_breakdown_lower",
+})
+
 MAX_DAYS = 60  # 偏移天数上限 (前N日的 N)
 
 

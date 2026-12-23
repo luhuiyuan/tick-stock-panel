@@ -184,20 +184,20 @@ def test_in_progress_today_does_not_become_an_unrepairable_historical_issue(env)
 
 def test_cancel_after_raw_repair_retries_only_indicator_calculation(env, monkeypatch):
     pending, _ = discover(env)
-    original = pipeline.compute_enriched
+    original = pipeline.compute_storage_frame
 
     def cancelled(*_args, **_kwargs):
         raise JobCancelledError("cancelled calculation")
 
     before = files(env.root, env.enriched_dir)
-    monkeypatch.setattr(pipeline, "compute_enriched", cancelled)
+    monkeypatch.setattr(pipeline, "compute_storage_frame", cancelled)
     with pytest.raises(JobCancelledError):
         integrity_check.run_repair(env.repo, object(), pending["id"])
     assert files(env.root, env.enriched_dir) == before
     pending = integrity_check.latest_report(env.root)
     assert all(i["kind"] == "recompute" for i in pending["issues"])
     assert env.calls == [(env.asset, OLD, [env.symbol])]
-    monkeypatch.setattr(pipeline, "compute_enriched", original)
+    monkeypatch.setattr(pipeline, "compute_storage_frame", original)
     assert integrity_check.run_repair(env.repo, object(), pending["id"])["status"] == "clean"
     assert env.calls == [(env.asset, OLD, [env.symbol])]
 

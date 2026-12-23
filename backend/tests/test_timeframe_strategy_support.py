@@ -91,7 +91,7 @@ def test_build_weekly_and_monthly_context_recomputes_indicators(tmp_path, monkey
     monkeypatch.setattr(svc, "_assert_integrity", lambda *a, **k: None)
     engine = _FakeEngine()
     engine.required_history_bars = lambda *a, **k: 10
-    monkeypatch.setattr(svc, "_load_enriched_history", lambda d, n: daily.filter(pl.col("date") <= d))
+    monkeypatch.setattr(svc, "_load_enriched_history", lambda d, n, **kw: daily.filter(pl.col("date") <= d))
 
     ctx = svc.build_strategy_context(engine, as_of, [], timeframe="1w")
     assert ctx.timeframe == "1w"
@@ -112,7 +112,7 @@ def test_weekly_strategy_runs_on_resampled_context(tmp_path, monkeypatch):
     monkeypatch.setattr(svc, "_assert_integrity", lambda *a, **k: None)
     engine = _FakeEngine()
     engine.required_history_bars = lambda *a, **k: 20
-    monkeypatch.setattr(svc, "_load_enriched_history", lambda d, n: daily.filter(pl.col("date") <= d))
+    monkeypatch.setattr(svc, "_load_enriched_history", lambda d, n, **kw: daily.filter(pl.col("date") <= d))
     ctx = svc.build_strategy_context(engine, as_of, [], timeframe="1w")
 
     strategy_dir = tmp_path / "strategies"

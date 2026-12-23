@@ -881,8 +881,12 @@ def compute_limit_signals(
     输入必须包含: symbol, date, raw_close, raw_high, raw_low, open, high, low, close,
                   change_pct, vol_ratio_5d。
     """
-    if not include_custom_signals and needed != {"consecutive_limit_ups"}:
-        raise ValueError("冻结计算只支持连板数，不加载本地自定义信号")
+    if (
+        not include_custom_signals
+        and needed is not None
+        and not set(needed) <= set(LIMIT_SIGNAL_OUTPUTS)
+    ):
+        raise ValueError("冻结计算只支持涨跌停判定价/连板/换手率输出，不加载本地自定义信号")
     if df.is_empty():
         return df
 
@@ -1173,30 +1177,54 @@ def compute_limit_signals(
     return df
 
 
+def _expand_limit_needed(needed: set[str] | None) -> set[str] | None:
+    """按需信号集合 → 涨跌停计算需要的输出 (补上信号根依赖里的判定价/连板列)。"""
+    if needed is None:
+        return None
+    from app.strategy import custom_signals
+
+    deps = custom_signals.expression_dependencies(_get_custom_signal_exprs())
+    roots: set[str] = set()
+    for name in needed:
+        roots |= deps.get(name, frozenset())
+    return set(needed) | (roots & LIMIT_SIGNAL_OUTPUTS)
+
+
 def compute_all(
     df: pl.DataFrame,
     instruments: pl.DataFrame | None = None,
     historical_shares: pl.DataFrame | None = None,
+    *,
+    include_signals: bool = True,
+    needed: set[str] | None = None,
 ) -> pl.DataFrame:
     """从 OHLCV 计算全套指标 + 信号。一站式调用。
 
     输入: symbol, date, open, high, low, close, volume, amount, raw_close
+    include_signals=False: 只算指标与涨跌停判定价/连板/换手率, 不注入任何自定义信号
+    与自定义因子 (展示/落盘路径用, 避免全量信号计算)。
+    needed: 只注入这些信号列 (及其因子依赖闭包); None 保持全量语义。
     """
     df = compute_indicators(df)
-    df = compute_signals(df)
+    if include_signals:
+        df = compute_signals(df, needed=needed)
     if instruments is not None and not instruments.is_empty():
-        df = compute_limit_signals(df, instruments, historical_shares=historical_shares)
+        if include_signals:
+            df = compute_limit_signals(
+                df, instruments,
+                needed=_expand_limit_needed(needed),
+                historical_shares=historical_shares,
+            )
+        else:
+            df = compute_limit_signals(
+                df, instruments,
+                needed=set(_STORAGE_LIMIT_OUTPUTS),
+                historical_shares=historical_shares,
+                include_custom_signals=False,
+            )
 
     # 清理 NaN / Inf
-    float_cols = [c for c in df.columns if df[c].dtype.is_float()]
-    if float_cols:
-        df = df.with_columns([
-            pl.when(pl.col(c).is_nan() | pl.col(c).is_infinite())
-              .then(None)
-              .otherwise(pl.col(c))
-              .alias(c)
-            for c in float_cols
-        ])
+    df = _clean_non_finite(df)
 
     return df
 
@@ -1205,46 +1233,111 @@ def compute_all(
 # Pipeline: 盘后全量计算 + 写入
 # ================================================================
 
-def compute_enriched(
-    raw: pl.DataFrame,
-    factors: pl.DataFrame | None = None,
-    instruments: pl.DataFrame | None = None,
-    historical_shares: pl.DataFrame | None = None,
-) -> pl.DataFrame:
-    """对原始日 K 应用前复权 + 全量计算指标 + 信号, 产出完整 enriched (含全部指标列)。
+# 存储帧 (落盘 14 列) 只需要的基础指标: 换手率/涨跌停/连板依赖
+_STORAGE_INDICATORS: frozenset[str] = frozenset({"prev_close", "change_pct", "vol_ratio_5d"})
+# 存储帧需要的涨跌停输出 (连板 + 换手率 + 判定价)
+_STORAGE_LIMIT_OUTPUTS: frozenset[str] = frozenset({
+    "limit_up_price", "limit_down_price",
+    "consecutive_limit_ups", "consecutive_limit_downs",
+    "turnover_rate",
+})
 
-    输入应包含至少: symbol, date, open, high, low, close, volume (可选 amount)。
-    如果提供了 factors, 先应用前复权再算指标。
-    如果提供了 instruments, 计算涨跌停信号和换手率。
-    """
-    if raw.is_empty():
-        return raw
 
+def _prepare_raw_frame(raw: pl.DataFrame, factors: pl.DataFrame | None) -> pl.DataFrame:
+    """停牌过滤 + 保留不复权原始价 + 前复权 + 排序 (compute_enriched/storage 共用)。"""
     # 过滤停牌日 (会污染指标计算)
     raw = filter_halt_days(raw)
-
     if raw.is_empty():
         return raw
-
     # 保留不复权原始价格（涨停/炸板/跌停判断需用不复权价格）
     raw = raw.with_columns(
         pl.col("close").alias("raw_close"),
         pl.col("high").alias("raw_high"),
         pl.col("low").alias("raw_low"),
     )
-
     # 应用前复权（只改 open/high/low/close，raw_close 不受影响）
     if factors is not None and not factors.is_empty():
         raw = _apply_adj_factor(raw, factors)
+    return raw.sort(["symbol", "date"])
 
-    # 排序
-    df = raw.sort(["symbol", "date"])
 
-    # 全量计算指标 + 信号
+def _clean_non_finite(df: pl.DataFrame) -> pl.DataFrame:
+    """把 float 列中的 NaN / Inf 置空 (compute_all 与存储帧共用同一口径)。"""
+    float_cols = [c for c in df.columns if df[c].dtype.is_float()]
+    if not float_cols:
+        return df
+    return df.with_columns([
+        pl.when(pl.col(c).is_nan() | pl.col(c).is_infinite())
+          .then(None)
+          .otherwise(pl.col(c))
+          .alias(c)
+        for c in float_cols
+    ])
+
+
+def compute_storage_frame(
+    raw: pl.DataFrame,
+    factors: pl.DataFrame | None = None,
+    instruments: pl.DataFrame | None = None,
+    historical_shares: pl.DataFrame | None = None,
+) -> pl.DataFrame:
+    """只计算落盘 14 列所需: 前复权价 + 换手率 + 涨跌停判定价 + 连板数。
+
+    落盘列不含任何自定义信号/因子; 本函数跳过 compute_signals 与因子物化,
+    输出与 compute_enriched(...) 再 _select_storage_cols 逐位一致。
+    """
+    if raw.is_empty():
+        return _select_storage_cols(raw)
+
+    df = _prepare_raw_frame(raw, factors)
+    if df.is_empty():
+        return _select_storage_cols(df)
+
+    df = compute_indicators(df, needed=set(_STORAGE_INDICATORS))
+    if instruments is not None and not instruments.is_empty():
+        df = compute_limit_signals(
+            df,
+            instruments,
+            needed=set(_STORAGE_LIMIT_OUTPUTS),
+            historical_shares=historical_shares,
+            include_custom_signals=False,
+        )
+
+    df = _clean_non_finite(df)
+    return _select_storage_cols(df)
+
+
+def compute_enriched(
+    raw: pl.DataFrame,
+    factors: pl.DataFrame | None = None,
+    instruments: pl.DataFrame | None = None,
+    historical_shares: pl.DataFrame | None = None,
+    *,
+    include_signals: bool = True,
+    needed: set[str] | None = None,
+) -> pl.DataFrame:
+    """对原始日 K 应用前复权 + 全量计算指标 + 信号, 产出完整 enriched (含全部指标列)。
+
+    输入应包含至少: symbol, date, open, high, low, close, volume (可选 amount)。
+    如果提供了 factors, 先应用前复权再算指标。
+    如果提供了 instruments, 计算涨跌停信号和换手率。
+    include_signals=False: 跳过全部自定义信号/因子注入 (只留指标与涨跌停判定价)。
+    needed: 只注入这些信号列 (及其因子依赖闭包); None 保持全量语义。
+    """
+    if raw.is_empty():
+        return raw
+
+    df = _prepare_raw_frame(raw, factors)
+    if df.is_empty():
+        return df
+
+    # 计算指标 (+ 信号)
     df = compute_all(
         df,
         instruments=instruments,
         historical_shares=historical_shares,
+        include_signals=include_signals,
+        needed=needed,
     )
 
     return df
@@ -1667,7 +1760,7 @@ def _compute_storage_batches(
     instruments: pl.DataFrame,
     historical_shares: pl.DataFrame,
 ) -> pl.DataFrame:
-    """保留完整标的历史输入, 单批计算宽表后仅累积落盘窄表。"""
+    """保留完整标的历史输入, 单批计算存储窄表后累积 (不计算信号/因子)。"""
     from app.services import preferences
 
     if raw.is_empty():
@@ -1678,7 +1771,7 @@ def _compute_storage_batches(
     parts = []
     for start in range(0, len(symbols), batch_size):
         batch = symbols[start:start + batch_size]
-        part = compute_enriched(
+        part = compute_storage_frame(
             raw.filter(pl.col("symbol").is_in(batch)),
             factors=factors.filter(pl.col("symbol").is_in(batch)) if not factors.is_empty() else factors,
             instruments=(instruments.filter(pl.col("symbol").is_in(batch))
@@ -1686,23 +1779,64 @@ def _compute_storage_batches(
             historical_shares=(historical_shares.filter(pl.col("symbol").is_in(batch))
                                if not historical_shares.is_empty() else historical_shares),
         )
-        # 下一批开始前释放宽表; 分区发布仍在所有计算批次成功之后。
+        # 下一批开始前释放存储窄表; 分区发布仍在所有计算批次成功之后。
         if not part.is_empty():
-            parts.append(_select_storage_cols(part))
+            parts.append(part)
         del part
     if not parts:
         return _select_storage_cols(raw.head(0))
     return pl.concat(parts, how="diagonal_relaxed", rechunk=False)
 
 
+def _recompute_batch_size(rows_per_symbol: int, preference: int) -> int:
+    """修补重算批大小: clamp(50000 // 每只行数, 10, 200), 不放大用户更小配置。"""
+    adaptive = max(10, min(200, 50000 // max(rows_per_symbol, 1)))
+    return max(1, min(adaptive, preference))
+
+
+def _partition_day(path: Path) -> date | None:
+    """从 date=YYYY-MM-DD 分区路径解析交易日; 非标准路径返回 None。"""
+    name = path.parent.name
+    if not name.startswith("date="):
+        return None
+    try:
+        return date.fromisoformat(name[5:])
+    except ValueError:
+        return None
+
+
+def _recompute_warmup_start(start: date, lookback_days: int = 250) -> date:
+    """重算输入窗口起点: start 前约 250 个交易日 (覆盖最长指标回看)。
+
+    交易日历可用时按交易日倒数; 日历缺失/覆盖不足时按 1.5 倍自然日兜底。
+    """
+    from app.services import trading_day
+
+    fallback = start - _timedelta(days=int(lookback_days * 1.5) + 10)
+    try:
+        cal = trading_day.cached_trading_calendar()
+    except Exception:  # noqa: BLE001 — 日历不可用按兜底窗口
+        cal = None
+    if not cal:
+        return fallback
+    earlier = sorted(d for d in cal if d < start)
+    if len(earlier) >= lookback_days:
+        return earlier[-lookback_days]
+    if earlier:
+        return min(earlier[0], fallback)
+    return fallback
+
+
 def recompute_daily_symbols(
     repo, asset_type: str, *, start: date, symbols: list[str] | None,
+    end: date | None = None,
     on_batch_done: Callable[[int, int], None] | None = None, preserve_missing: bool = False,
 ) -> int:
-    """修补后按股票重算: 输入使用完整本地原始历史, 只发布 start 起的受影响行。
+    """修补后按股票重算: 输入读取 start 前约 250 交易日至 end 的原始历史, 只发布 [start, end] 的受影响行。
 
     复用正式的复权、历史股本、停牌及连板计算, 不用已有 enriched 作原始价格前缀。
     均线/MACD 等宽指标由现有读取链按新版本重新计算。
+    end=None 表示发布到最新日期 (兼容既有调用); 按日期分片修补时传单日 end。
     """
     from app.repository import daily_dirname, enriched_dirname
     from app.services import daily_health, data_integrity, preferences
@@ -1711,7 +1845,21 @@ def recompute_daily_symbols(
     files = repo.daily_repair_files(asset_type)
     if not files:
         raise ValueError("没有可用于重算的原始日K")
-    raw_scan = scan_daily_parquet(files, glob=False, cast_options=pl.ScanCastOptions(integer_cast="allow-float"))
+    warmup_start = _recompute_warmup_start(start)
+    # 按分区路径过滤, 不打开窗口外的历史文件 (覆盖最长指标回看即可)
+    window_files = []
+    for path in files:
+        day = _partition_day(path)
+        if day is not None and day < warmup_start:
+            continue
+        if day is not None and end is not None and day > end:
+            continue
+        window_files.append(path)
+    if not window_files:
+        window_files = files
+    # 只按分区路径裁剪窗口, 不做行级日期过滤: 分区内 date 损坏为 null 的行
+    # 仍需参与校验/定位 (否则会被窗口谓词悄悄丢掉)。
+    raw_scan = scan_daily_parquet(window_files, glob=False, cast_options=pl.ScanCastOptions(integer_cast="allow-float"))
     selected = sorted(set(symbols)) if symbols is not None else raw_scan.select("symbol").unique().collect()["symbol"].to_list()
     if not selected:
         raise ValueError("没有可用于重算的股票")
@@ -1723,7 +1871,10 @@ def recompute_daily_symbols(
         factors = _load_factors(root / "adj_factor" / "all.parquet") if asset_type != "index" else pl.DataFrame()
     instruments = repo.get_instruments_asset("stock") if asset_type == "stock" else pl.DataFrame()
     shares = load_share_history(root) if asset_type == "stock" else pl.DataFrame()
-    batch_size = max(1, min(preferences.get_enriched_batch_size(), 200))
+    # 按行数自适应批大小: 单批目标约 5 万行, 避免小内存机器一次拉过多历史;
+    # 用户显式配置更小批次时仍尊重配置 (测试/运维可收紧)。
+    rows_per_symbol = max(1, len(window_files))
+    batch_size = _recompute_batch_size(rows_per_symbol, preferences.get_enriched_batch_size())
     publication = EnrichedPublication(root, asset_type, recover=True,
                                      claim_wait_s=_PUBLICATION_CLAIM_WAIT_S, purpose="daily_repair")
     written = 0
@@ -1734,7 +1885,7 @@ def recompute_daily_symbols(
             raw = raw_scan.filter(pl.col("symbol").is_in(batch)).sort(["symbol", "date"]).collect(engine="streaming")
             bad = data_integrity.invalid_daily_rows(raw)
             if not bad.is_empty():
-                issues = data_integrity.inspect_invalid_history(root, daily_dirname(asset_type), files, bad)
+                issues = data_integrity.inspect_invalid_history(root, daily_dirname(asset_type), window_files, bad)
                 daily_health.record_issues(root, issues)
                 if issues:
                     first = issues[0]
@@ -1745,17 +1896,20 @@ def recompute_daily_symbols(
                         "已加入自检报告，请到 数据→自检/修补 处理后重试"
                     )
                 raise ValueError("原始日K未通过校验或在检查期间发生变化，请重新自检或完成当日日K同步后重试，未发布指标")
-            enriched = compute_enriched(
+            enriched = compute_storage_frame(
                 raw,
                 factors=factors.filter(pl.col("symbol").is_in(batch)) if not factors.is_empty() else factors,
                 instruments=instruments.filter(pl.col("symbol").is_in(batch)) if not instruments.is_empty() else instruments,
                 historical_shares=shares.filter(pl.col("symbol").is_in(batch)) if not shares.is_empty() else shares,
             )
-            output = _select_storage_cols(enriched.filter(pl.col("date") >= start))
+            output = enriched.filter(pl.col("date") >= start)
+            if end is not None:
+                output = output.filter(pl.col("date") <= end)
             if asset_type == "etf":
                 output = etf_adjustment.retain_adjusted_prices(root, output, factors)
             written += repo.replace_enriched_rows(
-                asset_type, output, start=start, symbols=batch, publication=publication, preserve_missing=preserve_missing,
+                asset_type, output, start=start, end=end, symbols=batch,
+                publication=publication, preserve_missing=preserve_missing,
             )
             publication.heartbeat()
             if on_batch_done:
@@ -2046,8 +2200,8 @@ def _run_pipeline_impl(data_dir: Path | None = None,
                 if not historical_shares.is_empty() else historical_shares
             )
 
-            # 计算
-            enriched = compute_enriched(
+            # 计算 (落盘只需要 14 列存储列, 不计算自定义信号/因子)
+            enriched = compute_storage_frame(
                 raw,
                 factors=batch_factors,
                 instruments=batch_inst,

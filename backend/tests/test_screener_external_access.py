@@ -15,7 +15,7 @@ from app.services.screener import ScreenerService
 
 def _service_with_panel(panel: pl.DataFrame) -> ScreenerService:
     svc = ScreenerService(MagicMock(), asset_type="stock")
-    svc._load_enriched_for_date = lambda d: panel  # type: ignore[method-assign]
+    svc._load_enriched_for_date = lambda d, **kw: panel  # type: ignore[method-assign]
     return svc
 
 

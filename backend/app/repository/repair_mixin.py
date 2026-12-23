@@ -176,8 +176,9 @@ class RepairMixin:
     def replace_enriched_rows(
         self, asset_type: str, frame: pl.DataFrame, *, start: date,
         symbols: list[str], publication: EnrichedPublication, preserve_missing: bool = False,
+        end: date | None = None,
     ) -> int:
-        """发布受影响股票从 start 起的基础指标, 保留同分区其他股票。
+        """发布受影响股票 [start, end] 的基础指标, 保留同分区其他股票。
 
         同时处理停牌过滤后消失的旧行, 避免仅 upsert 留下旧的错误状态。
         调用方负责一次逻辑重算的 publication.commit()。
@@ -187,7 +188,7 @@ class RepairMixin:
         if not frame.is_empty():
             dates.update(frame["date"].to_list())
         written = 0
-        for day in sorted(d for d in dates if d >= start):
+        for day in sorted(d for d in dates if d >= start and (end is None or d <= end)):
             part = base / f"date={day}"
             self._validate_repair_path(part)
             paths = sorted(part.glob("*.parquet"))

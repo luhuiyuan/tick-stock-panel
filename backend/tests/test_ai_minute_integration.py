@@ -193,7 +193,7 @@ def test_assistant_selects_etf_and_applies_run_params(monkeypatch, context):
     seen = []
     monkeypatch.setattr(ScreenerService, "latest_date", lambda self: date(2026, 10, 21))
 
-    def load(self, as_of):
+    def load(self, as_of, **kw):
         seen.append(self.asset_type)
         return pl.DataFrame({"symbol": ["510300.SH"], "close": [3.5], "name": ["ETF"]})
 

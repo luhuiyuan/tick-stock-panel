@@ -78,7 +78,7 @@ def get_index_daily(
     if raw.is_empty():
         return {"symbol": symbol, "name": info.get("name"), "index_info": info, "rows": [], "source": "none"}
 
-    enriched = compute_enriched(raw, factors=None, instruments=None)
+    enriched = compute_enriched(raw, factors=None, instruments=None, include_signals=False)
     rows = enriched.filter((pl.col("date") >= start) & (pl.col("date") <= end)).to_dicts()
     return {"symbol": symbol, "name": info.get("name"), "index_info": info, "rows": rows, "source": "live"}
 

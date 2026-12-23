@@ -95,7 +95,7 @@ def harness(tmp_path, monkeypatch):
         return pl.DataFrame()
 
     monkeypatch.setattr(kline_sync, "sync_daily_batch", _fake_sync_daily_batch)
-    monkeypatch.setattr(index_sync, "compute_enriched", lambda df, factors=None, instruments=None: df)
+    monkeypatch.setattr(index_sync, "compute_storage_frame", lambda df, **kwargs: df)
     monkeypatch.setattr(index_sync, "resolve_limit", lambda capset, cap, **kw: SimpleNamespace(batch=100, rpm=600))
     monkeypatch.setattr(index_sync, "min_batch", lambda size, limit: 50)
     monkeypatch.setattr(index_sync, "sleep_between_batches", lambda i, rpm: None)

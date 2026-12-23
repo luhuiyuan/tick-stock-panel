@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -25,7 +26,23 @@ logger = logging.getLogger(__name__)
 # 常用指标 (MA5/10/20、BOLL(20)、量比等) 的近似最小暖机窗口。
 # 用于没有精确回看需求的场景 (自定义 SQL 筛选、盘后管道) 的数据充足性提示 (#303);
 # 策略运行用 engine.required_history_bars 的精确值。
+def _strategy_signal_needed(engine, strategy_ids, overrides_map) -> set[str] | None:
+    """策略引用的自定义信号列集合; 引擎缺失或接口不完整时返回 None (全量兼容)。"""
+    if engine is None or not hasattr(engine, "has") or not hasattr(engine, "get"):
+        return None
+    from app.services.timeframe_data import collect_custom_signal_columns
+
+    try:
+        return collect_custom_signal_columns(engine, strategy_ids, overrides_map)
+    except Exception:  # noqa: BLE001 — 收集失败退回全量, 不影响执行
+        logger.debug("collect_custom_signal_columns failed; fallback to full signals", exc_info=True)
+        return None
+
+
 MIN_INDICATOR_WARMUP_DAYS = 30
+
+# SQL 条件里引用的信号列 (signal_* / csg_*)
+_SIGNAL_COLUMN_RE = re.compile(r"\b(?:signal|csg)_[A-Za-z0-9_]+\b")
 
 
 def enriched_history_days(data_dir, asset_type: str = "stock", as_of: date | None = None) -> int:
@@ -157,7 +174,7 @@ class ScreenerService:
         if root is not None:
             assert_usable(root, self.asset_type, end=end, enriched_only=enriched_only)
 
-    def _load_enriched_for_date(self, target_date: date) -> pl.DataFrame:
+    def _load_enriched_for_date(self, target_date: date, *, needed: set[str] | None = None) -> pl.DataFrame:
         """从 enriched parquet 读取指定日期的基础数据并即时计算完整指标+信号。
 
         enriched parquet 仅存 14 列。读取后需要即时计算 ma/ema/macd/kdj/rsi/boll/momentum/signal 等列。
@@ -196,7 +213,7 @@ class ScreenerService:
             return df
 
         # 即时计算指标: 需要加载历史窗口作 warmup
-        df_full = self._compute_enriched_full(df, target_date)
+        df_full = self._compute_enriched_full(df, target_date, needed=needed)
         return df_full
 
     def load_prior_consecutive(self, as_of: date, consec_col: str) -> pl.DataFrame:
@@ -262,12 +279,16 @@ class ScreenerService:
         days.sort(reverse=True)
         return days[:limit]
 
-    def _compute_enriched_full(self, df_target: pl.DataFrame, target_date: date) -> pl.DataFrame:
+    def _compute_enriched_full(
+        self, df_target: pl.DataFrame, target_date: date, *, needed: set[str] | None = None,
+    ) -> pl.DataFrame:
         """从 14 列基础数据即时计算完整 enriched (含全部指标和信号)。
 
         读取历史数据作为指标计算的 warmup, 计算完成后只返回目标日期的行。
+        needed: 只注入这些信号列 (None 为全量, 保持兼容)。
         """
         from app.indicators.pipeline import (
+            _expand_limit_needed,
             compute_indicators,
             compute_limit_signals,
             compute_signals,
@@ -302,7 +323,7 @@ class ScreenerService:
 
         # 计算指标
         df_full = compute_indicators(df_hist)
-        df_full = compute_signals(df_full)
+        df_full = compute_signals(df_full, needed=needed)
 
         # 计算涨跌停信号 (需要 instruments; 涨停为股票专有, ETF 跳过)
         instruments = self.repo.get_instruments_asset(self.asset_type)
@@ -310,6 +331,7 @@ class ScreenerService:
             df_full = compute_limit_signals(
                 df_full,
                 instruments,
+                needed=_expand_limit_needed(needed),
                 historical_shares=self.repo.get_historical_shares(),
             )
 
@@ -318,11 +340,15 @@ class ScreenerService:
 
         return _join_instruments(df_result, instruments)
 
-    def _load_enriched_history(self, target_date: date, lookback_days: int, *, include_target: bool = True) -> pl.DataFrame:
+    def _load_enriched_history(
+        self, target_date: date, lookback_days: int, *, include_target: bool = True,
+        needed: set[str] | None = None,
+    ) -> pl.DataFrame:
         """读取目标日期之前的基础行情数据, 供历史窗口策略使用。
 
         优先从 repo 内存缓存获取 (启动时已预计算), 命中时 0ms。
         缓存 miss 时走 scan_parquet + compute_indicators 慢路径。
+        needed: 只注入这些信号列 (None 为全量, 保持兼容)。
         """
         self._assert_integrity(target_date, enriched_only=True)
         # 优先级 1: repo 级预计算缓存 (启动时 _refresh_enriched 已计算完整历史; 仅 stock)
@@ -343,7 +369,8 @@ class ScreenerService:
                 return cached
 
         # 优先级 2: 进程级 history_cache (之前的 TTL 缓存)
-        cache_key = (self.asset_type, target_date, lookback_days, include_target)
+        needed_key = None if needed is None else frozenset(needed)
+        cache_key = (self.asset_type, target_date, lookback_days, include_target, needed_key)
         now = time.monotonic()
         ttl_cached = _history_cache.get(cache_key)
         if ttl_cached is not None:
@@ -357,6 +384,7 @@ class ScreenerService:
         logger.warning("_load_enriched_history cache miss, computing indicators (%s, %d)...",
                        target_date, lookback_days)
         from app.indicators.pipeline import (
+            _expand_limit_needed,
             compute_indicators,
             compute_limit_signals,
             compute_signals,
@@ -389,13 +417,14 @@ class ScreenerService:
             return pl.DataFrame()
 
         df_full = compute_indicators(df_hist)
-        df_full = compute_signals(df_full)
+        df_full = compute_signals(df_full, needed=needed)
 
         instruments = self.repo.get_instruments_asset(self.asset_type)
         if self.asset_type == "stock" and instruments is not None and not instruments.is_empty():
             df_full = compute_limit_signals(
                 df_full,
                 instruments,
+                needed=_expand_limit_needed(needed),
                 historical_shares=self.repo.get_historical_shares(),
             )
 
@@ -456,8 +485,11 @@ class ScreenerService:
         if not conditions:
             return ScreenerResult(as_of=as_of, strategy=None)
 
-        # 从即时计算获取完整 enriched 数据
-        df = self._load_enriched_for_date(as_of)
+        # 只注入 SQL 条件引用的信号 + 前端固定展示信号 (其余 800+ 自定义信号不计算)
+        from app.strategy.custom_signals import DISPLAY_SIGNAL_COLUMNS
+
+        needed = set(_SIGNAL_COLUMN_RE.findall(" ".join(conditions))) | set(DISPLAY_SIGNAL_COLUMNS)
+        df = self._load_enriched_for_date(as_of, needed=needed)
         if df.is_empty():
             return ScreenerResult(as_of=as_of, strategy=None)
 
@@ -531,6 +563,8 @@ class ScreenerService:
             resample_daily_bars,
         )
         timeframe = normalize_timeframe(timeframe)
+        # 策略实际引用的信号列 (engine 缺失/不完整时 None → 保持全量兼容)
+        strategy_needed = _strategy_signal_needed(engine, strategy_ids, overrides_map)
         if timeframe in RESAMPLED_TIMEFRAMES:
             from app.indicators.pipeline import compute_indicators, compute_signals
 
@@ -540,7 +574,7 @@ class ScreenerService:
                 overrides_map=overrides_map,
             ) if engine is not None else 1
             daily_bars = required_daily_bars(timeframe, history_bars)
-            daily_history = self._load_enriched_history(as_of, daily_bars)
+            daily_history = self._load_enriched_history(as_of, daily_bars, needed=strategy_needed)
             weekly = resample_daily_bars(daily_history, timeframe) if not daily_history.is_empty() else pl.DataFrame()
             if not weekly.is_empty():
                 weekly = compute_indicators(weekly)
@@ -566,7 +600,7 @@ class ScreenerService:
                 data_generation=data_generation,
             )
         if current is None:
-            current = self._load_enriched_for_date(as_of)
+            current = self._load_enriched_for_date(as_of, needed=strategy_needed)
         if timeframe == "1m":
             # 分钟策略数据源是本地当日分钟K分区 (单分区文件直读), 与日线
             # enriched 历史窗口无关, 不走 required_history_bars 日线路径。
@@ -577,7 +611,9 @@ class ScreenerService:
             if engine is not None:
                 daily_bars = engine.minute_daily_history_bars(strategy_ids)
                 if daily_bars > 0:
-                    daily_history = self._load_enriched_history(as_of, daily_bars)
+                    daily_history = self._load_enriched_history(
+                        as_of, daily_bars, needed=strategy_needed,
+                    )
             return StrategyDataContext(
                 asset_type=self.asset_type,
                 timeframe=timeframe,
@@ -595,7 +631,7 @@ class ScreenerService:
         )
         history = None
         if history_bars > 1:
-            history = self._load_enriched_history(as_of, history_bars)
+            history = self._load_enriched_history(as_of, history_bars, needed=strategy_needed)
         from app.services.timeframe_data import (
             attach_higher_timeframe_features,
             strategies_need_higher_timeframe,

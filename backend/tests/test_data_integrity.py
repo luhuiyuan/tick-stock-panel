@@ -575,11 +575,45 @@ def test_boot_check_launches_repair_within_window(tmp_path, monkeypatch):
     _write_daily_partition(data_dir, "kline_daily", probe, _ts_ms(probe, time(11, 58)))
     _write_daily_partition(data_dir, "kline_daily", real_today, _ts_ms(real_today, time(10, 0)))
 
+    monkeypatch.setattr(data_integrity, "_trading_session_now", lambda *_a: False)
     state = SimpleNamespace(
         repo=SimpleNamespace(store=SimpleNamespace(data_dir=data_dir)),
     )
     data_integrity.boot_integrity_check(state)
     assert launched == [probe]
+
+
+def test_boot_check_defers_repair_to_after_close_in_trading_session(tmp_path, monkeypatch):
+    """交易时段发现坏数据不立即暂停实时行情, 排队到 15:00 收盘后执行。"""
+    from types import SimpleNamespace
+
+    from app.services import data_integrity
+
+    launched = []
+    scheduled = []
+    monkeypatch.setattr(
+        data_integrity, "launch_integrity_repair",
+        lambda state, day, reason, symbols=None: (launched.append(day) or ("job-x", True)),
+    )
+    monkeypatch.setattr(data_integrity, "_trading_session_now", lambda *_a: True)
+    monkeypatch.setattr(data_integrity, "_seconds_until_repair_window", lambda *_a: 3600.0)
+    monkeypatch.setattr(
+        data_integrity, "_schedule_boot_repair",
+        lambda state, delay: scheduled.append(delay),
+    )
+
+    real_today = datetime.now(CN_TZ).date()
+    probe = _recent_trading_day_before(real_today)
+    data_dir = tmp_path / "boot-defer"
+    _write_daily_partition(data_dir, "kline_daily", probe, _ts_ms(probe, time(11, 58)))
+    _write_daily_partition(data_dir, "kline_daily", real_today, _ts_ms(real_today, time(10, 0)))
+
+    state = SimpleNamespace(
+        repo=SimpleNamespace(store=SimpleNamespace(data_dir=data_dir)),
+    )
+    data_integrity.boot_integrity_check(state)
+    assert launched == []
+    assert scheduled == [3600.0]
 
 
 # ── 管道自愈端到端 (钩子3, 离线集成) ────────────────────────────────

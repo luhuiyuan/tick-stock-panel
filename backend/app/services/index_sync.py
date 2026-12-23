@@ -19,7 +19,7 @@ import polars as pl
 
 from app.data_providers.capability_set import Cap, CapabilitySet
 from app.data_providers.rate_limits import chunked, min_batch, resolve_limit, sleep_between_batches
-from app.indicators.pipeline import compute_enriched
+from app.indicators.pipeline import compute_storage_frame
 from app.market_time import CN_TZ, cn_now
 from app.parquet import parquet_glob, scan_daily_parquet
 from app.repository import KlineRepository
@@ -407,7 +407,7 @@ def sync_and_persist_index_daily(
 
     def _persist_index_frame(raw: pl.DataFrame) -> int:
         repo.append_index_daily(raw)
-        repo.append_index_enriched(compute_enriched(raw, factors=None, instruments=None))
+        repo.append_index_enriched(compute_storage_frame(raw, factors=None, instruments=None))
         return raw.height
 
     folder = repo.store.data_dir / "kline_index_daily"
@@ -571,7 +571,7 @@ def _publish_etf_history(
     if not factors.is_empty():
         factors = factors.filter(pl.col("symbol").is_in(symbols))
     # ETF 不套用个股涨跌停、连板和股本规则。
-    enriched = compute_enriched(hist, factors=factors, instruments=None)
+    enriched = compute_storage_frame(hist, factors=factors, instruments=None)
     repo.append_etf_enriched(etf_adjustment.retain_adjusted_prices(repo.store.data_dir, enriched, factors))
 
 

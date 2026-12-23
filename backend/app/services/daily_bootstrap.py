@@ -83,7 +83,16 @@ def _ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end
             factors = factors.filter(pl.col("symbol") == symbol)
             repo.refresh_view("adj_factor_etf", parquet_glob(root / "adj_factor_etf"))
     instruments = repo.get_instruments() if asset_type == "stock" else None
-    enriched = compute_enriched(raw, factors=factors, instruments=instruments)
+    # 只注入展示用内置信号 + 存储列所需的涨跌停/连板输出 (不计算全部 800+ 自定义信号)
+    from app.indicators.pipeline import _STORAGE_LIMIT_OUTPUTS
+    from app.strategy.custom_signals import DISPLAY_SIGNAL_COLUMNS
+
+    enriched = compute_enriched(
+        raw,
+        factors=factors,
+        instruments=instruments,
+        needed=set(DISPLAY_SIGNAL_COLUMNS) | set(_STORAGE_LIMIT_OUTPUTS),
+    )
     if enriched.is_empty():
         return enriched
     if source != kline_sync.preferences.data_source_stamp():

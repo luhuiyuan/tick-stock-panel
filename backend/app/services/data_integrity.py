@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -614,21 +615,30 @@ def launch_integrity_repair(
             return {"integrity_report": report}
 
     def _execute() -> None:
+        failed = False
         try:
             if not try_acquire_run_slot(job_id):
                 job_store.fail(job_id, "已有数据任务在运行(或上一次任务卡死未结束),请稍后再试")
+                failed = True
                 return
             result = run_with_capacity(job_id, _run)
             if isinstance(result, dict) and "error" in result:
                 job_store.fail(job_id, str(result["error"]))
+                failed = True
             else:
                 job_store.succeed(job_id, result)
         except JobCancelledError:
+            failed = True
             pass  # 已由 terminate() 标记失败
         except Exception as e:  # noqa: BLE001
+            failed = True
             logger.exception("integrity repair failed: job_id=%s", job_id)
             job_store.fail(job_id, str(e))
         finally:
+            if failed:
+                # 中止/失败后立刻刷新退避, 避免数据源故障时反复空转重试
+                with contextlib.suppress(Exception):
+                    _record_repair_attempt(repo.store.data_dir, start_date)
             release_run_slot(job_id)
             with contextlib.suppress(Exception):
                 from app.api.data import invalidate_storage_cache
@@ -651,11 +661,54 @@ def launch_integrity_repair(
     return job_id, True
 
 
+# ── 自动修复时段 (避免盘中暂停实时行情) ───────────────────────────────
+# 启动自检发现坏数据时若处于交易时段, 排队到 15:00 收盘后执行;
+# 用户盘中手动开启实时行情触发的 realtime_gate 仍允许这一次盘中修。
+_REPAIR_MARKET_CLOSE = dt_time(15, 0)
+_REPAIR_SESSION_START = dt_time(9, 15)
+_REPAIR_CLOSE_BUFFER_S = 5.0
+_BOOT_REPAIR_LOCK = threading.Lock()
+_BOOT_REPAIR_TIMER: threading.Timer | None = None
+
+
+def _trading_session_now(now: datetime | None = None) -> bool:
+    """当前是否处于交易时段 (工作日 9:15-15:00; 未知日历按工作日近似)。"""
+    now = now or datetime.now(CN_TZ)
+    if now.weekday() >= 5:
+        return False
+    verdict = trading_day.is_trading_day(now.date())
+    if verdict is False:
+        return False
+    return _REPAIR_SESSION_START <= now.time() < _REPAIR_MARKET_CLOSE
+
+
+def _seconds_until_repair_window(now: datetime | None = None) -> float:
+    """距离可执行自动修复的等待秒数; 非交易时段返回 0。"""
+    now = now or datetime.now(CN_TZ)
+    if not _trading_session_now(now):
+        return 0.0
+    close = datetime.combine(now.date(), _REPAIR_MARKET_CLOSE, tzinfo=CN_TZ)
+    return max(0.0, (close - now).total_seconds() + _REPAIR_CLOSE_BUFFER_S)
+
+
+def _schedule_boot_repair(app_state, delay_s: float) -> None:
+    """收盘后重新执行启动自检 (到点仍会重新校验坏日/退避状态)。"""
+    global _BOOT_REPAIR_TIMER
+    with _BOOT_REPAIR_LOCK:
+        if _BOOT_REPAIR_TIMER is not None and _BOOT_REPAIR_TIMER.is_alive():
+            return
+        timer = threading.Timer(delay_s, boot_integrity_check, args=(app_state,))
+        timer.daemon = True
+        _BOOT_REPAIR_TIMER = timer
+        timer.start()
+
+
 def boot_integrity_check(app_state) -> None:
     """启动自检 (后台线程调用): 发现窗口内的坏数据自动创建修复任务。
 
     分钟K缺口无需单独处理 — 修复管道 Step 2.5 在 minute_sync_enabled 时
     以 start=max(datetime) 增量补洞, 天然覆盖停机缺口。
+    交易时段只排队到收盘后执行, 避免盘中暂停实时行情。
     """
     repo = getattr(app_state, "repo", None)
     if repo is None:
@@ -675,6 +728,14 @@ def boot_integrity_check(app_state) -> None:
             "integrity: 最早坏日 %s 超出自动修复窗口(%d 天), 请在数据页手动执行数据修正",
             earliest, AUTO_REPAIR_MAX_LAG_DAYS,
         )
+        return
+    delay = _seconds_until_repair_window()
+    if delay > 0:
+        logger.warning(
+            "integrity: 当前处于交易时段, 自动修复排队至收盘后执行 (%.0f 秒后)", delay,
+        )
+        with contextlib.suppress(Exception):
+            _schedule_boot_repair(app_state, delay)
         return
     with contextlib.suppress(Exception):
         launch_integrity_repair(

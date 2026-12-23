@@ -68,7 +68,7 @@ class DailyQueryMixin:
             # 扫描14列 parquet
             df = self._scan_daily_symbol(symbol, warmup_start, end, None)
             if not df.is_empty():
-                df = self._compute_enriched_range(df)
+                df = self._compute_enriched_range(df, columns=columns)
         # 尝试用缓存数据覆盖最新日 (盘中更准确)
         cached, cache_date = self.get_enriched_latest(symbols=[symbol], end=end, refresh=refresh_latest)
         df = self._overlay_latest_daily(df, cached, cache_date, symbol, start, end)
@@ -121,7 +121,7 @@ class DailyQueryMixin:
             else:
                 # 窄表不存异动信号。冷缓存按个股详情的预热窗口批量计算，保留用户信号定义。
                 raw = self._scan_daily_batch(symbols, start - timedelta(days=150), end, None)
-                df = self._compute_enriched_range(raw)
+                df = self._compute_enriched_range(raw, columns=columns)
                 if not df.is_empty():
                     df = df.filter(pl.col("date").is_between(start, end))
 
@@ -272,9 +272,14 @@ class DailyQueryMixin:
             return self.get_etf_daily(symbol, start, end, columns)
         return pl.DataFrame()
 
-    def _compute_enriched_range(self, df: pl.DataFrame) -> pl.DataFrame:
-        """对14列enriched数据即时计算完整指标+信号。输入应含足够预热行数。"""
+    def _compute_enriched_range(self, df: pl.DataFrame, *, columns: list[str] | None = None) -> pl.DataFrame:
+        """对14列enriched数据即时计算完整指标+信号。输入应含足够预热行数。
+
+        columns 明确给出且不含任何 signal_/csg_ 列时跳过自定义信号与因子注入
+        (只算指标); 未给出 columns 时保持全量语义。
+        """
         from app.indicators.pipeline import (
+            _expand_limit_needed,
             compute_indicators,
             compute_limit_signals,
             compute_signals,
@@ -286,15 +291,36 @@ class DailyQueryMixin:
         df = filter_halt_days(df)
         if df.is_empty() or df.height < 2:
             return df
+        needed: set[str] | None = None
+        include_signals = True
+        if columns:
+            signal_cols = {c for c in columns if c.startswith(("signal_", "csg_"))}
+            if not signal_cols:
+                include_signals = False
+            else:
+                needed = signal_cols
         try:
             df = compute_indicators(df)
-            df = compute_signals(df)
-            instruments = self.get_instruments()
-            df = compute_limit_signals(
-                df,
-                instruments,
-                historical_shares=self.get_historical_shares(),
-            )
+            if include_signals:
+                df = compute_signals(df, needed=needed)
+                instruments = self.get_instruments()
+                df = compute_limit_signals(
+                    df,
+                    instruments,
+                    needed=_expand_limit_needed(needed),
+                    historical_shares=self.get_historical_shares(),
+                )
+            else:
+                # 只需要指标/判定价: 不注入自定义信号, 仍产出涨跌停判定价与连板
+                from app.indicators.pipeline import _STORAGE_LIMIT_OUTPUTS
+
+                df = compute_limit_signals(
+                    df,
+                    self.get_instruments(),
+                    needed=set(_STORAGE_LIMIT_OUTPUTS),
+                    historical_shares=self.get_historical_shares(),
+                    include_custom_signals=False,
+                )
         except Exception as e:  # noqa: BLE001
             logger.warning("on-demand compute failed: %s", e)
         return df

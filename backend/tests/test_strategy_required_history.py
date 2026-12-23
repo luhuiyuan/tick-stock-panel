@@ -98,7 +98,7 @@ def test_build_strategy_context_loads_history_for_param_lookback(tmp_path, monke
 
     captured: dict[str, int] = {}
 
-    def fake_load(target_date: date, lookback_days: int) -> pl.DataFrame:
+    def fake_load(target_date: date, lookback_days: int, **kwargs) -> pl.DataFrame:
         captured["lookback_days"] = lookback_days
         return pl.DataFrame({"symbol": ["A"], "date": [target_date]})
 
