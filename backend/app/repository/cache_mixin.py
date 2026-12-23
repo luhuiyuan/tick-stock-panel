@@ -6,7 +6,7 @@ import threading
 import time
 from bisect import bisect_right
 from collections import OrderedDict
-from datetime import date
+from datetime import date, time as dt_time
 from pathlib import Path
 
 import polars as pl
@@ -15,7 +15,7 @@ from app.enriched_generation import (
     EnrichedGenerationUnavailableError,
     enriched_publication_incomplete,
 )
-from app.market_time import cn_today
+from app.market_time import cn_now, cn_today
 from app.parquet import scan_enriched_parquet
 from app.polars_guard import guarded_collect
 from app.repository.storage import (
@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 # 历史切片缓存的短临界区锁 (只保护字典增删, 不包含任何计算)。
 _HISTORY_SLICE_LOCK = threading.Lock()
+# 收盘集合竞价与实时落盘收尾后, 今日分区视为已定稿, 可纳入历史缓存。
+_HISTORY_TODAY_CLOSED_AFTER = dt_time(15, 5)
 
 
 def _history_cache_signal_needed(data_dir: Path) -> set[str]:
@@ -105,6 +107,16 @@ class CacheMixin:
 
         logger.info("cache refresh done (%.2fs)", time.perf_counter() - started)
 
+    def _enriched_cache_built(self) -> bool:
+        """历史缓存、今日快照与实时聚合是否都已建成 (不看预热标志)。"""
+        cache = self._enriched_cache
+        history = self._enriched_history_cache
+        return (
+            cache is not None and not cache.is_empty()
+            and history is not None and not history.is_empty()
+            and self._live_agg_cache is not None
+        )
+
     def start_enriched_warmup(self, *, retry_after: float = 0.0) -> None:
         """启动后台 daemon 线程预热 enriched 缓存 (compute_indicators)。
 
@@ -113,6 +125,9 @@ class CacheMixin:
         预热走 _warmup_enriched: 世代漂移导致丢弃时有界重建 (GH #480),
         同步/懒加载路径仍走单次 _refresh_enriched, 不阻塞 HTTP。
         """
+        if self._enriched_cache_built():
+            logger.info("enriched 预热跳过: 缓存已由其他路径建成")
+            return
         with self._warmup_lock:
             if self._enriched_warming:
                 return
@@ -196,15 +211,20 @@ class CacheMixin:
         self._index_enriched_cache = None
         self._index_enriched_cache_date = None
 
-    def _refresh_enriched(self) -> bool:
+    def _refresh_enriched(self, *, skip_if_built: bool = False) -> bool:
         """刷新 enriched 内存缓存。返回 True 表示因数据换代被丢弃、可重试。
 
         返回 False 覆盖两种情形: 成功建成, 或非换代失败 (不重试, 保持降级)。
         现有调用方均不读返回值, 行为不变; 仅后台 warmup 线程用返回值做有界重建。
+        skip_if_built: 懒加载/预热路径在拿到 exclusive 槽位后若发现缓存已被
+        其他线程建成则直接跳过 (手动刷新保持默认 False, 仍强制重建)。
         """
         from app.services.heavy_job_limiter import shared_heavy_job_limiter
 
         with shared_heavy_job_limiter.slot("exclusive"):
+            if skip_if_built and self._enriched_cache_built():
+                logger.info("enriched 刷新跳过: 缓存已由其他路径建成")
+                return False
             try:
                 self._refresh_enriched_impl()
             except EnrichedGenerationUnavailableError as e:
@@ -222,11 +242,16 @@ class CacheMixin:
         撞车概率高; 丢弃后不重建会把缓存长期留冷, K 线接口逐请求现算指标
         (GH #480)。每轮重新捕获世代、各自仍 fail-closed; 发布未完成时短暂
         等待再试; 超过上限则放弃并保持冷缓存降级 (非无限重读)。
+        若同步懒加载路径已建成缓存, 预热线程在等待槽位前/后都会跳过,
+        避免同一启动内叠加两次全量重建。
         """
         for attempt in range(_ENRICHED_WARMUP_MAX_ATTEMPTS):
+            if self._enriched_cache_built():
+                logger.info("enriched 预热跳过: 缓存已由其他路径建成")
+                return
             if attempt and enriched_publication_incomplete(self.store.data_dir, "stock"):
                 time.sleep(_ENRICHED_WARMUP_PUBLISH_WAIT_SECONDS)
-            if not self._refresh_enriched():
+            if not self._refresh_enriched(skip_if_built=True):
                 return
         logger.warning(
             "enriched 历史缓存预热因持续换代被丢弃, %d 轮后放弃 (保持冷缓存降级)",
@@ -245,7 +270,6 @@ class CacheMixin:
             started = time.perf_counter()
             refresh_day = cn_today()
             refresh_snapshot = self.get_enriched_generation_snapshot("stock")
-            refresh_generation = refresh_snapshot.generation
             logger.info("enriched refresh start")
 
             step = time.perf_counter()
@@ -278,14 +302,17 @@ class CacheMixin:
 
             # Step 2: 读近 300 天 14 列数据 → compute → filter(latest) → 缓存
             # 300 日历天 ≈ 210 交易日, 覆盖 filter_history 最大 lookback(90) + warmup(60)
+            # 历史缓存只取已收盘数据: 盘中今日分区仍在被实时行情覆写, 纳入后每轮的
+            # 世代校验必然失败并被丢弃; 今日快照由 live_agg + 增量计算单独负责。
+            history_end = self._closed_history_end(latest)
             try:
                 from datetime import timedelta
 
                 from app.indicators.pipeline import compute_enriched_history_window
-                start_full = latest - timedelta(days=300)
+                start_full = history_end - timedelta(days=300)
                 lf = (
                     scan_enriched_parquet(self._enriched_glob)
-                    .filter(pl.col("date") >= start_full)
+                    .filter((pl.col("date") >= start_full) & (pl.col("date") <= history_end))
                     .sort(["symbol", "date"])
                 )
                 lf_cols = set(lf.collect_schema().names())
@@ -329,17 +356,42 @@ class CacheMixin:
                                 len(df_full), time.perf_counter() - step)
 
                     # 缓存完整历史 (含指标+必要基础信息) 供 filter_history/backtest 直接复用
-                    if self.get_matrix_data_generation("stock") != refresh_generation:
+                    # 只校验已收盘区间的世代: 盘中写入今日分区只改变 > history_end 的
+                    # range token, through(history_end) 稳定, 不会再每轮被换代丢弃。
+                    history_token = refresh_snapshot.through(history_end)
+                    current_snapshot = self.get_enriched_generation_snapshot("stock")
+                    if current_snapshot.through(history_end) != history_token:
                         raise EnrichedGenerationUnavailableError(
                             "enriched data changed while refreshing its history cache"
                         )
                     self._enriched_history_cache = df_full
                     self._drop_history_slices()
                     self._enriched_history_start = df_full["date"].min()
-                    self._enriched_history_generation = refresh_generation
+                    self._enriched_history_generation = history_token
                     self._enriched_history_snapshot = (df_full, refresh_snapshot)
                     logger.info("enriched 历史缓存: %d rows, %s ~ %s",
-                                len(df_full), self._enriched_history_start, latest)
+                                len(df_full), self._enriched_history_start, history_end)
+
+                    if history_end < latest:
+                        # 盘中: 今日分区不进历史缓存, 由已收盘历史 + live_agg 增量出今日快照
+                        step = time.perf_counter()
+                        logger.info("enriched refresh step start: build live agg")
+                        self._build_live_agg(history_end)
+                        self._live_agg_check_date = refresh_day
+                        logger.info("enriched refresh step done: build live agg (%.2fs)", time.perf_counter() - step)
+                        df_today = self._compute_latest_snapshot(
+                            latest, history_end, df_full, df_latest,
+                        )
+                        self._enriched_cache = df_today
+                        self._enriched_cache_date = latest
+                        repaired_today = self._restore_missing_latest_rows(latest, df_today, df_full)
+                        if len(repaired_today) > len(df_today):
+                            self._enriched_cache = repaired_today
+                            df_today = repaired_today
+                        logger.info("enriched 缓存已计算: %d 只, 日期 %s (历史截至 %s + 今日实时)",
+                                    len(df_today), latest, history_end)
+                        logger.info("enriched refresh done (%.2fs)", time.perf_counter() - started)
+                        return
 
                     # 只取最新一天作为 enriched_cache
                     df_today = df_full.filter(pl.col("date") == latest)
@@ -388,6 +440,64 @@ class CacheMixin:
         except EnrichedGenerationUnavailableError:
             # 换代丢弃上抛给 _refresh_enriched: 后台 warmup 可重试, 同步路径记 warning 降级
             raise
+
+    def _closed_history_end(self, latest: date) -> date:
+        """历史缓存只取已收盘数据: 今日分区在收盘定稿前不纳入。
+
+        盘中实时行情每个 tick 都在覆写今日分区并更换世代, 300 天全量计算需
+        几十秒, 含今日分区的结果在发布校验时必然被判换代而丢弃 (GH #480 的
+        盘中死循环)。只算已收盘区间可稳定建成; 今日快照由 live_agg + 增量
+        计算 (`compute_enriched_today`) 负责。
+        """
+        today = cn_today()
+        if latest < today:
+            return latest
+        if latest == today and cn_now().time() >= _HISTORY_TODAY_CLOSED_AFTER:
+            return latest
+        baseline = self._live_agg_baseline_date(latest)
+        return baseline if baseline < latest else latest
+
+    def _compute_latest_snapshot(
+        self,
+        latest: date,
+        history_end: date,
+        history: pl.DataFrame,
+        raw_latest: pl.DataFrame,
+    ) -> pl.DataFrame:
+        """用已收盘历史的递推状态 + 今日原始分区增量计算今日快照。
+
+        今日分区不进历史缓存, 但其最新快照仍要可读; 失败时退回原始分区 (与旧
+        降级路径同口径), 下一个实时行情 tick 会再覆盖缓存。
+        """
+        try:
+            from app.indicators.pipeline import compute_enriched_today
+
+            live_agg = self._live_agg_cache
+            if live_agg is None or live_agg.is_empty():
+                return raw_latest
+            prev = history.filter(pl.col("date") == history_end)
+            if not prev.is_empty() and "raw_close" in prev.columns:
+                prev_close = prev.select(
+                    "symbol", pl.col("raw_close").alias("prev_close"),
+                )
+                raw_latest = raw_latest.join(prev_close, on="symbol", how="left")
+            instruments = self.get_instruments()
+            computed = compute_enriched_today(
+                live_agg=live_agg,
+                prev_enriched=prev,
+                today_ohlcv=raw_latest,
+                instruments=(
+                    instruments
+                    if instruments is not None and not instruments.is_empty()
+                    else None
+                ),
+            )
+            if computed is None or computed.is_empty():
+                return raw_latest
+            return self._with_instrument_metadata("stock", computed).sort("symbol")
+        except Exception as e:  # noqa: BLE001
+            logger.warning("enriched 今日快照增量计算失败, 使用原始分区: %s", e)
+            return raw_latest
 
     def _restore_missing_latest_rows(
         self,
@@ -920,7 +1030,7 @@ class CacheMixin:
         if self._enriched_cache is None:
             if not refresh or self._enriched_warming:
                 return pl.DataFrame(), None
-            self._refresh_enriched()
+            self._refresh_enriched(skip_if_built=True)
         if self._enriched_cache is None:
             return pl.DataFrame(), self._enriched_cache_date
         frame = self._enriched_cache
@@ -1098,7 +1208,7 @@ class CacheMixin:
                 # 否则请求线程会与预热线程并发重复 300 天全量重算
                 # (同 get_enriched_latest 的守卫语义)。
                 return None
-            self._refresh_enriched()
+            self._refresh_enriched(skip_if_built=True)
         cache = self._enriched_history_cache
         data_dir = getattr(getattr(self, "store", None), "data_dir", None)
         if data_dir is not None:
@@ -1106,21 +1216,30 @@ class CacheMixin:
                 current = self.get_enriched_generation_snapshot("stock")
             except EnrichedGenerationUnavailableError:
                 return None
+            if cache is None or cache.is_empty() or "date" not in cache.columns:
+                return None
+            # 只校验缓存覆盖到的日期: 盘中写入今日分区不改变已收盘区间的 token
+            check_end = min(end, cache["date"].max())
             snapshot = self._enriched_history_snapshot
             if snapshot is not None and snapshot[0] is cache:
-                if snapshot[1].through(end) != current.through(end):
+                if snapshot[1].through(check_end) != current.through(check_end):
                     return None
-            elif self._enriched_history_generation != current.generation:
+            elif self._enriched_history_generation != current.through(check_end):
                 return None
         if cache is None or cache.is_empty() or "date" not in cache.columns:
             return None
 
         cache_min = cache["date"].min()
         cache_max = cache["date"].max()
-        if cache_min > start or cache_max < end:
+        if cache_min > start:
             return None
-
         df = cache
+        if cache_max < end:
+            tail = self._enriched_live_tail(cache_max, end, columns)
+            if tail is None:
+                return None
+            tail = tail.select([c for c in cache.columns if c in tail.columns])
+            df = pl.concat([cache, tail], how="diagonal_relaxed")
         if columns:
             existing = [c for c in columns if c in df.columns]
             if "symbol" not in existing and "symbol" in df.columns:
@@ -1136,6 +1255,45 @@ class CacheMixin:
             df = cache.clear() if df.is_empty() else df.select(existing)
         return df.sort(["symbol", "date"])
 
+    def _enriched_live_tail(
+        self, cache_max: date, end: date, columns: list[str] | None = None,
+    ) -> pl.DataFrame | None:
+        """历史缓存之后、由当日实时快照补齐的尾部行; 无法完整覆盖时返回 None。
+
+        历史缓存只含已收盘数据, 盘中区间查询的 end 可能落在今日实时快照上。
+        只接受「缓存末日恰为 end 的上一交易日, 且快照覆盖必需列」的情形,
+        其余 (缓存过期/缺列) 返回 None 交给调用方走慢路径。
+        """
+        live = self._enriched_cache
+        live_date = self._enriched_cache_date
+        cache = self._enriched_history_cache
+        if live is None or live.is_empty() or "date" not in live.columns:
+            return None
+        if cache is None or cache.is_empty() or live_date is None or end != live_date:
+            return None
+        if end <= cache_max:
+            return None
+        try:
+            from app.services.trading_day import prev_trading_day
+
+            previous = prev_trading_day(end)
+        except Exception:  # noqa: BLE001 — 日历不可用时退回自然日近似
+            previous = None
+        if previous is not None:
+            if previous != cache_max:
+                return None
+        elif (end - cache_max).days > 3:
+            return None
+        tail = live.filter(
+            (pl.col("date") > cache_max) & (pl.col("date") <= end),
+        )
+        if tail.is_empty() or tail["date"].n_unique() != 1 or tail["date"].max() != end:
+            return None
+        required = set(columns) if columns is not None else set(cache.columns)
+        if not required <= set(tail.columns):
+            return None
+        return tail
+
     def get_enriched_history_span(self) -> tuple[date, date] | None:
         """内存 enriched 历史缓存的可用日期区间 (含端点); 不可用/预热中返回 None。
 
@@ -1146,9 +1304,9 @@ class CacheMixin:
         start = self._enriched_history_start
         if cache is None or cache.is_empty() or start is None:
             return None
-        # 历史缓存与最新日缓存同批写入/清空, end 通常即 _enriched_cache_date;
-        # 仅当首次刷新在写 latest 之前中断时缺失, 回退取日期列最大值
-        return start, self._enriched_cache_date or cache["date"].max()
+        # 历史缓存只含已收盘数据: end 取缓存日期列最大值, 不能取 _enriched_cache_date
+        # (盘中它是今日实时快照日期, 晚于历史缓存, 会让区间查询整体落空)。
+        return start, cache["date"].max()
 
     def get_live_agg(self, *, refresh: bool = True) -> pl.DataFrame:
         """返回盘中实时指标预计算聚合表。如无缓存则懒加载。
@@ -1169,7 +1327,7 @@ class CacheMixin:
 
         self._check_share_history_version()
         if self._live_agg_cache is None:
-            self._refresh_enriched()
+            self._refresh_enriched(skip_if_built=True)
         else:
             disk_latest = self._latest_enriched_date_duckdb()
             expected = self._live_agg_baseline_date(disk_latest) if disk_latest is not None else None

@@ -26,7 +26,7 @@ def test_get_enriched_range_returns_none_while_warming():
     repo = _bare_repo()
     refresh_calls: list[int] = []
 
-    def _spy_refresh():
+    def _spy_refresh(*_a, **_k):
         refresh_calls.append(1)
 
     repo._refresh_enriched = _spy_refresh  # type: ignore[method-assign]
@@ -45,7 +45,7 @@ def test_get_enriched_range_rebuilds_when_cold_and_not_warming():
         "date": [date(2026, 1, 1), date(2026, 8, 14)],
     })
 
-    def _fake_refresh():
+    def _fake_refresh(*_a, **_k):
         repo._enriched_history_cache = built
 
     repo._refresh_enriched = _fake_refresh  # type: ignore[method-assign]

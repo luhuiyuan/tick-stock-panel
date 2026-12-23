@@ -24,7 +24,7 @@ def test_warmup_rebuilds_after_generation_discard(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     calls: list[int] = []
 
-    def fake_refresh() -> bool:
+    def fake_refresh(*_a, **_k) -> bool:
         calls.append(1)
         if len(calls) == 1:
             return True  # 换代丢弃, 可重试
@@ -45,7 +45,7 @@ def test_warmup_single_success_no_retry(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     calls: list[int] = []
 
-    def fake_refresh() -> bool:
+    def fake_refresh(*_a, **_k) -> bool:
         calls.append(1)
         return False
 
@@ -62,7 +62,7 @@ def test_warmup_gives_up_after_max_attempts(tmp_path, monkeypatch):
     calls: list[int] = []
     sleeps: list[float] = []
 
-    def fake_refresh() -> bool:
+    def fake_refresh(*_a, **_k) -> bool:
         calls.append(1)
         return True  # 每次都换代丢弃
 
