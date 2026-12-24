@@ -192,6 +192,11 @@ def test_qatdx_success_resets_consecutive_failure_counter(monkeypatch):
 def test_failed_auto_repair_refreshes_backoff(tmp_path, monkeypatch):
     from app.services import integrity_check, pipeline_jobs
 
+    # job_store 是进程级单例, 默认写真实 data/job_store; 隔离到 tmp_path, 避免测试污染
+    monkeypatch.setattr(
+        pipeline_jobs, "job_store",
+        pipeline_jobs.JobStore(store_dir=tmp_path / "job_store"),
+    )
     monkeypatch.setattr(
         integrity_check, "run_check",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("qatdx 熔断")),

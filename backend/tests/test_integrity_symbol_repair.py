@@ -248,7 +248,14 @@ def _fake_app_state(tmp_path) -> SimpleNamespace:
     )
 
 
-def test_backoff_blocks_then_expires(tmp_path):
+def test_backoff_blocks_then_expires(tmp_path, monkeypatch):
+    from app.services import pipeline_jobs
+
+    # 隔离全局 job_store, 避免测试任务写入真实 data/job_store
+    monkeypatch.setattr(
+        pipeline_jobs, "job_store",
+        pipeline_jobs.JobStore(store_dir=tmp_path / "job_store"),
+    )
     day = date(2026, 10, 26)
     assert data_integrity.repair_backoff_remaining_s(tmp_path, day) == 0.0
     data_integrity._record_repair_attempt(tmp_path, day)
