@@ -1,5 +1,7 @@
 from datetime import date
 
+import pytest
+
 from app.services.backtest_job_store import BacktestJobStore
 from app.services.performance_catalog import PerformanceCatalog
 from app.services.performance_strategy_jobs import (
@@ -130,6 +132,74 @@ def test_automatic_strategy_backlog_is_bounded_and_prioritized(tmp_path):
     claimed = store.next_queued()
     assert claimed["config"]["strategy_id"] == "new"
     assert store.get(manual["id"])["state"] == "queued"
+
+
+def _stub_encode(monkeypatch):
+    monkeypatch.setattr("app.backtest.worker.encode_backtest_config", lambda config: {
+        "strategy_id": config.strategy_id,
+        "start": config.start.isoformat(),
+        "end": config.end.isoformat(),
+        "mode": config.mode,
+        "matching": config.matching,
+        "symbols": config.symbols,
+    })
+
+
+def _dispatch_one(tmp_path, monkeypatch, revisions):
+    store = BacktestJobStore(tmp_path)
+    jobs = PerformanceStrategyJobs(store)
+    _stub_encode(monkeypatch)
+    assert jobs.reconcile(
+        [_strategy()],
+        earliest=date(2021, 1, 1),
+        latest=date(2025, 12, 31),
+        data_revisions=revisions,
+    ) == 1
+    return store, jobs, store.next_queued()
+
+
+def test_succeeded_strategy_assessment_can_be_rerun_repeatedly(tmp_path, monkeypatch):
+    revisions = {"daily": "rev-1"}
+    store, jobs, first = _dispatch_one(tmp_path, monkeypatch, revisions)
+    with store.transaction(first["id"]) as data:
+        data.update(state="succeeded")
+
+    rerun = jobs.retry(first["id"], data_revisions=revisions)
+    assert rerun["reused"] is False and rerun["status"] == "queued"
+    assert rerun["job_id"] != first["id"]
+    assert store.get(first["id"])["state"] == "succeeded"
+    rerun_job = store.get(rerun["job_id"])
+    assert ":rerun:" in rerun_job["request_key"]
+    assert rerun_job["config"] == first["config"]
+    assert PerformanceCatalog(store).list_current()[0]["assessment_job_id"] == rerun["job_id"]
+
+    with store.transaction(rerun["job_id"]) as data:
+        data.update(state="succeeded")
+    again = jobs.retry(rerun["job_id"], data_revisions=revisions)
+    assert again["job_id"] not in {first["id"], rerun["job_id"]}
+    assert PerformanceCatalog(store).list_current()[0]["assessment_job_id"] == again["job_id"]
+
+
+def test_failed_strategy_assessment_retry_stays_capped_at_one(tmp_path, monkeypatch):
+    revisions = {"daily": "rev-1"}
+    store, jobs, first = _dispatch_one(tmp_path, monkeypatch, revisions)
+    with store.transaction(first["id"]) as data:
+        data.update(state="failed")
+
+    retried = jobs.retry(first["id"], data_revisions=revisions)
+    retried_job = store.get(retried["job_id"])
+    assert ":retry:" in retried_job["request_key"]
+    with store.transaction(retried["job_id"]) as data:
+        data.update(state="failed")
+    with pytest.raises(ValueError, match="已达到初检重试上限"):
+        jobs.retry(retried["job_id"], data_revisions=revisions)
+
+
+def test_running_strategy_assessment_still_rejects_retry(tmp_path, monkeypatch):
+    revisions = {"daily": "rev-1"}
+    store, jobs, first = _dispatch_one(tmp_path, monkeypatch, revisions)
+    with pytest.raises(ValueError, match="任务正在运行"):
+        jobs.retry(first["id"], data_revisions=revisions)
 
 
 def test_published_strategy_uses_original_rules_and_keeps_previous_report(tmp_path, monkeypatch):
