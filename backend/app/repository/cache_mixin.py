@@ -6,7 +6,7 @@ import threading
 import time
 from bisect import bisect_right
 from collections import OrderedDict
-from datetime import date, time as dt_time
+from datetime import date
 from pathlib import Path
 
 import polars as pl
@@ -15,7 +15,7 @@ from app.enriched_generation import (
     EnrichedGenerationUnavailableError,
     enriched_publication_incomplete,
 )
-from app.market_time import cn_now, cn_today
+from app.market_time import cn_today
 from app.parquet import scan_enriched_parquet
 from app.polars_guard import guarded_collect
 from app.repository.storage import (
@@ -29,8 +29,6 @@ logger = logging.getLogger(__name__)
 
 # 历史切片缓存的短临界区锁 (只保护字典增删, 不包含任何计算)。
 _HISTORY_SLICE_LOCK = threading.Lock()
-# 收盘集合竞价与实时落盘收尾后, 今日分区视为已定稿, 可纳入历史缓存。
-_HISTORY_TODAY_CLOSED_AFTER = dt_time(15, 5)
 
 
 def _history_cache_signal_needed(data_dir: Path) -> set[str]:
@@ -195,6 +193,7 @@ class CacheMixin:
         self._enriched_history_start = None
         self._enriched_history_generation = None
         self._enriched_history_snapshot = None
+        self._enriched_history_instruments_sig = None
         self._live_agg_cache = None
         self._live_agg_cache_date = None
         self._live_agg_check_date = None
@@ -300,80 +299,107 @@ class CacheMixin:
                 logger.info("enriched refresh skipped: latest parquet empty (%.2fs)", time.perf_counter() - started)
                 return
 
-            # Step 2: 读近 300 天 14 列数据 → compute → filter(latest) → 缓存
+            # Step 2: 历史缓存只含已收盘区间 (截至上一交易日) + 今日快照单独增量
             # 300 日历天 ≈ 210 交易日, 覆盖 filter_history 最大 lookback(90) + warmup(60)
-            # 历史缓存只取已收盘数据: 盘中今日分区仍在被实时行情覆写, 纳入后每轮的
-            # 世代校验必然失败并被丢弃; 今日快照由 live_agg + 增量计算单独负责。
             history_end = self._closed_history_end(latest)
             try:
                 from datetime import timedelta
 
                 from app.indicators.pipeline import compute_enriched_history_window
+
                 start_full = history_end - timedelta(days=300)
-                lf = (
-                    scan_enriched_parquet(self._enriched_glob)
-                    .filter((pl.col("date") >= start_full) & (pl.col("date") <= history_end))
-                    .sort(["symbol", "date"])
-                )
-                lf_cols = set(lf.collect_schema().names())
-                # 换手率/连板是存储列: 必须随行透传, 无 instruments 无从重算时
-                # 历史帧仍可用 (有 instruments 时由 compute_limit_signals 重算);
-                # 按扫描 schema 筛选而非仅看最新日分区, 避免最新日缺列拖累历史分区 (#622)
-                read_cols = [c for c in ["symbol", "date", "open", "high", "low", "close",
-                                         "volume", "amount", "quote_ts", "raw_close", "raw_high", "raw_low",
-                                         "turnover_rate", "consecutive_limit_ups", "consecutive_limit_downs"]
-                             if c in lf_cols]
+                needed = _history_cache_signal_needed(self.store.data_dir)
+                history_token = refresh_snapshot.through(history_end)
 
-                step = time.perf_counter()
-                logger.info("enriched refresh step start: collect history from %s", start_full)
-                df_hist = guarded_collect(lf.select(read_cols), priority="background")
-                logger.info("enriched refresh step done: collect history rows=%d (%.2fs)", len(df_hist), time.perf_counter() - step)
-                if not df_hist.is_empty():
-                    # clear_cache() 会连 instruments 一起清掉, 而本方法也会被懒加载路径
-                    # 直接触发 (不经 refresh_cache): 必须先加载, 否则历史帧缺涨停价/
-                    # 连板/换手率等列, 引用方报缺列或静默返回空。
-                    if self._instruments_cache is None:
-                        self._refresh_instruments()
-                    instruments = self._instruments_cache if self._instruments_cache is not None else pl.DataFrame()
+                # 历史复用判定需要 instruments 指纹 (懒加载路径不经 refresh_cache)
+                if self._instruments_cache is None:
+                    self._refresh_instruments()
+                instruments = self._instruments_cache if self._instruments_cache is not None else pl.DataFrame()
+                instruments_sig = self._instruments_signature(instruments)
 
-                    # 分批计算并关联元数据, 保留完整历史, 限制宽表临时副本。
-                    step = time.perf_counter()
-                    logger.info("enriched refresh step start: compute window (batched)")
-                    df_full = compute_enriched_history_window(
-                        df_hist,
-                        self.store.data_dir,
-                        instruments=instruments,
-                        historical_shares=(
-                            self.get_historical_shares()
-                            if instruments is not None and not instruments.is_empty()
-                            else None
-                        ),
-                        include_instrument_metadata=True,
-                        needed=_history_cache_signal_needed(self.store.data_dir),
+                df_full: pl.DataFrame | None = None
+                cached_full = self._enriched_history_cache
+                if (
+                    cached_full is not None
+                    and not cached_full.is_empty()
+                    and "date" in cached_full.columns
+                    and cached_full["date"].max() == history_end
+                    and self._enriched_history_generation == history_token
+                    and instruments_sig is not None
+                    and self._enriched_history_instruments_sig == instruments_sig
+                ):
+                    # 已收盘区间世代未变 (盘后重写今日分区只改变 > history_end 的 range token):
+                    # 直接复用宽表, 只重建轻量今日快照, 不再整轮重算 105 万行。
+                    # 信号/策略配置变更会走 refresh_definition_runtime → clear_cache,
+                    # 缓存被清空自然不会复用; 故无需逐列比对 needed。
+                    logger.info(
+                        "enriched 历史缓存复用: %d rows, %s ~ %s",
+                        len(cached_full), self._enriched_history_start, history_end,
                     )
-                    del df_hist
-                    logger.info("enriched refresh step done: compute window rows=%d (%.2fs)",
-                                len(df_full), time.perf_counter() - step)
-
-                    # 缓存完整历史 (含指标+必要基础信息) 供 filter_history/backtest 直接复用
-                    # 只校验已收盘区间的世代: 盘中写入今日分区只改变 > history_end 的
-                    # range token, through(history_end) 稳定, 不会再每轮被换代丢弃。
-                    history_token = refresh_snapshot.through(history_end)
-                    current_snapshot = self.get_enriched_generation_snapshot("stock")
-                    if current_snapshot.through(history_end) != history_token:
-                        raise EnrichedGenerationUnavailableError(
-                            "enriched data changed while refreshing its history cache"
-                        )
-                    self._enriched_history_cache = df_full
-                    self._drop_history_slices()
-                    self._enriched_history_start = df_full["date"].min()
-                    self._enriched_history_generation = history_token
+                    df_full = cached_full
                     self._enriched_history_snapshot = (df_full, refresh_snapshot)
-                    logger.info("enriched 历史缓存: %d rows, %s ~ %s",
-                                len(df_full), self._enriched_history_start, history_end)
+                else:
+                    lf = (
+                        scan_enriched_parquet(self._enriched_glob)
+                        .filter((pl.col("date") >= start_full) & (pl.col("date") <= history_end))
+                        .sort(["symbol", "date"])
+                    )
+                    lf_cols = set(lf.collect_schema().names())
+                    # 换手率/连板是存储列: 必须随行透传, 无 instruments 无从重算时
+                    # 历史帧仍可用 (有 instruments 时由 compute_limit_signals 重算);
+                    # 按扫描 schema 筛选而非仅看最新日分区, 避免最新日缺列拖累历史分区 (#622)
+                    read_cols = [c for c in ["symbol", "date", "open", "high", "low", "close",
+                                             "volume", "amount", "quote_ts", "raw_close", "raw_high", "raw_low",
+                                             "turnover_rate", "consecutive_limit_ups", "consecutive_limit_downs"]
+                                 if c in lf_cols]
 
+                    step = time.perf_counter()
+                    logger.info("enriched refresh step start: collect history from %s", start_full)
+                    df_hist = guarded_collect(lf.select(read_cols), priority="background")
+                    logger.info("enriched refresh step done: collect history rows=%d (%.2fs)", len(df_hist), time.perf_counter() - step)
+                    if not df_hist.is_empty():
+                        # clear_cache() 会连 instruments 一起清掉, 而本方法也会被懒加载路径
+                        # 直接触发 (不经 refresh_cache): 必须先加载, 否则历史帧缺涨停价/
+                        # 连板/换手率等列, 引用方报缺列或静默返回空。
+                        # 分批计算并关联元数据, 保留完整历史, 限制宽表临时副本。
+                        step = time.perf_counter()
+                        logger.info("enriched refresh step start: compute window (batched)")
+                        df_full = compute_enriched_history_window(
+                            df_hist,
+                            self.store.data_dir,
+                            instruments=instruments,
+                            historical_shares=(
+                                self.get_historical_shares()
+                                if instruments is not None and not instruments.is_empty()
+                                else None
+                            ),
+                            include_instrument_metadata=True,
+                            needed=needed,
+                        )
+                        del df_hist
+                        logger.info("enriched refresh step done: compute window rows=%d (%.2fs)",
+                                    len(df_full), time.perf_counter() - step)
+
+                        # 缓存完整历史 (含指标+必要基础信息) 供 filter_history/backtest 直接复用
+                        # 只校验已收盘区间的世代: 盘后/盘中写入今日分区只改变 > history_end 的
+                        # range token, through(history_end) 稳定, 不会每轮被换代丢弃。
+                        current_snapshot = self.get_enriched_generation_snapshot("stock")
+                        if current_snapshot.through(history_end) != history_token:
+                            raise EnrichedGenerationUnavailableError(
+                                "enriched data changed while refreshing its history cache"
+                            )
+                        self._enriched_history_cache = df_full
+                        self._drop_history_slices()
+                        self._enriched_history_start = df_full["date"].min()
+                        self._enriched_history_generation = history_token
+                        self._enriched_history_snapshot = (df_full, refresh_snapshot)
+                        self._enriched_history_instruments_sig = instruments_sig
+                        logger.info("enriched 历史缓存: %d rows, %s ~ %s",
+                                    len(df_full), self._enriched_history_start, history_end)
+
+                if df_full is not None:
                     if history_end < latest:
-                        # 盘中: 今日分区不进历史缓存, 由已收盘历史 + live_agg 增量出今日快照
+                        # 今日分区不进历史缓存, 由已收盘历史 + live_agg 增量出今日快照
                         step = time.perf_counter()
                         logger.info("enriched refresh step start: build live agg")
                         self._build_live_agg(history_end)
@@ -416,6 +442,7 @@ class CacheMixin:
                             self._enriched_history_cache = df_full
                             self._drop_history_slices()
                             self._enriched_history_snapshot = (df_full, refresh_snapshot)
+                            self._enriched_history_instruments_sig = instruments_sig
                             self._enriched_cache = repaired_today
                             df_today = repaired_today
                         logger.info("enriched 缓存已计算: %d 只, 日期 %s (即时计算)", len(df_today), latest)
@@ -442,20 +469,33 @@ class CacheMixin:
             raise
 
     def _closed_history_end(self, latest: date) -> date:
-        """历史缓存只取已收盘数据: 今日分区在收盘定稿前不纳入。
+        """历史缓存恒截止到上一交易日: 今日分区永远不进 300 天历史缓存。
 
-        盘中实时行情每个 tick 都在覆写今日分区并更换世代, 300 天全量计算需
-        几十秒, 含今日分区的结果在发布校验时必然被判换代而丢弃 (GH #480 的
-        盘中死循环)。只算已收盘区间可稳定建成; 今日快照由 live_agg + 增量
-        计算 (`compute_enriched_today`) 负责。
+        今日分区不仅在盘中每个 tick 被覆写, 收盘后日终同步/修补/降级重算
+        仍会重写它并更换今日世代。若按 15:05 后视为定稿纳入历史, 盘后的
+        任意写入都会让 300 天全量重建 (数十秒、数 GB 内存) 被判换代丢弃并
+        反复重试 (GH #480 同类死循环, 盘后叠加日终任务直接 OOM)。
+        今日快照统一由 live_agg + 增量计算 (`compute_enriched_today`) 负责,
+        与盘中同一套路径, 历史缓存的世代只随已收盘区间变化。
         """
         today = cn_today()
         if latest < today:
             return latest
-        if latest == today and cn_now().time() >= _HISTORY_TODAY_CLOSED_AFTER:
-            return latest
         baseline = self._live_agg_baseline_date(latest)
         return baseline if baseline < latest else latest
+
+    @staticmethod
+    def _instruments_signature(instruments: pl.DataFrame | None) -> str | None:
+        """维表内容指纹 (行数 + 行哈希和): 维表变更 (涨跌停价等) 时历史缓存需重算。"""
+        if instruments is None:
+            return None
+        try:
+            if instruments.is_empty():
+                return "empty"
+            digest = int(instruments.hash_rows(seed=0).sum())
+            return f"{instruments.height}:{digest}"
+        except Exception:  # noqa: BLE001
+            return None
 
     def _compute_latest_snapshot(
         self,

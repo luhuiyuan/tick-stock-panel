@@ -89,6 +89,8 @@ class KlineRepository(
         self._enriched_history_start: date | None = None
         self._enriched_history_generation: str | None = None
         self._enriched_history_snapshot: tuple[pl.DataFrame, EnrichedGenerationSnapshot] | None = None
+        # 建历史缓存时的 instruments 指纹: 维表变化后不允许复用历史
+        self._enriched_history_instruments_sig: str | None = None
         self._index_instruments_cache: pl.DataFrame | None = None
         self._etf_enriched_cache: pl.DataFrame | None = None
         self._etf_enriched_cache_date: date | None = None

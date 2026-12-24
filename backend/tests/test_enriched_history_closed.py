@@ -55,42 +55,40 @@ def _write_store(tmp_path, end: date, n: int = 30) -> list[date]:
     return days
 
 
-def test_closed_history_end_excludes_today_only_during_session(monkeypatch):
+def test_closed_history_end_always_excludes_today(monkeypatch):
     repo = object.__new__(KlineRepository)
     today = date(2026, 12, 23)
     prev = date(2026, 12, 22)
     monkeypatch.setattr(cache_mixin, "cn_today", lambda: today)
     monkeypatch.setattr(repo, "_live_agg_baseline_date", lambda d: prev)
 
-    monkeypatch.setattr(cache_mixin, "cn_now", lambda: datetime(2026, 12, 23, 10, 30))
+    # 盘中与收盘后 (日终同步/修补仍会重写今日分区) 一律排除今日
     assert repo._closed_history_end(today) == prev
 
-    monkeypatch.setattr(cache_mixin, "cn_now", lambda: datetime(2026, 12, 23, 15, 30))
-    assert repo._closed_history_end(today) == today
-
     # 最新日早于今天 (盘前/周末/已收盘数据) 时直接就是已收盘区间
-    monkeypatch.setattr(cache_mixin, "cn_now", lambda: datetime(2026, 12, 23, 10, 30))
     assert repo._closed_history_end(prev) == prev
 
 
-def test_intraday_refresh_ignores_today_partition_churn(tmp_path, monkeypatch):
-    """盘中重建期间今日分区换代, 已收盘历史仍应建成且不触发换代丢弃。"""
+@pytest.mark.parametrize("hour", [10, 17])
+def test_refresh_ignores_today_partition_churn_and_reuses_history(tmp_path, monkeypatch, hour):
+    """盘中/盘后重写今日分区不触发换代丢弃; 历史世代未变时刷新复用宽表, 不重算 300 天。"""
     today = date(2026, 12, 23)
     days = _write_store(tmp_path, today, n=80)
     prev = days[-2]
     repo = KlineRepository(DataStore(tmp_path))
     repo.clear_cache()
     monkeypatch.setattr(cache_mixin, "cn_today", lambda: today)
-    monkeypatch.setattr(cache_mixin, "cn_now", lambda: datetime(2026, 12, 23, 10, 30))
     monkeypatch.setattr(repo, "_latest_enriched_date_duckdb", lambda: today)
     monkeypatch.setattr(repo, "_live_agg_baseline_date", lambda d: prev)
     monkeypatch.setattr("app.strategy_library.strategy_dirs", lambda _data_dir: [])
 
+    calls: list[int] = []
     original = pipeline.compute_enriched_history_window
 
     def churn_today(df, data_dir, **kwargs):
+        calls.append(1)
         result = original(df, data_dir, **kwargs)
-        # 模拟盘中实时行情在计算期间覆写今日分区并更换世代
+        # 模拟盘中实时行情/盘后日终在计算期间覆写今日分区并更换世代
         repo.flush_live_enriched(df.filter(pl.col("date") == today))
         return result
 
@@ -104,6 +102,12 @@ def test_intraday_refresh_ignores_today_partition_churn(tmp_path, monkeypatch):
     assert repo._enriched_cache is not None and not repo._enriched_cache.is_empty()
     assert repo._enriched_cache["date"].max() == today
     assert "ma5" in repo._enriched_cache.columns
+    assert len(calls) == 1
+
+    # 再次刷新 (盘后日终/手动): 已收盘历史世代未变 → 复用宽表, 不再全量重算
+    assert repo._refresh_enriched() is False
+    assert repo._enriched_history_cache is history
+    assert len(calls) == 1
 
 
 def test_range_appends_live_tail_for_today(monkeypatch):
