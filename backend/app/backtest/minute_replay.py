@@ -61,6 +61,7 @@ def minute_replay_feature_plan(daily_bars: int, asset_type: str = "stock"):
         warmup_bars=max(daily_bars, 1),
         full_feature_fallback=False,
         execution_backend="polars_expr",
+        required_features=frozenset(),
     )
 
 

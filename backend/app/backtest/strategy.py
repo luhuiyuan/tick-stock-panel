@@ -154,6 +154,9 @@ class ResolvedFeaturePlan:
     execution_backend: str = "polars_expr"
     # 财务因子列不落 enriched 存储, 由 engine 在加载口按公告日门控附加。
     fundamental_columns: frozenset[str] = frozenset()
+    # 原始依赖特征名 (解析后列集合会拆到 base/indicator/signal 等字段, 但
+    # 多周期因子前缀等判断仍需按原始特征名进行, 例如 engine 的 uf_mtf_ 检查)。
+    required_features: frozenset[str] = frozenset()
 
 
 def _merge_resolved_feature_plans(
@@ -182,6 +185,7 @@ def _merge_resolved_feature_plans(
         full_feature_fallback=any(plan.full_feature_fallback for plan in plans),
         execution_backend=backends.pop(),
         fundamental_columns=_union("fundamental_columns"),
+        required_features=_union("required_features"),
     )
 
 
@@ -352,6 +356,7 @@ class StrategyDependencyResolver:
             fundamental_columns=frozenset(
                 required_features & FUNDAMENTAL_FACTOR_NAMES
             ),
+            required_features=frozenset(required_features),
         )
 
     @staticmethod
@@ -420,6 +425,7 @@ class StrategyDependencyResolver:
             fundamental_columns=frozenset(
                 required_features & FUNDAMENTAL_FACTOR_NAMES
             ),
+            required_features=frozenset(required_features),
         )
 
 
@@ -553,6 +559,7 @@ def prewarm_matrix_cache(
         warmup_bars=profile.warmup_bars,
         full_feature_fallback=False,
         execution_backend="matrix_native",
+        required_features=prewarm_columns,
     )
     started = time.perf_counter()
     market = engine.load_market_data_matrix_for_backtest(
