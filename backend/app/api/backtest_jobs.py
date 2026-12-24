@@ -549,7 +549,9 @@ def _extract_metrics(
     if formal or strategy_assessment:
         from app.backtest.performance_selection import CORE
 
-        keys = CORE
+        # CORE 是评估口径的必需字段 (performance_selection._metrics 按它校验完整性),
+        # 组合口径指标只追加到摘要供列表展示, 不并入 CORE 以免抬高校验门槛。
+        keys = (*CORE, "total_return", "sharpe", "max_drawdown")
     metrics = {k: stats[k] for k in keys if k in stats}
     for k in ("best_score", "n_combinations", "n_completed", "elapsed_ms"):
         if k in result:
