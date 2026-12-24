@@ -1,4 +1,5 @@
 """Performance catalog and confirmation of server-generated research plans."""
+import logging
 from datetime import date, timedelta
 from typing import Literal
 
@@ -24,6 +25,9 @@ from app.services.signal_definition import describe_signal
 from app.services.workload import admit_request
 
 router = APIRouter(prefix="/api/performance-research", tags=["performance-research"])
+logger = logging.getLogger(__name__)
+# 批量初检一次最多接收的对象数; 当前目录里信号约 800+、策略约 200, 留出余量。
+MAX_BATCH_ASSESS = 1000
 
 _WINDOW_REASONS = {
     'no_daily_data': '没有可用的日线分区',
@@ -423,21 +427,45 @@ class AssessBody(BaseModel):
     object_id: str = Field(min_length=1, max_length=120)
 
 
+class AssessBatchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["signal", "strategy"]
+    object_ids: list[str] = Field(min_length=1, max_length=MAX_BATCH_ASSESS)
+
+
 class ConfirmSignalScans(BaseModel):
     model_config = ConfigDict(extra="forbid")
     versions: list[int] = Field(min_length=1, max_length=MAX_CONFIRM)
 
 
-@router.post("/assess", dependencies=[Depends(require_management)])
-def assess_object(body: AssessBody, request: Request):
-    """列表中的单次初检: 每次点击都会新建一个任务, 已有任务运行时复用。"""
-    admit_request(request, COOKIE_NAME)
+def _require_assessment_context(request: Request):
     engine = getattr(request.app.state, "strategy_engine", None)
     if engine is None:
         raise HTTPException(503, "策略引擎未初始化")
     baseline = getattr(request.app.state, "verified_signal_baseline", None)
     if baseline is None:
         raise HTTPException(409, "缺少可用基准：需先发布正式历史基准，或生成可核验的本机研究基准。")
+    return engine, baseline
+
+
+def _assess_entry(kind: str, object_id: str, entry, store, baseline) -> dict:
+    if kind == "signal":
+        return SignalJobs(store).assess(entry, baseline)
+    from app.api.backtest_jobs import _daily_data_revisions
+
+    earliest = date.fromisoformat(baseline.calendar[0])
+    latest = date.fromisoformat(baseline.calendar[-1])
+    return PerformanceStrategyJobs(store).assess(
+        object_id, earliest=earliest, latest=latest, exact=True,
+        data_revisions=_daily_data_revisions() if earliest and latest else None,
+    )
+
+
+@router.post("/assess", dependencies=[Depends(require_management)])
+def assess_object(body: AssessBody, request: Request):
+    """列表中的单次初检: 每次点击都会新建一个任务, 已有任务运行时复用。"""
+    admit_request(request, COOKIE_NAME)
+    engine, baseline = _require_assessment_context(request)
     store = get_store()
     data_dir = request.app.state.repo.store.data_dir
     objects = list(collect_objects(data_dir, engine))
@@ -446,18 +474,49 @@ def assess_object(body: AssessBody, request: Request):
     if entry is None:
         raise HTTPException(404, "找不到该对象")
     try:
-        if body.kind == "signal":
-            return SignalJobs(store).assess(entry, baseline)
-        from app.api.backtest_jobs import _daily_data_revisions
-
-        earliest = date.fromisoformat(baseline.calendar[0])
-        latest = date.fromisoformat(baseline.calendar[-1])
-        return PerformanceStrategyJobs(store).assess(
-            body.object_id, earliest=earliest, latest=latest, exact=True,
-            data_revisions=_daily_data_revisions() if earliest and latest else None,
-        )
+        return _assess_entry(body.kind, body.object_id, entry, store, baseline)
     except ResearchConflictError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/assess-batch", dependencies=[Depends(require_management)])
+def assess_objects_batch(body: AssessBatchBody, request: Request):
+    """列表批量初检: 对给定对象逐个提交初检任务。
+
+    单个对象失败(分钟信号、已停用、找不到等)不影响其余对象, 逐条返回结果。
+    策略初检为全市场回测, 任务在队列中串行执行, 提交数量较多时需要较长时间。
+    """
+    admit_request(request, COOKIE_NAME)
+    engine, baseline = _require_assessment_context(request)
+    store = get_store()
+    data_dir = request.app.state.repo.store.data_dir
+    objects = list(collect_objects(data_dir, engine))
+    PerformanceCatalog(store).reconcile(objects, kind=body.kind)
+    entries = {(item[0], item[1]): item for item in objects}
+    results: list[dict] = []
+    submitted = reused = failed = 0
+    for object_id in dict.fromkeys(body.object_ids):
+        entry = entries.get((body.kind, object_id))
+        if entry is None:
+            results.append({"object_id": object_id, "error": "找不到该对象"})
+            failed += 1
+            continue
+        try:
+            outcome = _assess_entry(body.kind, object_id, entry, store, baseline)
+        except ResearchConflictError as exc:
+            results.append({"object_id": object_id, "error": str(exc)})
+            failed += 1
+        except Exception as exc:  # noqa: BLE001 — 单个对象异常不拖垮整批
+            logger.exception("批量初检提交失败: %s %s", body.kind, object_id)
+            results.append({"object_id": object_id, "error": f"提交失败: {exc}"})
+            failed += 1
+        else:
+            if outcome.get("reused"):
+                reused += 1
+            else:
+                submitted += 1
+            results.append({"object_id": object_id, **outcome})
+    return {"kind": body.kind, "submitted": submitted, "reused": reused, "failed": failed, "results": results}
 
 
 @router.post("/signal-scans/confirm", dependencies=[Depends(require_management)])

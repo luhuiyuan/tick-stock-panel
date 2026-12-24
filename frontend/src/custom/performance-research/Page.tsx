@@ -422,6 +422,32 @@ export function PerformanceResearch() {
       setBusy(false)
     }
   }
+  async function assessBatch() {
+    if (tab === 'candidate' || rows.length === 0) return
+    const targets = rows.map(row => row.id)
+    const note = tab === 'strategy' ? '策略初检为全市场回测，任务在队列中串行执行，可能耗时较长。' : ''
+    if (!window.confirm(`将提交当前筛选的 ${targets.length} 个${LABEL[tab]}初检任务（已有任务在运行的会复用）。${note}确定继续？`)) return
+    setBusy(true)
+    setAssessMessage('')
+    try {
+      const response = await fetch(`${API}/assess-batch`, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: tab, object_ids: targets }) })
+      const result = await response.json()
+      if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : '批量初检提交失败')
+      const parts = [`已提交 ${result.submitted} 个初检任务`]
+      if (result.reused) parts.push(`复用运行中 ${result.reused} 个`)
+      if (result.failed) {
+        const reason = result.results.find((item: { error?: string }) => item.error)?.error
+        parts.push(`跳过 ${result.failed} 个${reason ? `（${reason}）` : ''}`)
+      }
+      setAssessMessage(`${parts.join('，')}，可在回测任务池查看进度。`)
+      setRevision(n => n + 1)
+    } catch (error) {
+      setAssessMessage(error instanceof Error ? error.message : '批量初检提交失败')
+    } finally {
+      setBusy(false)
+    }
+  }
   async function confirmScans(versions: string[]) {
     setBusy(true)
     setScanMessage('')
@@ -557,6 +583,8 @@ export function PerformanceResearch() {
             </label>)}
           </fieldset>
         </details>}
+        {tab !== 'candidate' && <button type="button" className={button} disabled={loading || busy || rows.length === 0}
+          onClick={() => void assessBatch()}>批量初检（{rows.length}）</button>}
         <button type="button" className={button} disabled={loading || busy} onClick={() => { adjust({ page: 1 }); setSelected([]); setRevision(n => n + 1) }}><RefreshCw size={14} />刷新</button>
       </div>
     </div>
