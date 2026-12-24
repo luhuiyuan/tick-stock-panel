@@ -276,20 +276,27 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
     store = None
     try:
         kind = task["kind"]
-        if kind == "backtest" and task["config"].get("price_basis") == "dynamic":
-            from app.config import settings
+        data_dir = Path(task["data_dir"]).expanduser().resolve()
+        # Synchronize settings.data_dir and DATA_DIR before downstream modules read
+        # ext_factors, materialize_cache, position_policies, custom_signals, or preferences.
+        os.environ["DATA_DIR"] = str(data_dir)
+        from app.config import settings
 
-            if settings.backtest_dynamic_polars_threads:
-                os.environ["POLARS_MAX_THREADS"] = str(settings.backtest_dynamic_polars_threads)
+        settings.data_dir = data_dir
+        if (
+            kind == "backtest"
+            and task["config"].get("price_basis") == "dynamic"
+            and settings.backtest_dynamic_polars_threads
+        ):
+            os.environ["POLARS_MAX_THREADS"] = str(settings.backtest_dynamic_polars_threads)
 
         if task['kind'] in ('signal_assessment', 'signal_scan'):
             from app.services.performance_signals import run_signal_job
 
-            # 子进程不继承主进程注册表; 本机研究基准按需补算 uf_/cf_ 因子依赖注册表。
-            if (task.get('config') or {}).get('baseline', {}).get('local'):
-                from app.factors.store import load_runtime_registry
+            # 子进程不继承主进程的因子注册表; 信号类任务涉及 uf_/cf_ 因子时也依赖注册表。
+            from app.factors.store import load_runtime_registry
 
-                load_runtime_registry(Path(task['data_dir']))
+            load_runtime_registry(Path(task['data_dir']))
             result = run_signal_job(task['kind'], task['config'], Path(task['data_dir']),
                                     lambda message: event_queue.put({'type': 'progress', 'payload': message}),
                                     cancel_event, detail_path=Path(task['signal_detail_path'])

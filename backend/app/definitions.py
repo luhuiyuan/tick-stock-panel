@@ -76,7 +76,11 @@ class JsonDefinitionStore:
         """目录内匹配文件的 (文件名, mtime) 签名 — 创建/删除/编辑都会变化。"""
         try:
             return tuple(
-                sorted((f.name, f.stat().st_mtime_ns) for f in self.dir(data_dir).glob(self.glob_pattern))
+                sorted(
+                    (f.name, f.stat().st_mtime_ns)
+                    for f in self.dir(data_dir).glob(self.glob_pattern)
+                    if not f.name.startswith("._")
+                )
             )
         except OSError:
             return ()
@@ -94,6 +98,8 @@ class JsonDefinitionStore:
         out: list[dict] = []
         errors: list[dict] = []
         for f in sorted(self.dir(data_dir).glob(self.glob_pattern)):
+            if f.name.startswith("._"):
+                continue
             try:
                 out.append(self._read(f))
             except Exception as e:  # noqa: BLE001 — 损坏隔离: 单文件失败只跳过告警

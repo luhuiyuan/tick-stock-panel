@@ -59,6 +59,8 @@ def find_factor_references(data_dir: Path, factor_id: str) -> list[str]:
     legacy_dir = data_dir / "strategies"
     if legacy_dir.is_dir():
         for file in sorted(legacy_dir.glob("*.json")):
+            if file.name.startswith("."):
+                continue
             try:
                 text = file.read_text(encoding="utf-8")
             except OSError:

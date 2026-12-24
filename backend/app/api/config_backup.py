@@ -92,24 +92,71 @@ def _apply_backup(request: Request, data: bytes, allow_overwrite: bool, categori
         )
     except config_backup.ConfigBackupError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    imported_categories = {
+        str(cat["key"])
+        for cat in result.get("categories") or ()
+        if isinstance(cat, dict) and cat.get("imported", 0) > 0
+    }
     reload_backup_states(
         request,
         result.get("reload_hints") or {},
+        imported_categories=imported_categories,
         preferences_merged=bool(result.get("preferences_merged")),
     )
     return result
 
 
-def reload_backup_states(request: Request, hints: dict, *, preferences_merged: bool = False) -> None:
-    """按导入结果刷新进程内状态 (与 monitor_rules API 的 _sync_engine 同模式)。"""
+def reload_backup_states(
+    request: Request,
+    hints: dict,
+    *,
+    imported_categories: set[str] | None = None,
+    preferences_merged: bool = False,
+) -> None:
+    """按导入结果刷新进程内状态 (因子/扩展表 → 信号/缓存 → 策略引擎 → 监控/数据源)。"""
+    cats = imported_categories or set()
     state = request.app.state
     repo = getattr(state, "repo", None)
-    data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
-    if hints.get("custom_signals"):
+    store = getattr(repo, "store", None) if repo is not None else None
+    data_dir = getattr(store, "data_dir", None)
+    if data_dir is None:
+        from app.config import settings
+
+        data_dir = settings.data_dir
+
+    ext_changed = bool(hints.get("ext_data") or "ext_data" in cats)
+    factors_or_ext_changed = bool(
+        hints.get("custom_factors")
+        or ext_changed
+        or "custom_factors" in cats
+        or "ext_data" in cats
+    )
+    if factors_or_ext_changed:
+        from app.factors.store import reload_runtime_registry
+
+        reload_runtime_registry(data_dir)
+        if ext_changed:
+            pull_scheduler = getattr(state, "pull_scheduler", None)
+            if pull_scheduler is not None and hasattr(pull_scheduler, "refresh"):
+                pull_scheduler.refresh(data_dir)
+
+    needs_resource_refresh = bool(
+        hints.get("custom_signals")
+        or hints.get("strategies")
+        or factors_or_ext_changed
+        or "strategy_overrides" in cats
+    )
+    if needs_resource_refresh:
         from app.api.definitions import refresh_resource_state
 
         refresh_resource_state(request)
-    if hints.get("strategies"):
+
+    if (
+        hints.get("strategies")
+        or hints.get("custom_signals")
+        or factors_or_ext_changed
+        or "strategy_overrides" in cats
+    ):
         engine = getattr(state, "strategy_engine", None)
         if engine is not None:
             engine.reload()
@@ -125,7 +172,7 @@ def reload_backup_states(request: Request, hints: dict, *, preferences_merged: b
             monitor_engine.set_rules(rules)
     if hints.get("data_sources"):
         custom_loader.load_all()
-    if hints.get("ext_data") and data_dir is not None:
+    if ext_changed and data_dir is not None:
         # 恢复的扩展表配置可能新增/改动了调度 → 立即重建定时拉取任务
         try:
             from app.services.ext_pull import pull_scheduler
@@ -133,7 +180,7 @@ def reload_backup_states(request: Request, hints: dict, *, preferences_merged: b
             pull_scheduler.refresh(data_dir)
         except Exception as exc:  # noqa: BLE001 — 刷新失败不阻断导入结果返回
             logger.warning("恢复扩展表配置后刷新拉取调度失败: %s", exc)
-    if (hints.get("ext_data") or preferences_merged) and repo is not None:
+    if (ext_changed or preferences_merged) and repo is not None:
         # 扩展表配置或维度偏好 (ext_dimension_sources) 变化 → 清下游缓存
         try:
             from app.api.ext_data import _invalidate_dimension_consumers

@@ -128,7 +128,6 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
             if remaining is not None:
                 raise ValueError(f"{target.day} 日K仍未通过校验, 未进入指标计算")
             daily_health.record_scan(root, [], assets=[target.asset_type], start=target.day, end=target.day)
-            repo.refresh_view(table, parquet_glob(root / table))
 
         # 每只股票各自的最早异常日起点; 无法定位标的的整日异常按日期分片逐日重算,
         # 不再用 symbols=None 一次拉全市场全历史。
@@ -171,6 +170,12 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
                                             stage_pct=int(100 * cur / total)))
                 daily_health.mark_enriched_ready(root, asset, start=day, symbols=None, days={day})
 
+        # 在重算后按资产刷新。若更早的分区损坏，先让重算定位它，避免视图绑定失败掩盖原因。
+        # 即使只剩本地续修，也要确认查询已能使用修好的文件。
+        for asset in assets:
+            table = daily_dirname(asset)
+            if not repo.refresh_view(table, parquet_glob(root / table)):
+                raise RuntimeError(f"{daily_health.ASSET_LABELS[asset]}日K视图刷新失败，请检查数据目录后继续重算")
         _refresh_repair_dependents(repo, entries, assets, emit)
         for asset in assets:
             day = min(date.fromisoformat(e["day"]) for e in entries if e["asset_type"] == asset)
