@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, CalendarRange, ChevronLeft, ChevronRight, Columns3, RefreshCw, X } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
-import { ResearchPlans } from './ResearchPlans'
 import { FieldHint } from './FieldHint'
 import { matchesName } from './filterRows'
 import { CandidateReview, type Candidate } from './CandidateReview'
@@ -651,7 +650,6 @@ export function PerformanceResearch() {
               </tr>)}</tbody>
             </table>
           </div>
-          {tab === 'strategy' && <div className="min-h-0 max-h-[38%] shrink-0 overflow-auto border-t border-border px-4 py-3 sm:px-5"><ResearchPlans revision={revision} /></div>}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-xs text-muted sm:px-5">
             <span>共 {rows.length} 条 · 本页 {visible.length} 条</span>
             <div className="flex items-center gap-2"><button className={button} disabled={page === 1} onClick={() => adjust({ page: page - 1 })}><ChevronLeft size={14} />上一页</button>
