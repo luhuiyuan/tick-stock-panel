@@ -11,9 +11,11 @@ function fmtTime(value?: string | null): string {
 
 export function SettingsRuntimePanel() {
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [mode, setMode] = useState<RuntimeMode>('cloud')
   const [cloudUrl, setCloudUrl] = useState('')
+  const [sharecode, setSharecode] = useState('')
   const [allowLocal, setAllowLocal] = useState(true)
   const [nodes, setNodes] = useState<WorkerNode[]>([])
   const [worker, setWorker] = useState<Record<string, any>>({})
@@ -26,6 +28,7 @@ export function SettingsRuntimePanel() {
       const runtime = await workerApi.runtime()
       setMode(runtime.mode)
       setCloudUrl(runtime.cloud_url || '')
+      setSharecode(runtime.sharecode || '')
       setAllowLocal(runtime.allow_local_strategy_backtest)
       setWorker(runtime.worker || {})
       if (runtime.mode === 'cloud') {
@@ -37,6 +40,19 @@ export function SettingsRuntimePanel() {
       toast(String(err), 'error')
     } finally {
       setLoading(false)
+    }
+  }, [])
+
+  const refreshNodes = useCallback(async () => {
+    setRefreshing(true)
+    try {
+      const data = await workerApi.nodes()
+      setNodes(data.nodes)
+      setCurrentRevision(data.current_manifest_revision)
+    } catch (err) {
+      toast(String(err), 'error')
+    } finally {
+      setRefreshing(false)
     }
   }, [])
 
@@ -53,7 +69,7 @@ export function SettingsRuntimePanel() {
   const saveMode = async () => {
     setSaving(true)
     try {
-      const result = await workerApi.saveRuntime(mode, cloudUrl)
+      const result = await workerApi.saveRuntime(mode, cloudUrl, sharecode)
       toast(result.restart_required ? '已保存，请重启 TSP 后生效' : '已保存')
       await load()
     } catch (err) {
@@ -81,7 +97,7 @@ export function SettingsRuntimePanel() {
       else if (action === 'enable') await workerApi.enable(node.id)
       else if (action === 'disable') await workerApi.disable(node.id)
       else await workerApi.remove(node.id)
-      await load()
+      await refreshNodes()
     } catch (err) {
       toast(String(err), 'error')
     } finally {
@@ -108,15 +124,26 @@ export function SettingsRuntimePanel() {
         </div>
         <div className="mt-4 flex flex-wrap items-end gap-3">
           {mode === 'worker' && (
-            <label className="min-w-[260px] flex-1 text-xs text-secondary">
-              云端地址
-              <input
-                className="mt-1 w-full rounded-input border border-border bg-base px-3 py-2 text-sm text-foreground"
-                value={cloudUrl}
-                onChange={(e) => setCloudUrl(e.target.value)}
-                placeholder="例如 https://tsp.example.com"
-              />
-            </label>
+            <>
+              <label className="min-w-[260px] flex-1 text-xs text-secondary">
+                云端地址
+                <input
+                  className="mt-1 w-full rounded-input border border-border bg-base px-3 py-2 text-sm text-foreground"
+                  value={cloudUrl}
+                  onChange={(e) => setCloudUrl(e.target.value)}
+                  placeholder="例如 https://tsp.example.com，或直接粘贴分享链接"
+                />
+              </label>
+              <label className="min-w-[220px] flex-1 text-xs text-secondary">
+                分享码（可选）
+                <input
+                  className="mt-1 w-full rounded-input border border-border bg-base px-3 py-2 text-sm text-foreground"
+                  value={sharecode}
+                  onChange={(e) => setSharecode(e.target.value)}
+                  placeholder="WorkBuddy 分享链接里的 sharecode"
+                />
+              </label>
+            </>
           )}
           <button onClick={saveMode} disabled={saving} className="rounded-btn bg-accent px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
             {saving ? '保存中…' : '保存运行模式'}
@@ -155,7 +182,7 @@ export function SettingsRuntimePanel() {
                 <h2 className="text-sm font-semibold text-foreground">回测节点</h2>
                 <p className="mt-1 text-xs text-muted">worker 配置云端地址后会自动出现在这里，首次需要点击「通过」才会接入。</p>
               </div>
-              <button onClick={() => void load()} className="rounded-btn border border-border px-3 py-1.5 text-xs text-secondary hover:text-foreground">刷新</button>
+              <button onClick={() => void refreshNodes()} disabled={refreshing} className="rounded-btn border border-border px-3 py-1.5 text-xs text-secondary hover:text-foreground disabled:opacity-50">{refreshing ? '刷新中…' : '刷新'}</button>
             </div>
             <div className="mt-4 overflow-x-auto">
               <table className="w-full min-w-[860px] text-left text-xs">

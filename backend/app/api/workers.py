@@ -60,9 +60,13 @@ def _token_hash(token: str) -> str:
 
 def _bearer(request: Request) -> str:
     auth = request.headers.get("authorization", "")
-    if not auth.startswith("Bearer "):
-        raise HTTPException(401, "缺少 worker token")
-    token = auth[len("Bearer "):].strip()
+    token = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
+    if not token:
+        token = (request.headers.get("x-worker-token") or "").strip()
+    if not token:
+        # WorkBuddy's share gateway strips Authorization; worker clients in
+        # sharecode mode pass the token as a query fallback.
+        token = (request.query_params.get("worker_token") or "").strip()
     if not token:
         raise HTTPException(401, "缺少 worker token")
     return token
@@ -286,6 +290,7 @@ class SettingsBody(BaseModel):
 class RuntimeBody(BaseModel):
     mode: str
     cloud_url: str | None = None
+    sharecode: str | None = None
 
 
 def _public_node(node: dict[str, Any]) -> dict[str, Any]:
@@ -383,7 +388,7 @@ def get_runtime_state() -> dict[str, Any]:
 def put_runtime_state(body: RuntimeBody, request: Request) -> dict[str, Any]:
     require_management(request)
     try:
-        return save_runtime_config(mode=body.mode, cloud_url=body.cloud_url)
+        return save_runtime_config(mode=body.mode, cloud_url=body.cloud_url, sharecode=body.sharecode)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -404,10 +409,15 @@ def local_worker_tasks(limit: int = 50, offset: int = 0) -> dict[str, Any]:
     if not token:
         return {"jobs": [], "total": 0}
     try:
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        headers = {"Authorization": f"Bearer {token}", "X-Worker-Token": token}
+        if cfg.get("sharecode"):
+            params["sharecode"] = cfg["sharecode"]
+            params["worker_token"] = token
         resp = httpx.get(
             f"{cfg['cloud_url'].rstrip('/')}/api/workers/tasks/mine",
-            params={"limit": limit, "offset": offset},
-            headers={"Authorization": f"Bearer {token}"}, timeout=15.0,
+            params=params,
+            headers=headers, timeout=15.0,
         )
         resp.raise_for_status()
         return resp.json()

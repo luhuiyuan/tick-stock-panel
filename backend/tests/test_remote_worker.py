@@ -11,7 +11,7 @@ from app.api import workers as workers_api
 from app.config import settings
 from app.services import worker_runtime
 from app.services.backtest_job_store import BacktestJobStore
-from app.services.worker_data_sync import build_manifest
+from app.services.worker_data_sync import build_manifest, build_worker_url
 
 
 def _store(tmp_path) -> BacktestJobStore:
@@ -85,6 +85,65 @@ def test_worker_runtime_mode_persistence(tmp_path):
         worker_runtime.save_runtime_config(mode="worker", cloud_url="", data_dir=tmp_path / "x")
 
 
+def test_worker_runtime_sharecode_parsing_and_client_url(tmp_path, monkeypatch):
+    save = worker_runtime.save_runtime_config(
+        mode="worker",
+        cloud_url="https://a5ea.app.workbuddy.host/?sharecode=25GWSCIAGJ",
+        data_dir=tmp_path / "parsed",
+    )
+    assert save["cloud_url"] == "https://a5ea.app.workbuddy.host"
+    assert save["sharecode"] == "25GWSCIAGJ"
+    cfg = worker_runtime.get_runtime_config(tmp_path / "parsed")
+    assert cfg["cloud_url"] == "https://a5ea.app.workbuddy.host"
+    assert cfg["sharecode"] == "25GWSCIAGJ"
+    explicit = worker_runtime.save_runtime_config(
+        mode="worker", cloud_url="https://tsp.example.com", sharecode="abc123", data_dir=tmp_path / "explicit",
+    )
+    assert explicit["sharecode"] == "abc123"
+    assert build_worker_url("https://a.app", "/api/workers/heartbeat", "abc123") == (
+        "https://a.app/api/workers/heartbeat?sharecode=abc123"
+    )
+    assert build_worker_url("https://a.app", "/api/workers/tasks/1/result?success=true", "abc123") == (
+        "https://a.app/api/workers/tasks/1/result?success=true&sharecode=abc123"
+    )
+    assert build_worker_url("https://a.app", "/health") == "https://a.app/health"
+    assert build_worker_url("https://a.app", "/api/workers/me", "abc123", "tok") == (
+        "https://a.app/api/workers/me?sharecode=abc123&worker_token=tok"
+    )
+
+    import httpx
+
+    calls = []
+
+    class FakeResp:
+        content = b"{}"
+        def raise_for_status(self):
+            return self
+        def json(self):
+            return {}
+
+    class FakeHttp:
+        def __init__(self, *args, **kwargs):
+            pass
+        def post(self, url, **kwargs):
+            calls.append(("POST", url))
+            return FakeResp()
+        def get(self, url, **kwargs):
+            calls.append(("GET", url))
+            return FakeResp()
+        def close(self):
+            pass
+
+    monkeypatch.setattr(httpx, "Client", FakeHttp)
+    client = worker_runtime.WorkerCloudClient("https://a.app", "tok", "abc123")
+    client.post("/api/workers/heartbeat", {})
+    client.get("/api/workers/tasks/mine?limit=50&offset=0")
+    assert calls == [
+        ("POST", "https://a.app/api/workers/heartbeat?sharecode=abc123&worker_token=tok"),
+        ("GET", "https://a.app/api/workers/tasks/mine?limit=50&offset=0&sharecode=abc123&worker_token=tok"),
+    ]
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "data_dir", tmp_path)
@@ -97,6 +156,19 @@ def client(tmp_path, monkeypatch):
     return TestClient(app)
 
 
+def test_runtime_api_saves_sharecode(client, tmp_path):
+    r = client.put("/api/backtest-workers/runtime", json={
+        "mode": "worker",
+        "cloud_url": "https://a5ea.app.workbuddy.host/?sharecode=25GWSCIAGJ",
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["cloud_url"] == "https://a5ea.app.workbuddy.host"
+    assert body["sharecode"] == "25GWSCIAGJ"
+    state = client.get("/api/backtest-workers/runtime").json()
+    assert state["sharecode"] == "25GWSCIAGJ"
+
+
 def test_worker_http_flow(client, tmp_path):
     r = client.post("/api/workers/register", json={
         "name": "desktop", "app_version": "1", "protocol_version": "1", "platform": "linux",
@@ -105,6 +177,8 @@ def test_worker_http_flow(client, tmp_path):
     reg = r.json()
     headers = {"Authorization": f"Bearer {reg['token']}"}
     assert reg["status"] == "pending"
+    assert client.get("/api/workers/me", headers={"X-Worker-Token": reg["token"]}).status_code == 200
+    assert client.get(f"/api/workers/me?worker_token={reg['token']}").status_code == 200
     assert client.post("/api/workers/tasks/claim", headers=headers, json={}).status_code == 403
     client.post(f"/api/backtest-workers/nodes/{reg['node_id']}/approve")
     f = tmp_path / "kline_daily" / "date=2024-01-02" / "part.parquet"

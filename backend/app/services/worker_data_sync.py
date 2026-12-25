@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from app.config import settings
 from app.services.fs_utils import atomic_write_text
@@ -39,6 +39,28 @@ _LOCK = threading.RLock()
 
 class WorkerSyncError(RuntimeError):
     pass
+
+
+def build_worker_url(
+    base_url: str, path: str, sharecode: str | None = None, worker_token: str | None = None,
+) -> str:
+    """Join a cloud path and append WorkBuddy share credentials when configured.
+
+    The share gateway requires ``sharecode`` on every request, including ones
+    that already have a query string such as ``?success=true``.  It also strips
+    the standard ``Authorization`` header, so in share-gateway mode the worker
+    token is additionally passed as a query parameter and read by ``_bearer``.
+    """
+    url = f"{base_url.rstrip('/')}{path}"
+    code = (sharecode or "").strip()
+    if not code:
+        return url
+    parts = urlsplit(url)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    query.append(("sharecode", code))
+    if worker_token:
+        query.append(("worker_token", str(worker_token)))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
 def _sha256_file(path: Path) -> str:
@@ -207,7 +229,7 @@ def _save_sync_state(data_dir: Path, state: dict[str, Any]) -> None:
 
 def sync_worker_data(
     *, cloud_url: str, token: str, data_dir: Path | str | None = None,
-    manifest: dict[str, Any] | None = None,
+    manifest: dict[str, Any] | None = None, sharecode: str | None = None,
 ) -> dict[str, Any]:
     """Download missing/changed files from cloud manifest into DATA_DIR."""
     import httpx
@@ -217,7 +239,10 @@ def sync_worker_data(
     client = httpx.Client(timeout=httpx.Timeout(120.0, connect=15.0))
     try:
         if manifest is None:
-            resp = client.get(f"{base}/api/workers/data/manifest", headers={"Authorization": f"Bearer {token}"})
+            resp = client.get(
+                build_worker_url(base, "/api/workers/data/manifest", sharecode, token),
+                headers={"Authorization": f"Bearer {token}", "X-Worker-Token": token},
+            )
             resp.raise_for_status()
             manifest = resp.json()
         revision = str(manifest.get("revision") or "")
@@ -251,8 +276,8 @@ def sync_worker_data(
                 target.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     with client.stream(
-                        "GET", f"{base}/api/workers/data/files/{encoded}",
-                        headers={"Authorization": f"Bearer {token}"},
+                        "GET", build_worker_url(base, f"/api/workers/data/files/{encoded}", sharecode, token),
+                        headers={"Authorization": f"Bearer {token}", "X-Worker-Token": token},
                     ) as resp:
                         resp.raise_for_status()
                         with tmp.open("wb") as fh:

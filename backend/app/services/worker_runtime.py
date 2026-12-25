@@ -15,11 +15,13 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
 from app import __version__
 from app.config import settings
 from app.services.fs_utils import atomic_write_text
 from app.services.worker_data_sync import (
+    build_worker_url,
     local_data_revision,
     sync_worker_data,
 )
@@ -57,6 +59,29 @@ def _status_path(data_dir: Path | str | None = None) -> Path:
     return _worker_dir(data_dir) / "status.json"
 
 
+def normalize_cloud_target(cloud_url: str | None, sharecode: str | None = None) -> tuple[str, str]:
+    """Split a pasted WorkBuddy share link into base URL + share code.
+
+    ``cloud_url`` may be a plain base URL or a full share link such as
+    ``https://xxx.app.workbuddy.host/?sharecode=abc``.  The returned base URL
+    never contains a query string; the share code is stored separately and
+    appended to every worker request by :func:`build_worker_url`.
+    """
+    raw = str(cloud_url).strip() if isinstance(cloud_url, str) else ""
+    code = str(sharecode).strip() if isinstance(sharecode, str) else ""
+    if not raw:
+        return "", code
+    parts = urlsplit(raw)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("云端地址必须以 http:// 或 https:// 开头")
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    url_code = str(query.get("sharecode") or "").strip()
+    if url_code:
+        code = url_code
+    base = f"{parts.scheme}://{parts.netloc}{parts.path}".rstrip("/")
+    return base, code
+
+
 def get_runtime_config(data_dir: Path | str | None = None) -> dict[str, Any]:
     path = _mode_path(data_dir)
     try:
@@ -64,26 +89,43 @@ def get_runtime_config(data_dir: Path | str | None = None) -> dict[str, Any]:
     except (OSError, json.JSONDecodeError):
         raw = {}
     mode = raw.get("mode") if isinstance(raw, dict) else None
-    cloud_url = raw.get("cloud_url") if isinstance(raw, dict) else None
+    try:
+        cloud_url, sharecode = normalize_cloud_target(
+            raw.get("cloud_url") if isinstance(raw, dict) else None,
+            raw.get("sharecode") if isinstance(raw, dict) else None,
+        )
+    except ValueError:
+        cloud_url, sharecode = "", ""
     return {
         "mode": mode if mode in ("cloud", "worker") else "cloud",
-        "cloud_url": str(cloud_url).strip().rstrip("/") if isinstance(cloud_url, str) else "",
+        "cloud_url": cloud_url,
+        "sharecode": sharecode,
     }
 
 
-def save_runtime_config(*, mode: str, cloud_url: str | None = None, data_dir: Path | str | None = None) -> dict[str, Any]:
+def save_runtime_config(
+    *, mode: str, cloud_url: str | None = None, sharecode: str | None = None,
+    data_dir: Path | str | None = None,
+) -> dict[str, Any]:
     if mode not in ("cloud", "worker"):
         raise ValueError("mode 必须是 cloud 或 worker")
     current = get_runtime_config(data_dir)
-    url = (cloud_url if cloud_url is not None else current.get("cloud_url") or "").strip().rstrip("/")
+    raw_url = cloud_url if cloud_url is not None else current.get("cloud_url") or ""
+    if sharecode is not None:
+        raw_code = sharecode
+    elif cloud_url is None:
+        raw_code = current.get("sharecode") or ""
+    else:
+        raw_code = ""
+    url, code = normalize_cloud_target(raw_url, raw_code)
     if mode == "worker" and not url:
         raise ValueError("worker 模式需要填写云端地址")
-    if url and not (url.startswith("https://") or url.startswith("http://")):
-        raise ValueError("云端地址必须以 http:// 或 https:// 开头")
     path = _mode_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps({"mode": mode, "cloud_url": url}, ensure_ascii=False, indent=2))
-    return {"mode": mode, "cloud_url": url, "restart_required": True}
+    atomic_write_text(path, json.dumps({
+        "mode": mode, "cloud_url": url, "sharecode": code,
+    }, ensure_ascii=False, indent=2))
+    return {"mode": mode, "cloud_url": url, "sharecode": code, "restart_required": True}
 
 
 def is_worker_mode(data_dir: Path | str | None = None) -> bool:
@@ -108,14 +150,15 @@ def get_local_node(data_dir: Path | str | None = None) -> dict[str, Any]:
         "node_id": node.get("node_id") or creds.get("node_id"),
         "name": node.get("name") or socket.gethostname(),
         "cloud_url": node.get("cloud_url"),
+        "sharecode": node.get("sharecode") or "",
         "has_token": bool(creds.get("token")),
     }
 
 
-def _save_node_identity(data_dir: Path, *, node_id: str, name: str, cloud_url: str, token: str) -> None:
+def _save_node_identity(data_dir: Path, *, node_id: str, name: str, cloud_url: str, token: str, sharecode: str = "") -> None:
     _worker_dir(data_dir).mkdir(parents=True, exist_ok=True)
     atomic_write_text(_node_path(data_dir), json.dumps({
-        "node_id": node_id, "name": name, "cloud_url": cloud_url,
+        "node_id": node_id, "name": name, "cloud_url": cloud_url, "sharecode": sharecode,
     }, ensure_ascii=False, indent=2))
     atomic_write_text(_credentials_path(data_dir), json.dumps({
         "node_id": node_id, "token": token,
@@ -147,39 +190,52 @@ def get_worker_status(data_dir: Path | str | None = None) -> dict[str, Any]:
         **status,
         "mode": get_runtime_config(root)["mode"],
         "cloud_url": get_runtime_config(root)["cloud_url"] or node.get("cloud_url") or "",
+        "sharecode": get_runtime_config(root)["sharecode"] or node.get("sharecode") or "",
         "data_revision": status.get("data_revision") or sync_state.get("revision") or local_data_revision(root),
         "sync_files": len(sync_state.get("files") or {}) if isinstance(sync_state.get("files"), dict) else 0,
     }
 
 
 class WorkerCloudClient:
-    def __init__(self, cloud_url: str, token: str | None = None) -> None:
+    def __init__(self, cloud_url: str, token: str | None = None, sharecode: str | None = None) -> None:
         import httpx
 
         self.base = cloud_url.rstrip("/")
         self.token = token
+        self.sharecode = (sharecode or "").strip()
         self.http = httpx.Client(timeout=httpx.Timeout(60.0, connect=10.0))
 
     def close(self) -> None:
         self.http.close()
 
     def headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        if not self.token:
+            return {}
+        # Authorization is the normal channel; X-Worker-Token is read by the
+        # backend as a fallback for reverse proxies that strip Authorization.
+        return {"Authorization": f"Bearer {self.token}", "X-Worker-Token": self.token}
+
+    def url(self, path: str) -> str:
+        return build_worker_url(self.base, path, self.sharecode, self.token)
 
     def post(self, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        resp = self.http.post(f"{self.base}{path}", json=payload or {}, headers=self.headers())
+        resp = self.http.post(self.url(path), json=payload or {}, headers=self.headers())
         resp.raise_for_status()
         return resp.json() if resp.content else {}
 
     def get(self, path: str) -> dict[str, Any]:
-        resp = self.http.get(f"{self.base}{path}", headers=self.headers())
+        resp = self.http.get(self.url(path), headers=self.headers())
         resp.raise_for_status()
         return resp.json() if resp.content else {}
 
 
-def _register_if_needed(client: WorkerCloudClient, data_dir: Path, cloud_url: str) -> None:
+def _register_if_needed(client: WorkerCloudClient, data_dir: Path, cloud_url: str, sharecode: str = "") -> None:
     node = get_local_node(data_dir)
-    if node.get("node_id") and node.get("has_token") and node.get("cloud_url") == cloud_url:
+    if (
+        node.get("node_id") and node.get("has_token")
+        and node.get("cloud_url") == cloud_url
+        and (node.get("sharecode") or "") == (sharecode or "")
+    ):
         return
     name = socket.gethostname() or platform.node() or "worker"
     data = client.post("/api/workers/register", {
@@ -192,7 +248,7 @@ def _register_if_needed(client: WorkerCloudClient, data_dir: Path, cloud_url: st
     token = data.get("token")
     if not node_id or not token:
         raise RuntimeError("云端注册未返回节点身份")
-    _save_node_identity(data_dir, node_id=node_id, name=name, cloud_url=cloud_url, token=token)
+    _save_node_identity(data_dir, node_id=node_id, name=name, cloud_url=cloud_url, token=token, sharecode=sharecode)
     client.token = token
     _set_status(data_dir, registered=True, node_id=node_id)
 
@@ -272,7 +328,7 @@ def _run_claimed_job(
         payload = json.dumps(result, ensure_ascii=False, default=str).encode("utf-8")
         body = gzip.compress(payload)
         resp = client.http.post(
-            f"{client.base}/api/workers/tasks/{job_id}/result?success=true",
+            client.url(f"/api/workers/tasks/{job_id}/result?success=true"),
             content=body,
             headers={**client.headers(), "Content-Type": "application/gzip"},
             timeout=httpx_timeout(),
@@ -299,7 +355,7 @@ def httpx_timeout():
 
 def _upload_failure(client: WorkerCloudClient, job_id: str, error: str) -> None:
     resp = client.http.post(
-        f"{client.base}/api/workers/tasks/{job_id}/result?success=false",
+        client.url(f"/api/workers/tasks/{job_id}/result?success=false"),
         json={"error": error},
         headers={**client.headers(), "Content-Type": "application/json"},
         timeout=httpx_timeout(),
@@ -310,12 +366,13 @@ def _upload_failure(client: WorkerCloudClient, job_id: str, error: str) -> None:
 def _worker_loop(data_dir: Path) -> None:
     cfg = get_runtime_config(data_dir)
     cloud_url = cfg["cloud_url"]
+    sharecode = cfg.get("sharecode") or ""
     if not cloud_url:
         _set_status(data_dir, connected=False, state="waiting_config", last_error="未配置云端地址")
         return
     node = get_local_node(data_dir)
     token = _read_json(_credentials_path(data_dir)).get("token")
-    client = WorkerCloudClient(cloud_url, token)
+    client = WorkerCloudClient(cloud_url, token, sharecode)
     last_manifest_check = 0.0
     first_sync = True
     _cleanup_sync_temps(data_dir)
@@ -323,13 +380,15 @@ def _worker_loop(data_dir: Path) -> None:
     try:
         while not _STOP.is_set():
             try:
-                _register_if_needed(client, data_dir, cloud_url)
+                _register_if_needed(client, data_dir, cloud_url, sharecode)
                 node = get_local_node(data_dir)
                 token = _read_json(_credentials_path(data_dir)).get("token")
                 client.token = token
-                if node.get("cloud_url") and node.get("cloud_url") != cloud_url:
-                    # cloud address changed; status only, restart is the normal switch path
-                    _set_status(data_dir, connected=False, state="waiting_restart", last_error="云端地址已变化，请重启")
+                if node.get("cloud_url") and (
+                    node.get("cloud_url") != cloud_url or (node.get("sharecode") or "") != sharecode
+                ):
+                    # cloud address or share code changed; restart is the normal switch path
+                    _set_status(data_dir, connected=False, state="waiting_restart", last_error="云端地址或分享码已变化，请重启")
                     _STOP.wait(POLL_SECONDS)
                     continue
                 hb = client.post("/api/workers/heartbeat", {
@@ -356,7 +415,10 @@ def _worker_loop(data_dir: Path) -> None:
                     if cloud_rev and (cloud_rev != local_data_revision(data_dir) or first_sync):
                         _set_status(data_dir, state="syncing")
                         try:
-                            sync_worker_data(cloud_url=cloud_url, token=token, data_dir=data_dir, manifest=manifest_resp)
+                            sync_worker_data(
+                                cloud_url=cloud_url, token=token, data_dir=data_dir,
+                                manifest=manifest_resp, sharecode=sharecode,
+                            )
                             first_sync = False
                             last_manifest_check = 0.0
                         except Exception as exc:  # noqa: BLE001

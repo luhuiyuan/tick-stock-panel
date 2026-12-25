@@ -21,6 +21,7 @@ export interface WorkerNode {
 export interface RuntimeState {
   mode: RuntimeMode
   cloud_url: string
+  sharecode?: string
   allow_local_strategy_backtest: boolean
   restart_required?: boolean
   worker?: Record<string, any>
@@ -29,14 +30,15 @@ export interface RuntimeState {
 export interface RuntimeResult {
   mode: RuntimeMode
   cloud_url: string
+  sharecode?: string
   restart_required: boolean
 }
 
 export const workerApi = {
   runtime: () => request<RuntimeState>('/api/backtest-workers/runtime'),
-  saveRuntime: (mode: RuntimeMode, cloud_url: string) =>
+  saveRuntime: (mode: RuntimeMode, cloud_url: string, sharecode = '') =>
     request<RuntimeResult>('/api/backtest-workers/runtime', {
-      method: 'PUT', body: JSON.stringify({ mode, cloud_url }),
+      method: 'PUT', body: JSON.stringify({ mode, cloud_url, sharecode }),
     }),
   setLocalBacktest: (enabled: boolean) =>
     request<{ allow_local_strategy_backtest: boolean }>('/api/backtest-workers/settings', {

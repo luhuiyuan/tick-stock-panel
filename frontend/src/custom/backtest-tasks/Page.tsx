@@ -145,21 +145,21 @@ function fmtDuration(ms: number | null): string {
 
 export function BacktestTasks() {
   const [params] = useSearchParams()
-  const [runtime, setRuntime] = useState<{ mode: 'cloud' | 'worker'; cloud_url: string } | null>(null)
+  const [runtime, setRuntime] = useState<{ mode: 'cloud' | 'worker'; cloud_url: string; sharecode: string } | null>(null)
   useEffect(() => {
     let alive = true
-    workerApi.runtime().then((r) => { if (alive) setRuntime({ mode: r.mode, cloud_url: r.cloud_url }) }).catch(() => {
-      if (alive) setRuntime({ mode: 'cloud', cloud_url: '' })
+    workerApi.runtime().then((r) => { if (alive) setRuntime({ mode: r.mode, cloud_url: r.cloud_url, sharecode: r.sharecode || '' }) }).catch(() => {
+      if (alive) setRuntime({ mode: 'cloud', cloud_url: '', sharecode: '' })
     })
     return () => { alive = false }
   }, [])
   if (params.get('view') === 'research') return <ResearchTasksView />
   if (!runtime) return <div className="py-12 text-center text-xs text-muted">加载中…</div>
-  if (runtime.mode === 'worker') return <WorkerTasksView cloudUrl={runtime.cloud_url} />
+  if (runtime.mode === 'worker') return <WorkerTasksView cloudUrl={runtime.cloud_url} sharecode={runtime.sharecode} />
   return <><Link className="inline-block px-3 pt-2 text-sm text-accent" to="/backtest-tasks?view=research">研究任务</Link><LegacyBacktestTasks /></>
 }
 
-function WorkerTasksView({ cloudUrl }: { cloudUrl: string }) {
+function WorkerTasksView({ cloudUrl, sharecode }: { cloudUrl: string; sharecode: string }) {
   const [status, setStatus] = useState('')
   const [jobs, setJobs] = useState<BacktestJobSummary[]>([])
   const [total, setTotal] = useState(0)
@@ -217,7 +217,7 @@ function WorkerTasksView({ cloudUrl }: { cloudUrl: string }) {
                   <td className="max-w-[260px] px-3 py-2">{fmtMetric(job)}</td>
                   <td className="px-3 py-2 text-muted"><div>{fmtTime(job.started_at)}</div><div>{fmtTime(job.finished_at)}</div></td>
                   <td className="max-w-[220px] px-3 py-2 text-danger">{job.error || '—'}</td>
-                  <td className="px-3 py-2">{job.status === 'succeeded' && cloudUrl ? <a className="text-accent hover:underline" href={`${cloudUrl}/backtest?tab=strategy&job_id=${encodeURIComponent(job.job_id)}`} target="_blank" rel="noreferrer">云端查看</a> : '—'}</td>
+                  <td className="px-3 py-2">{job.status === 'succeeded' && cloudUrl ? <a className="text-accent hover:underline" href={`${cloudUrl}/backtest?tab=strategy&job_id=${encodeURIComponent(job.job_id)}${sharecode ? `&sharecode=${encodeURIComponent(sharecode)}` : ''}`} target="_blank" rel="noreferrer">云端查看</a> : '—'}</td>
                 </tr>
               ))}
               {!shown.length && !loading && <tr><td colSpan={7} className="px-3 py-10 text-center text-muted">暂无本机领取的任务</td></tr>}
