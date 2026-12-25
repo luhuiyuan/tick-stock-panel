@@ -53,8 +53,12 @@ def test_worker_claim_heartbeat_upload_and_idempotency(tmp_path):
     hb = store.heartbeat_worker(
         node["id"], app_version="1", protocol_version="1", platform="linux",
         data_revision="rev2", running_job_id=job["id"], progress=[{"stage": "loaded"}],
+        activity="running_job", activity_progress={"phase": "running", "current": 1, "total": 10, "percent": 10.0},
     )
     assert hb == {"task_valid": True, "cancel": False}
+    node_row = store.get_worker_node(node["id"])
+    assert node_row["activity"] == "running_job"
+    assert json.loads(node_row["activity_progress"])["percent"] == 10.0
     assert store.get_worker_task_for_upload(job["id"], node["id"], "rev2") is not None
     assert store.get_worker_task_for_upload(job["id"], node["id"], "rev3") is None
     done = store.complete_worker_task(job["id"], node["id"], result_path="r.json.gz", metrics={"sharpe": 1.2}, state="succeeded")
@@ -156,6 +160,13 @@ def client(tmp_path, monkeypatch):
     return TestClient(app)
 
 
+def test_summarize_worker_task_progress():
+    assert worker_runtime._summarize_progress({"day": 5, "total": 20, "date": "2024-01-05"}) == {
+        "phase": "running", "current": 5, "total": 20, "percent": 25.0, "detail": "2024-01-05",
+    }
+    assert worker_runtime._summarize_progress({"stage": "loading", "message": "加载行情"})["phase"] == "loading"
+
+
 def test_runtime_api_saves_sharecode(client, tmp_path):
     r = client.put("/api/backtest-workers/runtime", json={
         "mode": "worker",
@@ -186,8 +197,12 @@ def test_worker_http_flow(client, tmp_path):
     f.write_bytes(b"parquet")
     hb = client.post("/api/workers/heartbeat", headers=headers, json={
         "app_version": "1", "protocol_version": "1", "platform": "linux", "data_revision": "rev",
+        "activity": "syncing_data", "activity_progress": {"phase": "syncing_data", "current": 3, "total": 10, "percent": 30.0},
     })
     assert hb.status_code == 200 and hb.json()["status"] == "enabled" and hb.json()["protocol_ok"] is True
+    me = client.get("/api/workers/me", headers=headers).json()
+    assert me["activity"] == "syncing_data"
+    assert me["activity_progress"]["current"] == 3
     # manifest + file download
     m = client.get("/api/workers/data/manifest", headers=headers).json()
     rel = m["tables"]["kline_daily"]["files"][0]["path"]
@@ -260,8 +275,14 @@ def test_worker_incremental_sync(client, tmp_path, monkeypatch):
 
     monkeypatch.setattr(httpx, "Client", FakeClient)
     worker_data = tmp_path / "worker-data"
-    first = sync_worker_data(cloud_url="http://testserver", token=token, data_dir=worker_data)
+    progress_events = []
+    first = sync_worker_data(
+        cloud_url="http://testserver", token=token, data_dir=worker_data,
+        progress_cb=progress_events.append,
+    )
     assert first["downloaded"] == 1
+    assert progress_events and progress_events[-1]["current"] == progress_events[-1]["total"]
+    assert progress_events[-1]["percent"] == 100.0
     target = worker_data / rel
     assert target.read_bytes() == b"cloud-data"
     second = sync_worker_data(cloud_url="http://testserver", token=token, data_dir=worker_data)

@@ -219,9 +219,16 @@ class BacktestJobStore:
                 "platform TEXT, "
                 "data_revision TEXT, "
                 "created_at TEXT NOT NULL, "
-                "approved_at TEXT"
+                "approved_at TEXT, "
+                "activity TEXT, "
+                "activity_progress TEXT"
                 ")"
             )
+            node_cols = {r[1] for r in conn.execute("PRAGMA table_info(worker_nodes)").fetchall()}
+            if "activity" not in node_cols:
+                conn.execute("ALTER TABLE worker_nodes ADD COLUMN activity TEXT")
+            if "activity_progress" not in node_cols:
+                conn.execute("ALTER TABLE worker_nodes ADD COLUMN activity_progress TEXT")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_worker_nodes_status ON worker_nodes(status)"
             )
@@ -1217,8 +1224,9 @@ class BacktestJobStore:
         keys = (
             "id", "name", "token_hash", "status", "last_seen_at", "app_version",
             "protocol_version", "platform", "data_revision", "created_at", "approved_at",
+            "activity", "activity_progress",
         )
-        return dict(zip(keys, row))
+        return dict(zip(keys, row, strict=False))
 
     def create_worker_node(
         self, *, name: str, token_hash: str, app_version: str | None,
@@ -1258,8 +1266,8 @@ class BacktestJobStore:
             ).fetchall()
         out = []
         for row in rows:
-            node = self._node_row(row[:11])
-            node["current_job_id"] = row[11]
+            node = self._node_row(row[:13])
+            node["current_job_id"] = row[13]
             out.append(node)
         return out
 
@@ -1296,17 +1304,24 @@ class BacktestJobStore:
         self, node_id: str, *, app_version: str | None, protocol_version: str | None,
         platform: str | None, data_revision: str | None,
         running_job_id: str | None = None, progress: list[dict[str, Any]] | None = None,
+        activity: str | None = None, activity_progress: dict[str, Any] | None = None,
         lock_seconds: int = 90,
     ) -> dict[str, Any]:
         at = now()
         lock_until = (datetime.now(UTC) + timedelta(seconds=lock_seconds)).isoformat()
+        activity_progress_raw = (
+            json.dumps(activity_progress, ensure_ascii=False, default=str)
+            if activity_progress is not None else None
+        )
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "UPDATE worker_nodes SET last_seen_at=?, app_version=coalesce(?,app_version), "
                 "protocol_version=coalesce(?,protocol_version), platform=coalesce(?,platform), "
-                "data_revision=coalesce(?,data_revision) WHERE id=?",
-                (at, app_version, protocol_version, platform, data_revision, node_id),
+                "data_revision=coalesce(?,data_revision), activity=coalesce(?,activity), "
+                "activity_progress=coalesce(?,activity_progress) WHERE id=?",
+                (at, app_version, protocol_version, platform, data_revision,
+                 activity, activity_progress_raw, node_id),
             )
             task_ok = True
             cancel = False

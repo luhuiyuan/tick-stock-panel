@@ -9,6 +9,29 @@ function fmtTime(value?: string | null): string {
   return Number.isNaN(d.getTime()) ? value : d.toLocaleString()
 }
 
+const ACTIVITY_LABEL: Record<string, string> = {
+  idle: '空闲',
+  syncing_data: '同步数据',
+  running_job: '执行回测',
+  waiting_config: '等待配置',
+  error: '异常',
+}
+
+function activityLabel(activity?: string | null): string {
+  if (!activity) return '—'
+  return ACTIVITY_LABEL[activity] ?? activity
+}
+
+function fmtProgress(progress?: Record<string, any> | null): string {
+  if (!progress) return ''
+  const parts: string[] = []
+  if (typeof progress.current === 'number' && typeof progress.total === 'number' && progress.total > 0) {
+    parts.push(`${progress.current}/${progress.total}`)
+  }
+  if (typeof progress.percent === 'number') parts.push(`${progress.percent}%`)
+  return parts.join(' ')
+}
+
 export function SettingsRuntimePanel() {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -154,8 +177,9 @@ export function SettingsRuntimePanel() {
             <div>worker 状态：<span className="font-medium text-foreground">{String(worker.state)}</span>{worker.connected ? ' · 已连接' : ' · 未连接'}</div>
             <div className="mt-1">节点：{worker.name || '—'} {worker.node_id ? `(${worker.node_id})` : ''} · 最后心跳 {fmtTime(worker.last_seen_at)}</div>
             <div className="mt-1">数据版本：{worker.data_revision || '尚未同步'} · 已同步文件 {worker.sync_files ?? 0}</div>
+            <div className="mt-1">当前活动：{activityLabel(worker.activity)} {fmtProgress(worker.activity_progress)}{worker.activity_progress?.detail ? ` · ${worker.activity_progress.detail}` : ''}</div>
             {worker.current_job_id && <div className="mt-1">当前任务：{worker.current_job_id} · {worker.current_job_state || 'running'}</div>}
-            {worker.last_progress && <div className="mt-1 text-muted">进度：{JSON.stringify(worker.last_progress)}</div>}
+            {worker.last_progress && <div className="mt-1 text-muted">最近进度：{JSON.stringify(worker.last_progress)}</div>}
             {worker.last_error && <div className="mt-1 text-danger">最近错误：{worker.last_error}</div>}
           </div>
         )}
@@ -188,7 +212,7 @@ export function SettingsRuntimePanel() {
               <table className="w-full min-w-[860px] text-left text-xs">
                 <thead className="text-muted">
                   <tr className="border-b border-border">
-                    <th className="py-2 pr-3">节点</th><th className="py-2 pr-3">状态</th><th className="py-2 pr-3">最后心跳</th><th className="py-2 pr-3">版本</th><th className="py-2 pr-3">数据版本</th><th className="py-2 pr-3">当前任务</th><th className="py-2">操作</th>
+                    <th className="py-2 pr-3">节点</th><th className="py-2 pr-3">状态</th><th className="py-2 pr-3">最后心跳</th><th className="py-2 pr-3">版本</th><th className="py-2 pr-3">数据版本</th><th className="py-2 pr-3">当前活动</th><th className="py-2 pr-3">当前任务</th><th className="py-2">操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -201,6 +225,10 @@ export function SettingsRuntimePanel() {
                         <td className="py-2 pr-3">{fmtTime(node.last_seen_at)}{node.online === false && <div className="text-muted">离线</div>}</td>
                         <td className="py-2 pr-3">{node.app_version || '—'}<div className="text-muted">协议 v{node.protocol_version || '—'}</div></td>
                         <td className="py-2 pr-3"><span className="font-mono">{node.data_revision ? node.data_revision.slice(0, 10) : '未同步'}</span>{stale && node.data_revision && <div className="mt-1 text-amber-500">落后</div>}</td>
+                        <td className="py-2 pr-3">
+                          <div>{activityLabel(node.activity)} {fmtProgress(node.activity_progress)}</div>
+                          {node.activity_progress?.detail && <div className="mt-1 max-w-[240px] truncate text-muted" title={node.activity_progress.detail}>{node.activity_progress.detail}</div>}
+                        </td>
                         <td className="py-2 pr-3 font-mono">{node.current_job_id || '—'}</td>
                         <td className="py-2">
                           <div className="flex flex-wrap gap-1.5">
@@ -213,7 +241,7 @@ export function SettingsRuntimePanel() {
                       </tr>
                     )
                   })}
-                  {!nodes.length && <tr><td colSpan={7} className="py-8 text-center text-muted">暂无节点。worker 配置云端地址并连接后会出现在这里。</td></tr>}
+                  {!nodes.length && <tr><td colSpan={8} className="py-8 text-center text-muted">暂无节点。worker 配置云端地址并连接后会出现在这里。</td></tr>}
                 </tbody>
               </table>
             </div>

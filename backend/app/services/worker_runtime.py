@@ -193,6 +193,8 @@ def get_worker_status(data_dir: Path | str | None = None) -> dict[str, Any]:
         "sharecode": get_runtime_config(root)["sharecode"] or node.get("sharecode") or "",
         "data_revision": status.get("data_revision") or sync_state.get("revision") or local_data_revision(root),
         "sync_files": len(sync_state.get("files") or {}) if isinstance(sync_state.get("files"), dict) else 0,
+        "activity": status.get("activity") or "idle",
+        "activity_progress": status.get("activity_progress") if isinstance(status.get("activity_progress"), dict) else {},
     }
 
 
@@ -227,6 +229,106 @@ class WorkerCloudClient:
         resp = self.http.get(self.url(path), headers=self.headers())
         resp.raise_for_status()
         return resp.json() if resp.content else {}
+
+
+def _post_heartbeat(
+    client: WorkerCloudClient, data_dir: Path, *,
+    activity: str, activity_progress: dict[str, Any] | None = None,
+    running_job_id: str | None = None,
+    progress: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "data_revision": local_data_revision(data_dir),
+        "app_version": __version__,
+        "protocol_version": WORKER_PROTOCOL_VERSION,
+        "platform": f"{platform.system()} {platform.release()}",
+        "activity": activity,
+        "activity_progress": activity_progress or {},
+    }
+    if running_job_id:
+        payload["running_job_id"] = running_job_id
+    if progress:
+        payload["progress"] = progress
+    resp = client.post("/api/workers/heartbeat", payload)
+    _set_status(
+        data_dir,
+        last_seen_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        activity=activity,
+        activity_progress=activity_progress or {},
+    )
+    return resp
+
+
+def _summarize_progress(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {"phase": "running", "detail": str(payload)[:300]}
+
+    def _num(value: Any) -> float | None:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    current = next(
+        (_num(payload.get(key)) for key in ("current", "day", "done", "processed") if _num(payload.get(key)) is not None),
+        None,
+    )
+    total = next(
+        (_num(payload.get(key)) for key in ("total", "days", "count") if _num(payload.get(key)) is not None),
+        None,
+    )
+    percent = _num(payload.get("percent"))
+    if percent is None and current is not None and total and total > 0:
+        percent = round(current * 100.0 / total, 1)
+    detail = next(
+        (payload.get(key) for key in ("date", "stage", "message", "step", "detail") if payload.get(key) not in (None, "")),
+        "",
+    )
+    out: dict[str, Any] = {"phase": str(payload.get("phase") or payload.get("stage") or "running")}
+    if current is not None:
+        out["current"] = int(current) if current.is_integer() else current
+    if total is not None:
+        out["total"] = int(total) if total.is_integer() else total
+    if percent is not None:
+        out["percent"] = percent
+    out["detail"] = str(detail)[:300]
+    return out
+
+
+def _sync_with_heartbeat(
+    client: WorkerCloudClient, data_dir: Path, *,
+    cloud_url: str, token: str, sharecode: str, manifest: dict[str, Any],
+) -> dict[str, Any]:
+    progress_lock = threading.Lock()
+    progress: dict[str, Any] = {
+        "phase": "syncing_data", "current": 0, "total": 0, "percent": 0.0,
+        "detail": "准备同步数据",
+    }
+
+    def progress_cb(msg: dict[str, Any]) -> None:
+        with progress_lock:
+            progress.update(msg)
+
+    stop_hb = threading.Event()
+
+    def heartbeat_loop() -> None:
+        while True:
+            with progress_lock:
+                snapshot = dict(progress)
+            try:
+                _post_heartbeat(client, data_dir, activity="syncing_data", activity_progress=snapshot)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("worker sync heartbeat failed: %s", exc)
+            if stop_hb.wait(HEARTBEAT_SECONDS):
+                return
+
+    hb_thread = threading.Thread(target=heartbeat_loop, name="worker-sync-heartbeat", daemon=True)
+    hb_thread.start()
+    try:
+        return sync_worker_data(
+            cloud_url=cloud_url, token=token, data_dir=data_dir,
+            manifest=manifest, sharecode=sharecode, progress_cb=progress_cb,
+        )
+    finally:
+        stop_hb.set()
+        hb_thread.join(timeout=2.0)
 
 
 def _register_if_needed(client: WorkerCloudClient, data_dir: Path, cloud_url: str, sharecode: str = "") -> None:
@@ -274,30 +376,35 @@ def _run_claimed_job(
     stop_hb = threading.Event()
     cancel_seen = {"value": False}
 
+    activity_progress: dict[str, Any] = {
+        "phase": "starting", "current": 0, "total": 0, "percent": 0.0, "detail": "回测执行中",
+    }
+
     def progress_cb(msg: dict[str, Any]) -> None:
         with progress_lock:
             pending_progress.append(msg)
 
     def heartbeat_loop() -> None:
-        while not stop_hb.wait(HEARTBEAT_SECONDS):
+        nonlocal activity_progress
+        while True:
             with progress_lock:
                 chunk = list(pending_progress)
                 pending_progress.clear()
+                if chunk:
+                    activity_progress = _summarize_progress(chunk[-1])
             try:
-                resp = client.post("/api/workers/heartbeat", {
-                    "running_job_id": job_id,
-                    "progress": chunk,
-                    "data_revision": local_data_revision(data_dir),
-                    "app_version": __version__,
-                    "protocol_version": WORKER_PROTOCOL_VERSION,
-                    "platform": f"{platform.system()} {platform.release()}",
-                })
+                resp = _post_heartbeat(
+                    client, data_dir, activity="running_job",
+                    activity_progress=activity_progress,
+                    running_job_id=job_id, progress=chunk,
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("worker task heartbeat failed: %s", exc)
+                if stop_hb.wait(HEARTBEAT_SECONDS):
+                    return
                 continue
-            with _STATUS_LOCK:
-                _STATUS["last_seen_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                if chunk:
+            if chunk:
+                with _STATUS_LOCK:
                     _STATUS["last_progress"] = chunk[-1]
             if resp.get("cancel"):
                 cancel_seen["value"] = True
@@ -307,8 +414,13 @@ def _run_claimed_job(
                 cancel_seen["value"] = True
                 cancel_event.set()
                 return
+            if stop_hb.wait(HEARTBEAT_SECONDS):
+                return
 
-    _set_status(data_dir, current_job_id=job_id, current_job_state="running", last_error=None)
+    _set_status(
+        data_dir, current_job_id=job_id, current_job_state="running", last_error=None,
+        activity="running_job", activity_progress=activity_progress,
+    )
     hb_thread = threading.Thread(target=heartbeat_loop, name="worker-task-heartbeat", daemon=True)
     hb_thread.start()
     try:
@@ -345,6 +457,7 @@ def _run_claimed_job(
     finally:
         stop_hb.set()
         hb_thread.join(timeout=2.0)
+        _set_status(data_dir, activity="idle", activity_progress={})
 
 
 def httpx_timeout():
@@ -376,7 +489,10 @@ def _worker_loop(data_dir: Path) -> None:
     last_manifest_check = 0.0
     first_sync = True
     _cleanup_sync_temps(data_dir)
-    _set_status(data_dir, current_job_id=None, current_job_state=None, state="starting", last_error=None)
+    _set_status(
+        data_dir, current_job_id=None, current_job_state=None, state="starting", last_error=None,
+        activity="idle", activity_progress={},
+    )
     try:
         while not _STOP.is_set():
             try:
@@ -391,13 +507,7 @@ def _worker_loop(data_dir: Path) -> None:
                     _set_status(data_dir, connected=False, state="waiting_restart", last_error="云端地址或分享码已变化，请重启")
                     _STOP.wait(POLL_SECONDS)
                     continue
-                hb = client.post("/api/workers/heartbeat", {
-                    "data_revision": local_data_revision(data_dir),
-                    "app_version": __version__,
-                    "protocol_version": WORKER_PROTOCOL_VERSION,
-                    "platform": f"{platform.system()} {platform.release()}",
-                })
-                _set_status(data_dir, last_seen_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+                hb = _post_heartbeat(client, data_dir, activity="idle", activity_progress={})
                 status = hb.get("status")
                 if status != "enabled":
                     _set_status(data_dir, connected=True, state=status or "pending", last_error=None)
@@ -413,16 +523,26 @@ def _worker_loop(data_dir: Path) -> None:
                     manifest_resp = client.get("/api/workers/data/manifest")
                     cloud_rev = manifest_resp.get("revision")
                     if cloud_rev and (cloud_rev != local_data_revision(data_dir) or first_sync):
-                        _set_status(data_dir, state="syncing")
+                        _set_status(
+                            data_dir, state="syncing", activity="syncing_data",
+                            activity_progress={
+                                "phase": "syncing_data", "current": 0, "total": 0,
+                                "percent": 0.0, "detail": "准备同步数据",
+                            },
+                        )
                         try:
-                            sync_worker_data(
-                                cloud_url=cloud_url, token=token, data_dir=data_dir,
-                                manifest=manifest_resp, sharecode=sharecode,
+                            _sync_with_heartbeat(
+                                client, data_dir, cloud_url=cloud_url, token=token,
+                                sharecode=sharecode, manifest=manifest_resp,
                             )
                             first_sync = False
                             last_manifest_check = 0.0
+                            _set_status(data_dir, activity="idle", activity_progress={})
                         except Exception as exc:  # noqa: BLE001
-                            _set_status(data_dir, state="sync_failed", last_error=str(exc))
+                            _set_status(
+                                data_dir, state="sync_failed", last_error=str(exc),
+                                activity="error", activity_progress={"phase": "error", "detail": str(exc)[:300]},
+                            )
                             _STOP.wait(POLL_SECONDS)
                             continue
                 if _STOP.is_set():
@@ -439,7 +559,10 @@ def _worker_loop(data_dir: Path) -> None:
                 if status_code == 401:
                     _credentials_path(data_dir).unlink(missing_ok=True)
                     _node_path(data_dir).unlink(missing_ok=True)
-                _set_status(data_dir, connected=False, state="error", last_error=str(exc))
+                _set_status(
+                    data_dir, connected=False, state="error", last_error=str(exc),
+                    activity="error", activity_progress={"phase": "error", "detail": str(exc)[:300]},
+                )
                 _STOP.wait(POLL_SECONDS)
     finally:
         client.close()

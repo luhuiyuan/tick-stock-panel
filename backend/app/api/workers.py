@@ -125,6 +125,8 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
 def worker_heartbeat(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     node = _worker(request)
     store = get_store()
+    activity = body.get("activity") if isinstance(body.get("activity"), str) else None
+    activity_progress = body.get("activity_progress") if isinstance(body.get("activity_progress"), dict) else None
     store.heartbeat_worker(
         node["id"],
         app_version=body.get("app_version"),
@@ -133,6 +135,8 @@ def worker_heartbeat(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         data_revision=body.get("data_revision"),
         running_job_id=body.get("running_job_id"),
         progress=body.get("progress") if isinstance(body.get("progress"), list) else None,
+        activity=activity[:64] if activity else None,
+        activity_progress=activity_progress,
         lock_seconds=90,
     )
     updated = store.get_worker_node(node["id"]) or node
@@ -150,7 +154,21 @@ def worker_me(request: Request) -> dict[str, Any]:
     return {
         "node_id": node["id"], "name": node["name"], "status": node["status"],
         "protocol_version": node.get("protocol_version"), "data_revision": node.get("data_revision"),
+        "activity": node.get("activity"), "activity_progress": _decode_activity_progress(node),
     }
+
+
+def _decode_activity_progress(node: dict[str, Any]) -> dict[str, Any]:
+    raw = node.get("activity_progress")
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 @worker_router.get("/data/manifest")
@@ -304,6 +322,7 @@ def _public_node(node: dict[str, Any]) -> dict[str, Any]:
             offline = True
     out["online"] = not offline
     out["protocol_ok"] = node.get("protocol_version") == WORKER_PROTOCOL_VERSION
+    out["activity_progress"] = _decode_activity_progress(node)
     return out
 
 

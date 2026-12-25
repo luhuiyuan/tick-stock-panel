@@ -12,6 +12,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
@@ -230,6 +231,7 @@ def _save_sync_state(data_dir: Path, state: dict[str, Any]) -> None:
 def sync_worker_data(
     *, cloud_url: str, token: str, data_dir: Path | str | None = None,
     manifest: dict[str, Any] | None = None, sharecode: str | None = None,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Download missing/changed files from cloud manifest into DATA_DIR."""
     import httpx
@@ -251,46 +253,72 @@ def sync_worker_data(
         state = _load_sync_state(root)
         state_files = state.get("files") if isinstance(state.get("files"), dict) else {}
         new_files: dict[str, dict[str, Any]] = {}
-        downloaded = 0
-        skipped = 0
+        entries: list[tuple[str, int, str]] = []
         for table in (manifest.get("tables") or {}).values():
             for entry in table.get("files") or []:
                 rel = entry.get("path")
                 if not isinstance(rel, str):
                     continue
-                size = int(entry.get("size") or 0)
-                sha = str(entry.get("sha256") or "")
-                target = _safe_local_path(root, rel)
-                cached = state_files.get(rel) if isinstance(state_files.get(rel), dict) else None
-                if target.is_file() and target.stat().st_size == size:
-                    if cached and cached.get("sha256") == sha and cached.get("size") == size:
-                        new_files[rel] = {"size": size, "sha256": sha}
-                        skipped += 1
-                        continue
-                    if _sha256_file(target) == sha:
-                        new_files[rel] = {"size": size, "sha256": sha}
-                        skipped += 1
-                        continue
-                encoded = quote(rel, safe="/")
-                tmp = target.with_suffix(target.suffix + ".worker-tmp")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    with client.stream(
-                        "GET", build_worker_url(base, f"/api/workers/data/files/{encoded}", sharecode, token),
-                        headers={"Authorization": f"Bearer {token}", "X-Worker-Token": token},
-                    ) as resp:
-                        resp.raise_for_status()
-                        with tmp.open("wb") as fh:
-                            for chunk in resp.iter_bytes(1024 * 1024):
-                                fh.write(chunk)
-                    if tmp.stat().st_size != size or _sha256_file(tmp) != sha:
-                        raise WorkerSyncError(f"文件校验失败: {rel}")
-                    os.replace(tmp, target)
+                entries.append((rel, int(entry.get("size") or 0), str(entry.get("sha256") or "")))
+        total = len(entries)
+        processed = 0
+
+        def report(detail: str) -> None:
+            if progress_cb is None:
+                return
+            try:
+                progress_cb({
+                    "phase": "syncing_data",
+                    "current": processed,
+                    "total": total,
+                    "percent": round(processed * 100.0 / total, 1) if total else 100.0,
+                    "detail": detail,
+                })
+            except Exception:  # progress must never break sync
+                logger.debug("worker sync progress callback failed", exc_info=True)
+
+        report("准备同步数据")
+        downloaded = 0
+        skipped = 0
+        for rel, size, sha in entries:
+            target = _safe_local_path(root, rel)
+            cached = state_files.get(rel) if isinstance(state_files.get(rel), dict) else None
+            if target.is_file() and target.stat().st_size == size:
+                if cached and cached.get("sha256") == sha and cached.get("size") == size:
                     new_files[rel] = {"size": size, "sha256": sha}
-                    downloaded += 1
-                finally:
-                    tmp.unlink(missing_ok=True)
+                    skipped += 1
+                    processed += 1
+                    report(rel)
+                    continue
+                if _sha256_file(target) == sha:
+                    new_files[rel] = {"size": size, "sha256": sha}
+                    skipped += 1
+                    processed += 1
+                    report(rel)
+                    continue
+            encoded = quote(rel, safe="/")
+            tmp = target.with_suffix(target.suffix + ".worker-tmp")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with client.stream(
+                    "GET", build_worker_url(base, f"/api/workers/data/files/{encoded}", sharecode, token),
+                    headers={"Authorization": f"Bearer {token}", "X-Worker-Token": token},
+                ) as resp:
+                    resp.raise_for_status()
+                    with tmp.open("wb") as fh:
+                        for chunk in resp.iter_bytes(1024 * 1024):
+                            fh.write(chunk)
+                if tmp.stat().st_size != size or _sha256_file(tmp) != sha:
+                    raise WorkerSyncError(f"文件校验失败: {rel}")
+                os.replace(tmp, target)
+                new_files[rel] = {"size": size, "sha256": sha}
+                downloaded += 1
+                processed += 1
+                report(rel)
+            finally:
+                tmp.unlink(missing_ok=True)
         _save_sync_state(root, {"revision": revision, "files": new_files, "updated_at": time.time()})
+        report("同步数据完成")
         return {"revision": revision, "downloaded": downloaded, "skipped": skipped, "files": len(new_files)}
     finally:
         client.close()

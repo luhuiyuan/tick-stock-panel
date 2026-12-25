@@ -13,6 +13,14 @@ export interface WorkerNode {
   data_revision?: string | null
   approved_at?: string | null
   current_job_id?: string | null
+  activity?: string | null
+  activity_progress?: {
+    phase?: string
+    current?: number
+    total?: number
+    percent?: number
+    detail?: string
+  } | null
   online?: boolean
   protocol_ok?: boolean
   data_revision_matches?: boolean
