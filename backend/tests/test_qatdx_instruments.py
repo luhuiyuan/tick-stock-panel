@@ -75,7 +75,7 @@ def test_stock_bars_returns_newest_bars(monkeypatch: pytest.MonkeyPatch) -> None
         def get_security_bars(self, category, market, code, start, count):
             return page if start == 0 else []
 
-    monkeypatch.setattr(qclient, "_call", lambda fn: fn(_FakeAPI()))
+    monkeypatch.setattr(qclient, "_call", lambda fn, **_kwargs: fn(_FakeAPI()))
     rows = qclient.stock_bars(0, "000001", 9, 2)
     assert [(r["month"], r["day"]) for r in rows] == [(7, 20), (7, 21)]
 
@@ -106,13 +106,14 @@ def test_provider_empty_result_falls_back_to_tickflow(monkeypatch: pytest.Monkey
 def test_sync_instruments_keeps_existing_table_when_all_sources_fail(
     tmp_path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """全源 0 行时返回 0 且不覆盖已有维表(否则会把可用维表清空)。"""
+    """全源失败时明确报错，且不覆盖已有维表(否则会把可用维表清空)。"""
     out = tmp_path / "instruments"
     out.mkdir(parents=True)
     pl.DataFrame({"symbol": ["600000.SH"], "name": ["浦发银行"]}).write_parquet(
         out / "instruments.parquet"
     )
-    monkeypatch.setattr(isync, "_fetch_instruments_via_provider", lambda: None)
+    monkeypatch.setattr(isync, "_custom_instrument_fetcher", lambda: None)
+    monkeypatch.setattr(isync, "sleep", lambda _: None)
 
     class _FailClient:
         class exchanges:  # noqa: N801 - 结构体内联 fake
@@ -122,6 +123,7 @@ def test_sync_instruments_keeps_existing_table_when_all_sources_fail(
 
     monkeypatch.setattr(isync, "get_client", lambda: _FailClient())
 
-    assert isync.sync_instruments(tmp_path) == 0
+    with pytest.raises(isync.InstrumentSyncError, match="股票名单同步失败"):
+        isync.sync_instruments(tmp_path)
     kept = pl.read_parquet(out / "instruments.parquet")
     assert kept["symbol"].to_list() == ["600000.SH"]

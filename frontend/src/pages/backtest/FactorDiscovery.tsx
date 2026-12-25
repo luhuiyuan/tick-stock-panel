@@ -200,8 +200,8 @@ function BatchDiscovery({
 
   const includeAlpha158 = assetType === 'stock'
   const columns = useQuery({
-    queryKey: includeAlpha158 ? QK.factorColumnsExperimental : QK.factorColumns,
-    queryFn: includeAlpha158 ? api.factorColumnsExperimental : api.factorColumns,
+    queryKey: QK.factorColumnsFor(assetType, includeAlpha158),
+    queryFn: () => api.factorColumnsFor(assetType, includeAlpha158),
   })
   const watchlist = useQuery({
     queryKey: QK.watchlist,
@@ -487,6 +487,7 @@ function BatchDiscovery({
                           className="h-3.5 w-3.5 shrink-0 accent-accent"
                         />
                         <span className="min-w-0 truncate" title={`${item.label} (${item.id}) · ${item.desc}`}>{definitionOptionLabel(item)}</span>
+                        {item.data_hint && <span className="ml-auto max-w-[50%] shrink-0 text-[10px] text-warning">{item.data_hint}</span>}
                       </label>
                     )
                   })}

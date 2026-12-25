@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 import polars as pl
@@ -137,10 +138,17 @@ class WriterMixin:
             self._optimistic_upsert_partition(out, date_df, publication)
 
     @staticmethod
-    def _partition_fingerprint(path: Path) -> tuple[int, int] | None:
+    def _partition_fingerprint(path: Path | int) -> tuple[int, ...] | None:  # type: ignore[override]
+        """修补按路径检查，合并读取时按已打开的文件描述符检查。"""
+        if isinstance(path, int):
+            try:
+                st = os.fstat(path)
+            except OSError:
+                return None
+            return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
         return parquet_fingerprint(path)
 
-    def _read_partition_base(self, path: Path) -> tuple[pl.DataFrame, tuple[int, int] | None]:
+    def _read_partition_snapshot(self, path: Path):
         return read_parquet_snapshot(path)
 
     def _optimistic_upsert_partition(
@@ -167,7 +175,7 @@ class WriterMixin:
             ).sort(["symbol", "date"])
 
         for _ in range(retries):
-            existing, base_fp = self._read_partition_base(out)
+            existing, base_fp = self._read_partition_snapshot(out)
             merged = _merge(existing)
             with self._write_lock:
                 if self._partition_fingerprint(out) != base_fp:
@@ -176,7 +184,7 @@ class WriterMixin:
             return
         # 乐观重试耗尽 (罕见: 高频并发写同一分区): 退回锁内全量模式保证正确性
         with self._write_lock:
-            existing, _ = self._read_partition_base(out)
+            existing, _ = self._read_partition_snapshot(out)
             self._write_partition_locked(out, _merge(existing), existing, publication)
 
     def _write_partition_locked(
@@ -344,6 +352,6 @@ class WriterMixin:
             return
         # 覆写语义: 读旧内容只为跳过无变化的写, 读在锁外 (误判最多造成一次
         # 冗余覆写, 不影响正确性); 锁内只做替换 + commit。
-        existing, _ = self._read_partition_base(out)
+        existing, _ = self._read_partition_snapshot(out)
         with self._write_lock:
             self._write_partition_locked(out, df_storage, existing, publication)

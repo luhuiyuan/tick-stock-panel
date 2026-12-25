@@ -21,6 +21,7 @@ from typing import Any, Literal
 
 import numpy as np
 import polars as pl
+from tivelo_backtest.research.panel_selection import sort_strategy_rows
 
 from app.indicators import chan_signals
 
@@ -1383,12 +1384,8 @@ class StrategyEngine:
             )
             if limit is not None:
                 df = df.filter(pl.int_range(pl.len()).over(group) < limit)
-        elif "score" in df.columns:
-            df = df.sort("score", descending=order_desc, nulls_last=True)
-        elif s.meta.get("order_by") and s.meta["order_by"] != "score":
-            ob = s.meta["order_by"]
-            if ob in df.columns:
-                df = df.sort(ob, descending=order_desc, nulls_last=True)
+        else:
+            df = sort_strategy_rows(df, s.meta.get("order_by"), order_desc)
         if limit is not None and not minute_etf:
             df = df.head(limit)
 

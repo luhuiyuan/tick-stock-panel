@@ -24,7 +24,11 @@ import numpy as np
 import polars as pl
 from tivelo_backtest.legacy import minute_strategy
 from tivelo_backtest.research.matrix import LEGACY_PRICE_SCALE
-from tivelo_backtest.research.panel_selection import apply_panel_score, panel_signal_mask
+from tivelo_backtest.research.panel_selection import (
+    apply_panel_score,
+    panel_score_descending,
+    panel_signal_mask,
+)
 from tivelo_contracts.errors import ErrorCode, TiveloError
 
 from app.backtest.dynamic_daily import REPLAY_SCALE, current_replay
@@ -2159,11 +2163,10 @@ class StrategyBacktestService:
                          "phase": "dynamic_signals"})
 
         position_policy_compute, position_policy_params = _resolve_position_policy(config)
-        # Fused and weighted scores retain their numerical value for thresholds and attribution.
-        # Matrix strategies and unweighted panel order_by already encode their sort direction.
-        use_strategy_order = s.execution_backend == "composite" or (
-            _panel_backend(s.execution_backend) and bool(effective_scoring(s.meta.get("scoring"), overrides))
-        )
+        descending = bool(s.meta.get("descending", True))
+        score_descending = descending if s.execution_backend == "composite" else True
+        if _panel_backend(s.execution_backend):
+            score_descending = panel_score_descending(effective_scoring(s.meta.get("scoring"), overrides), descending)
         matcher_config = MatcherConfig(
             matching=config.matching,
             entry_fill=config.entry_fill,
@@ -2190,7 +2193,7 @@ class StrategyBacktestService:
             position_policy_params=position_policy_params,
             minute_fill=config.minute_fill,
             asset_type=config.asset_type,
-            score_descending=bool(s.meta.get("descending", True)) if use_strategy_order else True,
+            score_descending=score_descending,
             hold_limit_up=hold_limit_up,
             take_profit_mode=take_profit_mode,
         )
@@ -2769,11 +2772,7 @@ class StrategyBacktestService:
             result.stats["shared_prepare_timing_ms"] = prepared.prepare_timing_ms
             result.stats["matrix_compute_cache"] = prepared.compute_cache.snapshot()
 
-        benchmark_curve = (
-            self._build_benchmark_curve(config.start, config.end)
-            if result_policy.include_benchmark
-            else []
-        )
+        benchmark_curve = self._attach_benchmark(result) if result_policy.include_benchmark else []
 
         # 构建策略信息
         strategy_info = {
@@ -3228,11 +3227,7 @@ class StrategyBacktestService:
             "dropped_axis_hits": run.dropped_axis_hits,
         }
 
-        benchmark_curve = (
-            self._build_benchmark_curve(config.start, config.end)
-            if result_policy.include_benchmark
-            else []
-        )
+        benchmark_curve = self._attach_benchmark(result) if result_policy.include_benchmark else []
         strategy_info = {
             "id": s.meta.get("id", config.strategy_id),
             "name": s.meta.get("name", config.strategy_id),
@@ -3384,18 +3379,6 @@ class StrategyBacktestService:
             })
             drawdown_curve.append({"date": d_str, "value": round(dd, 4)})
 
-        # 同期上证收益 (用 benchmark close 算)
-        benchmark_curve = (
-            self._build_benchmark_curve(daily["date"].min(), daily["date"].max())
-            if daily.height > 0
-            else []
-        )
-        benchmark_return = 0.0
-        if benchmark_curve:
-            closes = [b["close"] for b in benchmark_curve if b.get("close")]
-            if len(closes) >= 2 and closes[0] > 0:
-                benchmark_return = closes[-1] / closes[0] - 1
-
         total_return = equity - 1.0
         max_dd = min((d["value"] for d in drawdown_curve), default=0.0)
 
@@ -3433,18 +3416,18 @@ class StrategyBacktestService:
             "total_return": round(float(total_return), 4),
             "max_drawdown": round(float(max_dd), 4),
             "sharpe": round(sharpe, 2),
-            "benchmark_return": round(float(benchmark_return), 4),
-            "excess": round(float(total_return - benchmark_return), 4),
             "return_distribution": dist,
         }
 
-        return SimResult(
+        result = SimResult(
             equity_curve=equity_curve,
             drawdown_curve=drawdown_curve,
             trades=[],
             per_symbol_stats=[],
             stats=stats,
         )
+        self._attach_benchmark(result)
+        return result
 
     # ── 向量化信号生成 ──
 
@@ -3784,37 +3767,22 @@ class StrategyBacktestService:
             combined = (combined & m) if logic == "and" else (combined | m)
         return combined
 
-    def _build_benchmark_curve(self, start: date, end: date) -> list[dict]:
-        try:
-            df = self.engine.repo.get_index_daily(
-                BENCHMARK_SYMBOL, start, end, columns=["date", "close"], include_live=False,
-            )
-        except Exception as e:  # noqa: BLE001 — 记录可选分析或用户表达式失败
-            logger.warning("load benchmark %s failed: %s", BENCHMARK_SYMBOL, e)
-            return []
-
-        evidence = getattr(self.engine, "_evidence", None)
-        if evidence is not None:
-            evidence.record_frame("benchmark", df)
-
-        if df.is_empty() or "close" not in df.columns:
-            return []
-
-        df = df.filter(pl.col("close").is_not_null() & (pl.col("close") > 0)).sort("date")
-        if df.is_empty():
-            return []
-
-        return [
-            {
-                "date": str(row["date"])[:10],
-                "value": round(float(row["close"]), 4),
-                "close": round(float(row["close"]), 4),
-                "name": "上证指数",
-                "symbol": BENCHMARK_SYMBOL,
-            }
-            for row in df.iter_rows(named=True)
-            if row["close"] is not None
-        ]
+    def _attach_benchmark(self, result: SimResult) -> list[dict]:
+        # 全量模式可能在信号窗口结束后才平仓，按实际净值区间读取已收盘的指数日线。
+        prices = pl.DataFrame()
+        if result.equity_curve:
+            start = date.fromisoformat(str(result.equity_curve[0]["date"])[:10])
+            end = date.fromisoformat(str(result.equity_curve[-1]["date"])[:10])
+            try:
+                prices = self.engine.repo.get_index_daily(
+                    BENCHMARK_SYMBOL, start, end, columns=["date", "close"], include_live=False,
+                )
+            except Exception as exc:  # noqa: BLE001 — 基准行情缺失不影响策略回测
+                logger.warning("load benchmark %s failed: %s", BENCHMARK_SYMBOL, exc)
+            evidence = getattr(self.engine, "_evidence", None)
+            if evidence is not None and not prices.is_empty():
+                evidence.record_frame("benchmark", prices)
+        return result.attach_benchmark(prices, symbol=BENCHMARK_SYMBOL, name="上证指数")
 
     # ── 工具 ──
 
@@ -4011,72 +3979,11 @@ class StrategyBacktestService:
     ) -> pl.DataFrame:
         scoring = effective_scoring(s.meta.get("scoring"), overrides)
         directions = effective_scoring_directions(overrides, s.meta)
-
-        work = materialize_scoring_columns(panel, scoring.keys())
-        temporary_scoring_columns = [name for name in scoring if name not in panel.columns and name in work.columns]
-        has_universe = universe_mask is not None and len(universe_mask) == len(panel)
-        if has_universe:
-            work = work.with_columns(universe_mask.rename("_score_universe"))
-
-        # 因子归因快照: 在临时因子列被 _finish 丢弃前, 截取候选行的
-        # (symbol, date, 因子值)。与评分共用同一份物化结果, 无第二次计算。
-        if factor_snapshot is not None:
-            snapshot_cols = ["symbol", "date"] + [
-                name for name in scoring if name in work.columns
-            ]
-            if len(snapshot_cols) > 2:
-                frame = work
-                if has_universe:
-                    frame = frame.filter(pl.col("_score_universe"))
-                factor_snapshot["frame"] = frame.select(snapshot_cols)
-
-        def _value_in_universe(value: pl.Expr) -> pl.Expr:
-            if has_universe:
-                return pl.when(pl.col("_score_universe")).then(value).otherwise(None)
-            return value
-
-        def _finish(df: pl.DataFrame) -> pl.DataFrame:
-            temporary = [
-                name
-                for name in ["_score_universe", *temporary_scoring_columns]
-                if name in df.columns
-            ]
-            return df.drop(temporary) if temporary else df
-
-        if scoring:
-            executable = [
-                (str(col), value, weight)
-                for col, weight in scoring.items()
-                if weight and (value := scoring_value_expr(work.columns, str(col))) is not None
-            ]
-            total_weight = sum(weight for _, _, weight in executable)
-            if total_weight > 0:
-                score_parts: list[pl.Expr] = []
-                for name, score_value, weight in executable:
-                    w = weight / total_weight
-                    value = _value_in_universe(score_value)
-                    col_min = value.min().over("date")
-                    col_max = value.max().over("date")
-                    col_range = col_max - col_min
-                    normalized = pl.when(col_range > 0).then(
-                        (score_value - col_min) / col_range
-                    ).otherwise(pl.lit(0.5))
-                    if directions.get(name) == "low":
-                        normalized = 1.0 - normalized
-                    if has_universe:
-                        normalized = pl.when(pl.col("_score_universe")).then(normalized).otherwise(0.0)
-                    score_parts.append(normalized * w)
-                if score_parts:
-                    score_expr = score_parts[0]
-                    for part in score_parts[1:]:
-                        score_expr = score_expr + part
-                    return _finish(work.with_columns((score_expr * 100).fill_null(0).alias("score")))
-
-        order_by = s.meta.get("order_by")
-        if order_by and order_by != "score" and order_by in work.columns:
-            direction = 1 if scoring or s.meta.get("descending", True) else -1
-            score_expr = pl.col(order_by).fill_null(0) * direction
-            if has_universe:
-                score_expr = pl.when(pl.col("_score_universe")).then(score_expr).otherwise(0.0)
-            return _finish(work.with_columns(score_expr.alias("score")))
-        return _finish(work.with_columns(pl.lit(0.0).alias("score")))
+        descending = bool(s.meta.get("descending", True))
+        return apply_panel_score(
+            panel, scoring, directions,
+            order_by=s.meta.get("order_by"), descending=descending,
+            score_descending=panel_score_descending(scoring, descending),
+            universe_mask=universe_mask, factor_snapshot=factor_snapshot,
+            materialize=materialize_scoring_columns, value_expr=scoring_value_expr,
+        )

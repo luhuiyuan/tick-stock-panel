@@ -104,25 +104,26 @@ def atomic_write_parquet(df: pl.DataFrame, path: Path, *, metadata: dict[str, st
         raise
 
 
-def parquet_fingerprint(path: Path) -> tuple[int, int] | None:
+def parquet_fingerprint(path: Path) -> tuple[int, int, int, int] | None:
+    """文件身份指纹; 大小与修改时间相同但被原子替换也能识别。"""
     try:
         st = path.stat()
     except FileNotFoundError:
         return None
-    return (st.st_mtime_ns, st.st_size)
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
 
 
-def read_parquet_snapshot(path: Path) -> tuple[pl.DataFrame, tuple[int, int] | None]:
+def read_parquet_snapshot(path: Path) -> tuple[pl.DataFrame, tuple[int, int, int, int] | None]:
     """Read immutable bytes and fingerprint from the same open file handle."""
-    import polars as pl
-
     try:
         with path.open("rb") as fh:
             st = os.fstat(fh.fileno())
             raw = fh.read()
     except (FileNotFoundError, NotADirectoryError):
+        import polars as pl
         return pl.DataFrame(), None
-    return pl.read_parquet(io.BytesIO(raw)), (st.st_mtime_ns, st.st_size)
+    import polars as pl
+    return pl.read_parquet(raw, glob=False), (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
 
 
 def optimistic_partition_write(

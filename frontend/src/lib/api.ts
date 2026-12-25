@@ -1916,7 +1916,13 @@ export interface BacktestResult {
 }
 
 // ===== Factor Backtest =====
-export interface FactorColumn {
+export interface FactorDataStatus {
+  /** 本地数据源可用性，独立于生命周期。旧版本可能没有该字段。 */
+  data_ready?: boolean | null
+  data_hint?: string | null
+}
+
+export interface FactorColumn extends FactorDataStatus {
   id: string
   label: string
   group: string
@@ -1928,7 +1934,7 @@ export interface FactorColumn {
 export type FactorKind = 'base' | 'virtual' | 'composite' | 'custom'
 export type FactorStability = 'stable' | 'experimental' | 'deprecated'
 
-export interface FactorLibraryItem {
+export interface FactorLibraryItem extends FactorDataStatus {
   id: string
   label: string
   group: string
@@ -2466,7 +2472,7 @@ export interface BacktestEvidence {
     examples: { symbol: string; side: string; signal_date: string; fill_date: string }[]
   }
   limitations: string[]
-  result_summary?: Record<string, number | null>
+  result_summary?: Record<string, number | string | null>
   performance?: {
     phase_ms: Record<string, number>
     lookahead_check_ms: number
@@ -2491,6 +2497,11 @@ export interface StrategyBacktestResult {
     research_scope?: { warning?: string; mode?: string }
     center_rules?: { rule_set?: string; risk_sizing?: boolean; risk_fraction?: number }
     etf_open_positions?: EtfOpenPosition[]
+    benchmark_symbol?: string
+    benchmark_return?: number | null
+    excess_return?: number | null
+    /** 上证指数日收益回归截距 × 252，无风险利率为 0。 */
+    alpha?: number | null
   }
   equity_curve: { date: string; value: number; cash?: number; receivable?: number; positions?: number; exposure?: number }[]
   drawdown_curve: { date: string; value: number }[]
@@ -5348,6 +5359,10 @@ export const api = {
 
   factorColumns: () =>
     request<{ columns: FactorColumn[] }>('/api/backtest/factor/columns'),
+  factorColumnsFor: (assetType: 'stock' | 'etf', includeExperimental = false) =>
+    request<{ columns: FactorColumn[] }>(
+      `/api/backtest/factor/columns?asset_type=${assetType}${includeExperimental ? '&include_experimental=true' : ''}`,
+    ),
 
   factorColumnsExperimental: () =>
     request<{ columns: FactorColumn[] }>('/api/backtest/factor/columns?include_experimental=true'),
