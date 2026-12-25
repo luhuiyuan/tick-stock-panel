@@ -475,6 +475,15 @@ def _persist_sync(cfg, result, *, error: str | None = None, duration_ms: int | N
 @router.post("/strategy/run")
 def strategy_run(req: StrategyBacktestRequest, request: Request):
     """策略回测 — 复用 StrategyDef 体系做全周期回测。"""
+    from app.services import preferences
+    from app.services.worker_runtime import is_worker_mode
+
+    if is_worker_mode():
+        raise HTTPException(409, "当前为 worker 模式，不能在本机执行策略回测")
+    if not preferences.get_local_strategy_backtest_enabled():
+        raise HTTPException(
+            409, "当前已关闭本机策略回测；请开启「是否允许本机执行策略回测」，或提交回测任务由 worker 执行"
+        )
     from app.backtest.strategy import StrategyBacktestConfig
     from app.backtest.worker import BacktestWorkerError, make_worker_task, run_worker_task
 

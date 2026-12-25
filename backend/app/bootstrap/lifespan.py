@@ -87,14 +87,18 @@ def _bootstrap_storage_and_seeds(
     # 去内置化种子迁移必须赶在下方 refresh_cache 之前: enriched 缓存构建时
     # 编译自定义信号表达式, 晚种会让本次启动的看板/梯队引用的 signal_limit_*
     # 列缺失 (跌停恒 0、连板梯队无数据), 直到下一次缓存刷新才自愈。
-    seeded_signals = 0
-    try:
-        with startup_phase(log, "signal seeding"):
-            from app.strategy import custom_signals as _cs_seed
+    from app.services.worker_runtime import is_worker_mode
 
-            seeded_signals = _cs_seed.seed_if_empty(store.data_dir)
-    except Exception as e:  # noqa: BLE001
-        log.warning("signal seeding failed (ignored): %s", e)
+    worker_mode = is_worker_mode(store.data_dir)
+    seeded_signals = 0
+    if not worker_mode:
+        try:
+            with startup_phase(log, "signal seeding"):
+                from app.strategy import custom_signals as _cs_seed
+
+                seeded_signals = _cs_seed.seed_if_empty(store.data_dir)
+        except Exception as e:  # noqa: BLE001
+            log.warning("signal seeding failed (ignored): %s", e)
 
     # 自定义/复合因子载入注册表 (P3); 单个失败只跳过该因子 (fail-隔离)
     with startup_phase(log, "custom factor module import"):
@@ -116,7 +120,7 @@ def _bootstrap_storage_and_seeds(
     # A degraded instance must never rewrite another owner's live run manifests.
     with startup_phase(log, "mining run recovery"):
         recovered_mining_runs = (
-            mining_manager.recover_interrupted() if app.state.mining_lock_acquired else 0
+            mining_manager.recover_interrupted() if (app.state.mining_lock_acquired and not worker_mode) else 0
         )
     app.state.mining_manager = mining_manager
     if recovered_mining_runs:
@@ -131,13 +135,13 @@ def _bootstrap_storage_and_seeds(
             store=MiningRunStore(store.data_dir, namespace="guardian"),
         )
     with startup_phase(log, "guardian run recovery"):
-        recovered_guardian_runs = guardian_manager.recover_interrupted()
+        recovered_guardian_runs = 0 if worker_mode else guardian_manager.recover_interrupted()
     app.state.guardian_manager = guardian_manager
     if recovered_guardian_runs:
         log.warning("recovered %d interrupted guardian runs", recovered_guardian_runs)
 
     # 在接受回测请求前固定 managed generation，避免首批并发 worker 各自创建版本。
-    if settings.backtest_matrix_disk_cache_enabled:
+    if settings.backtest_matrix_disk_cache_enabled and not worker_mode:
         try:
             with startup_phase(log, "enriched generation initialization"):
                 repo.get_matrix_data_generation("stock")
@@ -150,7 +154,10 @@ def _bootstrap_storage_and_seeds(
 
     # Polars 缓存预热 — enriched 的重计算 (107万行 compute_indicators) 推后台,
     # instruments/index/ETF 仍同步 (毫秒级)。应用立即 ready, 指标算完后自动替换。
-    repo.refresh_cache(background=True, warm_enriched=settings.startup_heavy_warmup)
+    repo.refresh_cache(
+        background=not worker_mode,
+        warm_enriched=(not worker_mode) and settings.startup_heavy_warmup,
+    )
     return store, repo, seeded_signals
 
 
@@ -191,20 +198,25 @@ def _bootstrap_providers_and_extensions(
     except Exception as e:  # noqa: BLE001 — 仅日志, 失败不影响启动
         log.warning("能力路由日志输出失败: %s", e)
 
-    # 发布完整冻结快照后再启动行情与监控线程，避免首批事件使用未完成的注册表。
-    from app.extensions.packages import start_managed_extensions
+    from app.services.worker_runtime import is_worker_mode
 
-    start_managed_extensions(
-        app,
-        current_extension_context(data_dir=store.data_dir, repository=repo),
-    )
+    if not is_worker_mode(store.data_dir):
+        # 发布完整冻结快照后再启动行情与监控线程，避免首批事件使用未完成的注册表。
+        from app.extensions.packages import start_managed_extensions
 
-    # 二次开发升级保护: 后台常备备份用户修改的程序文件 (无清单时自动停用)
-    from app.services.upgrade_guard import UpgradeGuard
+        start_managed_extensions(
+            app,
+            current_extension_context(data_dir=store.data_dir, repository=repo),
+        )
 
-    upgrade_guard = UpgradeGuard(store.data_dir)
-    app.state.upgrade_guard = upgrade_guard
-    upgrade_guard.start_background_scan()
+        # 二次开发升级保护: 后台常备备份用户修改的程序文件 (无清单时自动停用)
+        from app.services.upgrade_guard import UpgradeGuard
+
+        upgrade_guard = UpgradeGuard(store.data_dir)
+        app.state.upgrade_guard = upgrade_guard
+        upgrade_guard.start_background_scan()
+    else:
+        app.state.upgrade_guard = None
     return capset
 
 
@@ -218,11 +230,15 @@ async def _bootstrap_market_and_schedulers(
     log: logging.Logger,
 ):
     """阶段 3：行情、盘口、调度器、分钟刷新、自检自愈、扩展拉取与看门狗。"""
+    from app.services.worker_runtime import is_worker_mode
+
+    worker_mode = is_worker_mode(store.data_dir)
     # 全局行情服务
     qs = quote_service_cls()
     app.state.quote_service = qs
     qs.set_repo(repo)
-    qs.boot_check()
+    if not worker_mode:
+        qs.boot_check()
 
     # QuoteService 需要访问 strategy_monitor 等单例
     # 先创建 strategy_monitor，再注入 app.state
@@ -262,99 +278,99 @@ async def _bootstrap_market_and_schedulers(
     app.state.depth_service = depth_service
 
     # 启动调度器(若 enriched 数据为空, 首次启动可手动 POST /api/pipeline/run)
-    try:
-        daily_pipeline.set_app_state(app.state)  # 供 depth_finalize job 访问 depth_service
-        scheduler = daily_pipeline.start_scheduler(repo, capset)
-        app.state.scheduler = scheduler
-    except Exception as e:  # noqa: BLE001
-        log.warning("scheduler not started: %s", e)
-        app.state.scheduler = None
+    app.state.scheduler = None
+    if not worker_mode:
+        try:
+            daily_pipeline.set_app_state(app.state)  # 供 depth_finalize job 访问 depth_service
+            scheduler = daily_pipeline.start_scheduler(repo, capset)
+            app.state.scheduler = scheduler
+        except Exception as e:  # noqa: BLE001
+            log.warning("scheduler not started: %s", e)
 
-    # depth sealed: 启动补跑(当天文件不存在) + 盘中轮询(有能力时)
-    try:
-        depth_service.boot_check(allow_startup_finalize=settings.startup_heavy_warmup)
-        depth_service.start_polling()
-    except Exception as e:  # noqa: BLE001
-        log.warning("depth_service init failed: %s", e)
+        try:
+            depth_service.boot_check(allow_startup_finalize=settings.startup_heavy_warmup)
+            depth_service.start_polling()
+        except Exception as e:  # noqa: BLE001
+            log.warning("depth_service init failed: %s", e)
 
-    try:
-        auction_service.boot_check()
-    except Exception as e:  # noqa: BLE001
-        log.warning("auction_service init failed: %s", e)
+        try:
+            auction_service.boot_check()
+        except Exception as e:  # noqa: BLE001
+            log.warning("auction_service init failed: %s", e)
 
-    # 盘中分钟增量刷新 (Expert 专有): 线程常驻, 开关/时段/能力门控在循环内每轮判断
-    try:
-        from app.services.minute_refresh import MinuteRefreshService
+        try:
+            from app.services.minute_refresh import MinuteRefreshService
 
-        minute_refresh = MinuteRefreshService(repo)
-        minute_refresh.set_app_state(app.state)
-        app.state.minute_refresh = minute_refresh
-        minute_refresh.start()
-    except Exception as e:  # noqa: BLE001
-        log.warning("minute_refresh init failed: %s", e)
+            minute_refresh = MinuteRefreshService(repo)
+            minute_refresh.set_app_state(app.state)
+            app.state.minute_refresh = minute_refresh
+            minute_refresh.start()
+        except Exception as e:  # noqa: BLE001
+            log.warning("minute_refresh init failed: %s", e)
 
-    # 停机缺口自检: 延迟后台扫描, 发现最近交易日的盘中快照/缺口时自动创建修复任务
-    try:
-        import threading
+        try:
+            import threading
 
-        from app.services.data_integrity import boot_integrity_check
+            from app.services.data_integrity import boot_integrity_check
 
-        timer = threading.Timer(30.0, boot_integrity_check, args=(app.state,))
-        timer.daemon = True  # 不阻塞进程退出
-        timer.start()
-    except Exception as e:  # noqa: BLE001
-        log.warning("integrity boot check scheduling failed: %s", e)
+            timer = threading.Timer(30.0, boot_integrity_check, args=(app.state,))
+            timer.daemon = True  # 不阻塞进程退出
+            timer.start()
+        except Exception as e:  # noqa: BLE001
+            log.warning("integrity boot check scheduling failed: %s", e)
 
-    # 启动自愈: 上次进程异常退出可能残留 enriched 发布标记 (state=publishing)
-    try:
-        from app.enriched_generation import recover_stale_publications
+        try:
+            from app.enriched_generation import recover_stale_publications
 
-        recovered_publications = recover_stale_publications(store.data_dir)
-        if recovered_publications:
-            log.warning(
-                "已恢复上次中断的 enriched 发布标记: %s",
-                ", ".join(recovered_publications),
-            )
-    except Exception as e:  # noqa: BLE001
-        log.warning("enriched 发布标记自愈失败 (不影响启动): %s", e)
+            recovered_publications = recover_stale_publications(store.data_dir)
+            if recovered_publications:
+                log.warning(
+                    "已恢复上次中断的 enriched 发布标记: %s",
+                    ", ".join(recovered_publications),
+                )
+        except Exception as e:  # noqa: BLE001
+            log.warning("enriched 发布标记自愈失败 (不影响启动): %s", e)
 
-    # 企业微信智能机器人长连接(可选通道, 失败不阻断启动)
-    try:
-        from app.services.wecom_bot_service import WecomBotService
+        try:
+            from app.services.wecom_bot_service import WecomBotService
 
-        wecom_bot_service = WecomBotService()
-        wecom_bot_service.set_app_state(app.state)
-        app.state.wecom_bot_service = wecom_bot_service
-        wecom_bot_service.boot_check()
-    except Exception as e:  # noqa: BLE001
-        log.warning("wecom_bot_service init failed: %s", e)
+            wecom_bot_service = WecomBotService()
+            wecom_bot_service.set_app_state(app.state)
+            app.state.wecom_bot_service = wecom_bot_service
+            wecom_bot_service.boot_check()
+        except Exception as e:  # noqa: BLE001
+            log.warning("wecom_bot_service init failed: %s", e)
 
-    # 内置扩展表 (概念/行业): 必须在 pull_scheduler.refresh() 之前执行
-    try:
-        from app.services.ext_presets import ensure_builtin_presets
+        try:
+            from app.services.ext_presets import ensure_builtin_presets
 
-        await ensure_builtin_presets(store.data_dir)
-    except Exception as e:  # noqa: BLE001
-        log.warning("内置扩展表初始化失败 (不影响启动): %s", e)
+            await ensure_builtin_presets(store.data_dir)
+        except Exception as e:  # noqa: BLE001
+            log.warning("内置扩展表初始化失败 (不影响启动): %s", e)
+    else:
+        app.state.minute_refresh = None
+        app.state.wecom_bot_service = None
 
-    # 扩展数据定时拉取: 在预设配置就绪后启动, 自动调度 enabled 的预设。
     from app.services.ext_pull import pull_scheduler
 
     pull_scheduler.set_app_state(app.state)
-    pull_scheduler.start(store.data_dir)
-    pull_scheduler.refresh(store.data_dir)
     app.state.pull_scheduler = pull_scheduler
+    if not worker_mode:
+        pull_scheduler.start(store.data_dir)
+        pull_scheduler.refresh(store.data_dir)
 
-    # 财务数据 (需 Expert 套餐): 仅初始化调度器供手动同步
     from app.services.financial_sync import financial_scheduler
 
-    financial_scheduler.start(store.data_dir, capset)
     app.state.financial_scheduler = financial_scheduler
+    if not worker_mode:
+        financial_scheduler.start(store.data_dir, capset)
 
-    # 自愈看门狗: 探测 polars 闸与写锁, 僵死时退出交由 supervisor 拉起
-    from app.watchdog import start_watchdog
+    if not worker_mode:
+        from app.watchdog import start_watchdog
 
-    app.state.watchdog = start_watchdog(app.state, repo)
+        app.state.watchdog = start_watchdog(app.state, repo)
+    else:
+        app.state.watchdog = None
     return pull_scheduler
 
 
@@ -376,16 +392,20 @@ def _bootstrap_strategies_and_monitors(
     from app.strategy.engine import StrategyEngine
     from app.strategy.monitor import MonitorRuleEngine
 
+    from app.services.worker_runtime import is_worker_mode
+
+    worker_mode = is_worker_mode(store.data_dir)
     _screener_svc = ScreenerService(repo)
     _etf_screener_svc = ScreenerService(repo, asset_type="etf")
 
     seeded_strategies = 0
-    try:
-        from app.strategy.strategy_seeds import seed_missing_builtins
+    if not worker_mode:
+        try:
+            from app.strategy.strategy_seeds import seed_missing_builtins
 
-        seeded_strategies = seed_missing_builtins(store.data_dir)
-    except Exception as e:  # noqa: BLE001
-        log.warning("strategy seeding failed (ignored): %s", e)
+            seeded_strategies = seed_missing_builtins(store.data_dir)
+        except Exception as e:  # noqa: BLE001
+            log.warning("strategy seeding failed (ignored): %s", e)
 
     from app.strategy_library import strategy_dirs
 
@@ -396,6 +416,8 @@ def _bootstrap_strategies_and_monitors(
 
     legacy_migration: dict = {}
     try:
+        if worker_mode:
+            raise RuntimeError("worker mode skips local strategy migration")
         from app.strategy.legacy_migrate import archive_unloadable_strategies
 
         if seeded_signals:
@@ -412,7 +434,8 @@ def _bootstrap_strategies_and_monitors(
         if legacy_migration:
             app.state.legacy_migration = legacy_migration
     except Exception as e:  # noqa: BLE001
-        log.warning("legacy migrate failed (ignored): %s", e)
+        if "worker mode skips" not in str(e):
+            log.warning("legacy migrate failed (ignored): %s", e)
 
     app.state.strategy_engine = strategy_engine
     log.info("strategy engine loaded: %d strategies", len(strategy_engine.list_strategies()))
@@ -463,8 +486,8 @@ def _bootstrap_strategies_and_monitors(
         if not matrix_prewarm_owner.schedule(_prewarm):
             log.info("matrix cache prewarm already running or shutting down, skip")
 
-    repo._on_refresh_done = _schedule_matrix_cache_prewarm
-    if repo.enriched_ready:
+    repo._on_refresh_done = None if worker_mode else _schedule_matrix_cache_prewarm
+    if not worker_mode and repo.enriched_ready:
         _schedule_matrix_cache_prewarm()
 
     # 通用监控规则引擎: 启动时 reload 规则到内存态
@@ -481,38 +504,49 @@ def _bootstrap_strategies_and_monitors(
 
     # 自动迁移: 把旧 strategy_monitor_ids 同步为 type=strategy 规则 (统一到监控页)
 
-    try:
-        if preferences.get_strategy_monitor_enabled():
-            ids = preferences.get_strategy_monitor_ids()
-            if ids:
-                names = {s["id"]: s["name"] for s in strategy_engine.list_strategies()}
-                mr_store.migrate_strategy_monitors(store.data_dir, ids, names)
-                log.info("strategy monitor migrated: %d strategies", len(ids))
-    except Exception as e:  # noqa: BLE001
-        log.warning("strategy monitor migration failed: %s", e)
+    if not worker_mode:
+        try:
+            if preferences.get_strategy_monitor_enabled():
+                ids = preferences.get_strategy_monitor_ids()
+                if ids:
+                    names = {s["id"]: s["name"] for s in strategy_engine.list_strategies()}
+                    mr_store.migrate_strategy_monitors(store.data_dir, ids, names)
+                    log.info("strategy monitor migrated: %d strategies", len(ids))
+        except Exception as e:  # noqa: BLE001
+            log.warning("strategy monitor migration failed: %s", e)
 
-    try:
-        # 板块监控目标 key 迁移: 旧 key 含数据源 id/字段, 切源后会失效 → 统一为数据源无关 key
-        from app.services.sector_monitor import migrate_saved_rules
+        try:
+            # 板块监控目标 key 迁移: 旧 key 含数据源 id/字段, 切源后会失效 → 统一为数据源无关 key
+            from app.services.sector_monitor import migrate_saved_rules
 
-        rules, migrated_count = migrate_saved_rules(store.data_dir)
-        if migrated_count:
-            log.info("sector monitor target keys migrated: %d rules", migrated_count)
-        monitor_engine.set_rules(rules)
-        log.info("monitor engine loaded: %d rules", monitor_engine.rule_count)
-    except Exception as e:  # noqa: BLE001
-        log.warning("monitor engine load failed: %s", e)
+            rules, migrated_count = migrate_saved_rules(store.data_dir)
+            if migrated_count:
+                log.info("sector monitor target keys migrated: %d rules", migrated_count)
+            monitor_engine.set_rules(rules)
+            log.info("monitor engine loaded: %d rules", monitor_engine.rule_count)
+        except Exception as e:  # noqa: BLE001
+            log.warning("monitor engine load failed: %s", e)
 
-    try:
-        from app.strategy import paper_watch
+        try:
+            from app.strategy import paper_watch
 
-        synced = paper_watch.sync(store.data_dir, monitor_engine, strategy_engine)
-        log.info("paper watch synced at startup: %d strategies", len(synced["watching"]))
-    except Exception as e:  # noqa: BLE001
-        log.warning("paper watch sync failed (ignored): %s", e)
+            synced = paper_watch.sync(store.data_dir, monitor_engine, strategy_engine)
+            log.info("paper watch synced at startup: %d strategies", len(synced["watching"]))
+        except Exception as e:  # noqa: BLE001
+            log.warning("paper watch sync failed (ignored): %s", e)
+    else:
+        monitor_engine.set_rules([])
 
     app.state.monitor_engine = monitor_engine
     app.state.sector_monitor_service = sector_monitor_service
+    if worker_mode:
+        app.state.engine_job_manager = None
+        app.state.performance_baseline = None
+        app.state.performance_baseline_report = {"reason": "worker_mode"}
+        app.state.verified_signal_baseline = None
+        app.state.strategy_plan_generation = {"status": "disabled", "reason": "worker 模式不执行本地自动回测"}
+        log.info("worker mode: skip local extensions, engine jobs and backtest owner")
+        return matrix_prewarm_owner
 
     # 源码内二次开发启动钩子: 仅暴露稳定只读上下文, 单个扩展失败不影响核心启动。
     extension_registry = app.state.extension_registry
@@ -615,7 +649,9 @@ async def _shutdown_runtime(
     """阶段 5：逆序优雅关闭全部后台任务、调度器与投递线程池。"""
     from app.api.backtest_jobs import shutdown_owner
     from app.services.resource_history import stop_resource_history
+    from app.services.worker_runtime import stop_worker_background
 
+    stop_worker_background()
     stop_resource_history()
     shutdown_owner()
     engine_manager = getattr(app.state, "engine_job_manager", None)
@@ -691,10 +727,26 @@ async def run_application_lifespan(
         seeded_signals,
         log=log,
     )
-    # 运行状态卡片的历史曲线采样 (每 5s, 环形缓冲 30 分钟), 与业务互不阻塞。
-    from app.services.resource_history import start_resource_history
+    from app.services.worker_runtime import is_worker_mode, start_worker_background
 
-    start_resource_history()
+    if is_worker_mode(store.data_dir):
+        start_worker_background(store.data_dir)
+    else:
+        # 运行状态卡片的历史曲线采样 (每 5s, 环形缓冲 30 分钟), 与业务互不阻塞。
+        from app.services.resource_history import start_resource_history
+
+        start_resource_history()
+        # 后台预热 manifest 摘要缓存，避免首个 worker 请求触发全量哈希。
+        try:
+            import threading
+
+            from app.services.worker_data_sync import build_manifest
+
+            threading.Thread(
+                target=build_manifest, args=(store.data_dir,), name="worker-manifest-warm", daemon=True,
+            ).start()
+        except Exception:  # noqa: BLE001
+            log.debug("worker manifest warmup skipped", exc_info=True)
     try:
         yield
     finally:

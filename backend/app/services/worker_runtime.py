@@ -1,0 +1,421 @@
+"""Worker-mode configuration, node identity and background execution loop.
+
+Only active when DATA_DIR/worker/mode.json says ``worker``.  The loop is
+intentionally single-task/single-thread: register -> heartbeat -> sync ->
+claim one strategy job -> execute -> upload result.
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import logging
+import platform
+import socket
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from app import __version__
+from app.config import settings
+from app.services.fs_utils import atomic_write_text
+from app.services.worker_data_sync import (
+    local_data_revision,
+    sync_worker_data,
+)
+
+logger = logging.getLogger(__name__)
+
+WORKER_PROTOCOL_VERSION = "1"
+HEARTBEAT_SECONDS = 10
+LOCK_SECONDS = 90
+POLL_SECONDS = 3
+_STOP = threading.Event()
+_THREAD: threading.Thread | None = None
+_STATUS_LOCK = threading.Lock()
+_STATUS: dict[str, Any] = {}
+_INFLIGHT_CANCEL: threading.Event | None = None
+
+
+def _worker_dir(data_dir: Path | str | None = None) -> Path:
+    return Path(data_dir or settings.data_dir).resolve() / "worker"
+
+
+def _mode_path(data_dir: Path | str | None = None) -> Path:
+    return _worker_dir(data_dir) / "mode.json"
+
+
+def _node_path(data_dir: Path | str | None = None) -> Path:
+    return _worker_dir(data_dir) / "node.json"
+
+
+def _credentials_path(data_dir: Path | str | None = None) -> Path:
+    return _worker_dir(data_dir) / "credentials.json"
+
+
+def _status_path(data_dir: Path | str | None = None) -> Path:
+    return _worker_dir(data_dir) / "status.json"
+
+
+def get_runtime_config(data_dir: Path | str | None = None) -> dict[str, Any]:
+    path = _mode_path(data_dir)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raw = {}
+    mode = raw.get("mode") if isinstance(raw, dict) else None
+    cloud_url = raw.get("cloud_url") if isinstance(raw, dict) else None
+    return {
+        "mode": mode if mode in ("cloud", "worker") else "cloud",
+        "cloud_url": str(cloud_url).strip().rstrip("/") if isinstance(cloud_url, str) else "",
+    }
+
+
+def save_runtime_config(*, mode: str, cloud_url: str | None = None, data_dir: Path | str | None = None) -> dict[str, Any]:
+    if mode not in ("cloud", "worker"):
+        raise ValueError("mode 必须是 cloud 或 worker")
+    current = get_runtime_config(data_dir)
+    url = (cloud_url if cloud_url is not None else current.get("cloud_url") or "").strip().rstrip("/")
+    if mode == "worker" and not url:
+        raise ValueError("worker 模式需要填写云端地址")
+    if url and not (url.startswith("https://") or url.startswith("http://")):
+        raise ValueError("云端地址必须以 http:// 或 https:// 开头")
+    path = _mode_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps({"mode": mode, "cloud_url": url}, ensure_ascii=False, indent=2))
+    return {"mode": mode, "cloud_url": url, "restart_required": True}
+
+
+def is_worker_mode(data_dir: Path | str | None = None) -> bool:
+    return get_runtime_config(data_dir)["mode"] == "worker"
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def get_local_node(data_dir: Path | str | None = None) -> dict[str, Any]:
+    node = _read_json(_node_path(data_dir))
+    creds = _read_json(_credentials_path(data_dir))
+    if not isinstance(node, dict):
+        node = {}
+    if not isinstance(creds, dict):
+        creds = {}
+    return {
+        "node_id": node.get("node_id") or creds.get("node_id"),
+        "name": node.get("name") or socket.gethostname(),
+        "cloud_url": node.get("cloud_url"),
+        "has_token": bool(creds.get("token")),
+    }
+
+
+def _save_node_identity(data_dir: Path, *, node_id: str, name: str, cloud_url: str, token: str) -> None:
+    _worker_dir(data_dir).mkdir(parents=True, exist_ok=True)
+    atomic_write_text(_node_path(data_dir), json.dumps({
+        "node_id": node_id, "name": name, "cloud_url": cloud_url,
+    }, ensure_ascii=False, indent=2))
+    atomic_write_text(_credentials_path(data_dir), json.dumps({
+        "node_id": node_id, "token": token,
+    }, ensure_ascii=False, indent=2), mode=0o600)
+
+
+def _set_status(data_dir: Path, **updates: Any) -> dict[str, Any]:
+    global _STATUS
+    with _STATUS_LOCK:
+        _STATUS = {**_STATUS, **updates, "updated_at": time.time()}
+        payload = dict(_STATUS)
+    try:
+        atomic_write_text(_status_path(data_dir), json.dumps(payload, ensure_ascii=False, indent=2))
+    except OSError:
+        logger.debug("write worker status failed", exc_info=True)
+    return payload
+
+
+def get_worker_status(data_dir: Path | str | None = None) -> dict[str, Any]:
+    root = Path(data_dir or settings.data_dir).resolve()
+    with _STATUS_LOCK:
+        status = dict(_STATUS)
+    if not status:
+        status = _read_json(_status_path(root))
+    sync_state = _read_json(root / "worker" / "sync_state.json")
+    node = get_local_node(root)
+    return {
+        **node,
+        **status,
+        "mode": get_runtime_config(root)["mode"],
+        "cloud_url": get_runtime_config(root)["cloud_url"] or node.get("cloud_url") or "",
+        "data_revision": status.get("data_revision") or sync_state.get("revision") or local_data_revision(root),
+        "sync_files": len(sync_state.get("files") or {}) if isinstance(sync_state.get("files"), dict) else 0,
+    }
+
+
+class WorkerCloudClient:
+    def __init__(self, cloud_url: str, token: str | None = None) -> None:
+        import httpx
+
+        self.base = cloud_url.rstrip("/")
+        self.token = token
+        self.http = httpx.Client(timeout=httpx.Timeout(60.0, connect=10.0))
+
+    def close(self) -> None:
+        self.http.close()
+
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.token}"} if self.token else {}
+
+    def post(self, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        resp = self.http.post(f"{self.base}{path}", json=payload or {}, headers=self.headers())
+        resp.raise_for_status()
+        return resp.json() if resp.content else {}
+
+    def get(self, path: str) -> dict[str, Any]:
+        resp = self.http.get(f"{self.base}{path}", headers=self.headers())
+        resp.raise_for_status()
+        return resp.json() if resp.content else {}
+
+
+def _register_if_needed(client: WorkerCloudClient, data_dir: Path, cloud_url: str) -> None:
+    node = get_local_node(data_dir)
+    if node.get("node_id") and node.get("has_token") and node.get("cloud_url") == cloud_url:
+        return
+    name = socket.gethostname() or platform.node() or "worker"
+    data = client.post("/api/workers/register", {
+        "name": name,
+        "app_version": __version__,
+        "protocol_version": WORKER_PROTOCOL_VERSION,
+        "platform": f"{platform.system()} {platform.release()}",
+    })
+    node_id = data.get("node_id")
+    token = data.get("token")
+    if not node_id or not token:
+        raise RuntimeError("云端注册未返回节点身份")
+    _save_node_identity(data_dir, node_id=node_id, name=name, cloud_url=cloud_url, token=token)
+    client.token = token
+    _set_status(data_dir, registered=True, node_id=node_id)
+
+
+def _decode_remote_job(job: dict[str, Any]):
+    from app.api.backtest_jobs import _rebuild_config
+    from app.backtest.worker import make_worker_task
+
+    config = dict(job.get("config") or {})
+    cfg = _rebuild_config("strategy", config)
+    return make_worker_task("backtest", Path(settings.data_dir).resolve(), cfg)
+
+
+def _run_claimed_job(
+    client: WorkerCloudClient, data_dir: Path, job: dict[str, Any], token: str,
+) -> None:
+    from app.backtest.worker import run_worker_task
+
+    job_id = str(job["id"])
+    cancel_event = threading.Event()
+    progress_lock = threading.Lock()
+    pending_progress: list[dict[str, Any]] = []
+    stop_hb = threading.Event()
+    cancel_seen = {"value": False}
+
+    def progress_cb(msg: dict[str, Any]) -> None:
+        with progress_lock:
+            pending_progress.append(msg)
+
+    def heartbeat_loop() -> None:
+        while not stop_hb.wait(HEARTBEAT_SECONDS):
+            with progress_lock:
+                chunk = list(pending_progress)
+                pending_progress.clear()
+            try:
+                resp = client.post("/api/workers/heartbeat", {
+                    "running_job_id": job_id,
+                    "progress": chunk,
+                    "data_revision": local_data_revision(data_dir),
+                    "app_version": __version__,
+                    "protocol_version": WORKER_PROTOCOL_VERSION,
+                    "platform": f"{platform.system()} {platform.release()}",
+                })
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("worker task heartbeat failed: %s", exc)
+                continue
+            with _STATUS_LOCK:
+                _STATUS["last_seen_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                if chunk:
+                    _STATUS["last_progress"] = chunk[-1]
+            if resp.get("cancel"):
+                cancel_seen["value"] = True
+                cancel_event.set()
+                return
+            if resp.get("task_valid") is False:
+                cancel_seen["value"] = True
+                cancel_event.set()
+                return
+
+    _set_status(data_dir, current_job_id=job_id, current_job_state="running", last_error=None)
+    hb_thread = threading.Thread(target=heartbeat_loop, name="worker-task-heartbeat", daemon=True)
+    hb_thread.start()
+    try:
+        task = _decode_remote_job(job)
+        result = run_worker_task(task, progress_cb, cancel_event)
+        with progress_lock:
+            chunk = list(pending_progress)
+            pending_progress.clear()
+        error = result.get("error") if isinstance(result, dict) else getattr(result, "error", None)
+        if cancel_seen["value"] or cancel_event.is_set():
+            _set_status(data_dir, current_job_id=None, current_job_state="cancelled")
+            return
+        if error:
+            _upload_failure(client, job_id, str(error))
+            _set_status(data_dir, current_job_id=None, current_job_state="failed", last_error=str(error))
+            return
+        payload = json.dumps(result, ensure_ascii=False, default=str).encode("utf-8")
+        body = gzip.compress(payload)
+        resp = client.http.post(
+            f"{client.base}/api/workers/tasks/{job_id}/result?success=true",
+            content=body,
+            headers={**client.headers(), "Content-Type": "application/gzip"},
+            timeout=httpx_timeout(),
+        )
+        resp.raise_for_status()
+        _set_status(data_dir, current_job_id=None, current_job_state="succeeded", last_progress=chunk[-1] if chunk else None)
+    except Exception as exc:
+        logger.exception("remote worker job %s failed", job_id)
+        try:
+            _upload_failure(client, job_id, str(exc))
+        except Exception:
+            logger.exception("upload failure for %s failed", job_id)
+        _set_status(data_dir, current_job_id=None, current_job_state="failed", last_error=str(exc))
+    finally:
+        stop_hb.set()
+        hb_thread.join(timeout=2.0)
+
+
+def httpx_timeout():
+    import httpx
+
+    return httpx.Timeout(300.0, connect=15.0)
+
+
+def _upload_failure(client: WorkerCloudClient, job_id: str, error: str) -> None:
+    resp = client.http.post(
+        f"{client.base}/api/workers/tasks/{job_id}/result?success=false",
+        json={"error": error},
+        headers={**client.headers(), "Content-Type": "application/json"},
+        timeout=httpx_timeout(),
+    )
+    resp.raise_for_status()
+
+
+def _worker_loop(data_dir: Path) -> None:
+    cfg = get_runtime_config(data_dir)
+    cloud_url = cfg["cloud_url"]
+    if not cloud_url:
+        _set_status(data_dir, connected=False, state="waiting_config", last_error="未配置云端地址")
+        return
+    node = get_local_node(data_dir)
+    token = _read_json(_credentials_path(data_dir)).get("token")
+    client = WorkerCloudClient(cloud_url, token)
+    last_manifest_check = 0.0
+    first_sync = True
+    _cleanup_sync_temps(data_dir)
+    _set_status(data_dir, current_job_id=None, current_job_state=None, state="starting", last_error=None)
+    try:
+        while not _STOP.is_set():
+            try:
+                _register_if_needed(client, data_dir, cloud_url)
+                node = get_local_node(data_dir)
+                token = _read_json(_credentials_path(data_dir)).get("token")
+                client.token = token
+                if node.get("cloud_url") and node.get("cloud_url") != cloud_url:
+                    # cloud address changed; status only, restart is the normal switch path
+                    _set_status(data_dir, connected=False, state="waiting_restart", last_error="云端地址已变化，请重启")
+                    _STOP.wait(POLL_SECONDS)
+                    continue
+                hb = client.post("/api/workers/heartbeat", {
+                    "data_revision": local_data_revision(data_dir),
+                    "app_version": __version__,
+                    "protocol_version": WORKER_PROTOCOL_VERSION,
+                    "platform": f"{platform.system()} {platform.release()}",
+                })
+                _set_status(data_dir, last_seen_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+                status = hb.get("status")
+                if status != "enabled":
+                    _set_status(data_dir, connected=True, state=status or "pending", last_error=None)
+                    _STOP.wait(POLL_SECONDS)
+                    continue
+                if hb.get("protocol_ok") is False:
+                    _set_status(data_dir, connected=True, state="version_mismatch", last_error="需要升级 worker 程序")
+                    _STOP.wait(POLL_SECONDS)
+                    continue
+                _set_status(data_dir, connected=True, state="idle", last_error=None)
+                if time.time() - last_manifest_check >= 30.0:
+                    last_manifest_check = time.time()
+                    manifest_resp = client.get("/api/workers/data/manifest")
+                    cloud_rev = manifest_resp.get("revision")
+                    if cloud_rev and (cloud_rev != local_data_revision(data_dir) or first_sync):
+                        _set_status(data_dir, state="syncing")
+                        try:
+                            sync_worker_data(cloud_url=cloud_url, token=token, data_dir=data_dir, manifest=manifest_resp)
+                            first_sync = False
+                            last_manifest_check = 0.0
+                        except Exception as exc:  # noqa: BLE001
+                            _set_status(data_dir, state="sync_failed", last_error=str(exc))
+                            _STOP.wait(POLL_SECONDS)
+                            continue
+                if _STOP.is_set():
+                    break
+                job = client.post("/api/workers/tasks/claim", {"data_revision": local_data_revision(data_dir)})
+                if job and job.get("id"):
+                    _run_claimed_job(client, data_dir, job, token)
+                else:
+                    _STOP.wait(POLL_SECONDS)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("worker loop error: %s", exc)
+                # token 被重置时清除本地身份，下一轮重新注册等待管理员通过。
+                status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                if status_code == 401:
+                    _credentials_path(data_dir).unlink(missing_ok=True)
+                    _node_path(data_dir).unlink(missing_ok=True)
+                _set_status(data_dir, connected=False, state="error", last_error=str(exc))
+                _STOP.wait(POLL_SECONDS)
+    finally:
+        client.close()
+
+
+def _cleanup_sync_temps(data_dir: Path) -> None:
+    """Remove interrupted sync staging files inside managed table roots only."""
+    from app.services.worker_data_sync import SYNC_TABLE_ROOTS
+
+    for table in SYNC_TABLE_ROOTS:
+        base = data_dir / table
+        if not base.is_dir():
+            continue
+        for tmp in base.rglob("*.worker-tmp"):
+            try:
+                if tmp.is_file():
+                    tmp.unlink()
+            except OSError:
+                logger.debug("cleanup worker temp failed: %s", tmp, exc_info=True)
+
+
+def start_worker_background(data_dir: Path | str | None = None) -> bool:
+    global _THREAD
+    root = Path(data_dir or settings.data_dir).resolve()
+    if _THREAD is not None and _THREAD.is_alive():
+        return True
+    _STOP.clear()
+    _THREAD = threading.Thread(target=_worker_loop, args=(root,), name="remote-worker", daemon=True)
+    _THREAD.start()
+    return True
+
+
+def stop_worker_background() -> None:
+    global _THREAD
+    _STOP.set()
+    ev = _INFLIGHT_CANCEL
+    if ev is not None:
+        ev.set()
+    if _THREAD is not None and _THREAD.is_alive():
+        _THREAD.join(timeout=5.0)
+    _THREAD = None

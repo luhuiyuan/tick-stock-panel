@@ -93,6 +93,32 @@ def get_store() -> BacktestJobStore:
     return _store
 
 
+def _local_strategy_backtest_enabled() -> bool:
+    from app.services import preferences
+
+    return preferences.get_local_strategy_backtest_enabled()
+
+
+def _remote_dispatch_failure(snapshot: dict[str, Any]) -> str | None:
+    if snapshot.get("minute_fill"):
+        return "分钟成交依赖分钟 K 数据，第一版不支持远程 worker 回测"
+    if snapshot.get("entry_filters") or snapshot.get("filter_data_version"):
+        return "扩展过滤依赖额外数据表，第一版不支持远程 worker 回测"
+    return None
+
+
+def _remote_data_revision(snapshot: dict[str, Any]) -> str | None:
+    """返回远程派发需要的 manifest revision；不需要远程时返回 None。"""
+    if not _local_strategy_backtest_enabled():
+        reason = _remote_dispatch_failure(snapshot)
+        if reason:
+            raise HTTPException(400, reason)
+        from app.services.worker_data_sync import current_manifest_revision
+
+        return current_manifest_revision()
+    return None
+
+
 def _cancel_event_for(job_id: str) -> threading.Event:
     with _cancel_lock:
         ev = _cancel_events.get(job_id)
@@ -596,7 +622,10 @@ def _owner_loop(signal_inputs=None, research_runner=None) -> None:
                     signal_inputs(store)
                 except Exception:
                     logger.exception("标准信号初检对账失败")
-            job = store.next_queued(research_enabled=research_runner is not None)
+            job = store.next_queued(
+                research_enabled=research_runner is not None,
+                allow_strategy=_local_strategy_backtest_enabled(),
+            )
             if job is None:
                 _stop_event.wait(1.0)
                 continue
@@ -679,6 +708,10 @@ class SubmitBody(BaseModel):
 @router.post("/submit")
 def submit(body: SubmitBody, request: Request):
     admit_request(request, COOKIE_NAME)
+    from app.services.worker_runtime import is_worker_mode
+
+    if is_worker_mode():
+        raise HTTPException(409, "当前为 worker 模式，不能在本机提交回测任务")
     if body.kind not in KINDS:
         raise HTTPException(400, f"未知任务类型: {body.kind}")
     payload = body.config
@@ -705,11 +738,13 @@ def submit(body: SubmitBody, request: Request):
     if body.force and existing:
         # create a fresh job: vary key so the unique constraint allows a new row
         request_key = _request_key(body.kind, snapshot) + f"|force={int(time.time() * 1000)}"
+    worker_revision = _remote_data_revision(snapshot) if body.kind == "strategy" else None
     job = store.create(
         request_key=request_key,
         kind=body.kind,
         config=snapshot,
         data_revisions=revisions,
+        worker_data_revision=worker_revision,
     )
     return {"job_id": job["id"], "status": job["state"], "reused": False}
 
@@ -875,6 +910,10 @@ def cancel_job(job_id: str, request: Request):
 @router.post("/{job_id}/retry")
 def retry_job(job_id: str, request: Request):
     admit_request(request, COOKIE_NAME)
+    from app.services.worker_runtime import is_worker_mode
+
+    if is_worker_mode():
+        raise HTTPException(409, "当前为 worker 模式，不能在本机重试回测任务")
     store = get_store()
     job = store.get(job_id)
     if not job or job["kind"] == AGENT_RESEARCH_KIND:
@@ -885,11 +924,13 @@ def retry_job(job_id: str, request: Request):
         # 重跑生成普通策略回测任务（使用研究任务冻结的回测配置快照）。
         snapshot = (job.get("config") or {}).get("backtest") or {}
         request_key = _request_key("strategy", snapshot) + f"|force={int(time.time() * 1000)}"
+        worker_revision = _remote_data_revision(snapshot)
         new_job = store.create(
             request_key=request_key,
             kind="strategy",
             config=snapshot,
             data_revisions=_daily_data_revisions(),
+            worker_data_revision=worker_revision,
         )
         return {"job_id": new_job["id"], "status": new_job["state"], "reused": False}
     if job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX):
@@ -925,11 +966,13 @@ def retry_job(job_id: str, request: Request):
             raise HTTPException(409, str(exc)) from exc
     # replay with same config + force key
     request_key = job["request_key"].split("|force=")[0] + f"|force={int(time.time() * 1000)}"
+    worker_revision = _remote_data_revision(job["config"]) if job["kind"] == "strategy" else None
     new_job = store.create(
         request_key=request_key,
         kind=job["kind"],
         config=job["config"],
         data_revisions=_daily_data_revisions(),
+        worker_data_revision=worker_revision,
     )
     return {"job_id": new_job["id"], "status": new_job["state"], "reused": False}
 

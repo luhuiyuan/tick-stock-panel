@@ -11,6 +11,7 @@ from app.config import settings
 
 from app.api import (
     backtest_jobs,
+    workers,
     performance_research,
     limit_up_research,
     daban_research,
@@ -89,6 +90,9 @@ CORE_ROUTERS = (
     screener.router,
     backtest.router,
     backtest_jobs.router,
+    workers.worker_router,
+    workers.manage_router,
+    workers.local_tasks_router,
     performance_research.router,
     limit_up_research.router,
     daban_research.router,

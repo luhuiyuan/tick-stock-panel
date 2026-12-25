@@ -1,0 +1,415 @@
+"""Remote backtest worker API and cloud-side node management."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import secrets
+import threading
+import time
+from collections import defaultdict, deque
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from app.api.auth import require_management
+from app.config import settings
+from app.services import preferences
+from app.services.backtest_job_store import BacktestJobStore
+from app.services.worker_data_sync import (
+    current_manifest_revision,
+    get_manifest,
+    manifest_file_paths,
+)
+from app.services.worker_runtime import (
+    WORKER_PROTOCOL_VERSION,
+    get_local_node,
+    get_runtime_config,
+    get_worker_status,
+    save_runtime_config,
+)
+
+logger = logging.getLogger(__name__)
+
+worker_router = APIRouter(prefix="/api/workers", tags=["workers"])
+manage_router = APIRouter(prefix="/api/backtest-workers", tags=["backtest-workers"])
+local_tasks_router = APIRouter(prefix="/api/worker-tasks", tags=["worker-tasks"])
+
+_STORE_LOCK = threading.Lock()
+_STORE: BacktestJobStore | None = None
+_REGISTER_LOCK = threading.Lock()
+_REGISTER_HITS: dict[str, deque[float]] = defaultdict(deque)
+
+
+def get_store() -> BacktestJobStore:
+    global _STORE
+    if _STORE is None:
+        with _STORE_LOCK:
+            if _STORE is None:
+                _STORE = BacktestJobStore(settings.data_dir)
+    return _STORE
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _bearer(request: Request) -> str:
+    auth = request.headers.get("authorization", "")
+    if not auth.startswith("Bearer "):
+        raise HTTPException(401, "缺少 worker token")
+    token = auth[len("Bearer "):].strip()
+    if not token:
+        raise HTTPException(401, "缺少 worker token")
+    return token
+
+
+def _worker(request: Request) -> dict[str, Any]:
+    token = _bearer(request)
+    node = get_store().get_worker_node_by_token_hash(_token_hash(token))
+    if node is None:
+        raise HTTPException(401, "worker token 无效")
+    return node
+
+
+def _require_ready(node: dict[str, Any], *, allow_disabled: bool = False) -> None:
+    if node["status"] == "pending":
+        raise HTTPException(403, "节点等待管理员通过")
+    if node["status"] == "disabled" and not allow_disabled:
+        raise HTTPException(403, "节点已停用")
+    if node.get("protocol_version") and node["protocol_version"] != WORKER_PROTOCOL_VERSION:
+        raise HTTPException(409, "worker 协议版本不匹配，请升级程序")
+
+
+class RegisterBody(BaseModel):
+    name: str | None = None
+    app_version: str | None = None
+    protocol_version: str | None = None
+    platform: str | None = None
+
+
+@worker_router.post("/register")
+def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
+    ip = (request.client.host if request.client else "unknown") or "unknown"
+    now_ts = time.time()
+    with _REGISTER_LOCK:
+        hits = _REGISTER_HITS[ip]
+        while hits and now_ts - hits[0] > 60.0:
+            hits.popleft()
+        if len(hits) >= 10:
+            raise HTTPException(429, "注册过于频繁，请稍后重试")
+        pending = [n for n in get_store().list_worker_nodes() if n["status"] == "pending"]
+        if len(pending) >= 50:
+            raise HTTPException(429, "待通过节点过多，请先在设置页处理")
+        hits.append(now_ts)
+    raw_token = "tspw_" + secrets.token_urlsafe(32)
+    node = get_store().create_worker_node(
+        name=body.name or "worker",
+        token_hash=_token_hash(raw_token),
+        app_version=body.app_version,
+        protocol_version=body.protocol_version,
+        platform=body.platform,
+    )
+    return {"node_id": node["id"], "token": raw_token, "status": node["status"]}
+
+
+@worker_router.post("/heartbeat")
+def worker_heartbeat(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    node = _worker(request)
+    store = get_store()
+    store.heartbeat_worker(
+        node["id"],
+        app_version=body.get("app_version"),
+        protocol_version=body.get("protocol_version"),
+        platform=body.get("platform"),
+        data_revision=body.get("data_revision"),
+        running_job_id=body.get("running_job_id"),
+        progress=body.get("progress") if isinstance(body.get("progress"), list) else None,
+        lock_seconds=90,
+    )
+    updated = store.get_worker_node(node["id"]) or node
+    protocol_ok = (body.get("protocol_version") or updated.get("protocol_version")) == WORKER_PROTOCOL_VERSION
+    return {
+        "status": updated["status"],
+        "protocol_ok": protocol_ok,
+        "current_manifest_revision": current_manifest_revision(),
+    }
+
+
+@worker_router.get("/me")
+def worker_me(request: Request) -> dict[str, Any]:
+    node = _worker(request)
+    return {
+        "node_id": node["id"], "name": node["name"], "status": node["status"],
+        "protocol_version": node.get("protocol_version"), "data_revision": node.get("data_revision"),
+    }
+
+
+@worker_router.get("/data/manifest")
+def worker_data_manifest(request: Request) -> dict[str, Any]:
+    node = _worker(request)
+    _require_ready(node)
+    manifest = get_manifest(force=False)
+    try:
+        get_store().fail_stale_worker_tasks(str(manifest.get("revision") or ""))
+    except Exception:
+        logger.exception("fail stale remote tasks failed")
+    return manifest
+
+
+@worker_router.get("/data/files/{rel:path}")
+def worker_data_file(rel: str, request: Request) -> FileResponse:
+    node = _worker(request)
+    _require_ready(node)
+    manifest = get_manifest()
+    if rel not in manifest_file_paths(manifest):
+        raise HTTPException(404, "文件不在同步清单中")
+    root = Path(settings.data_dir).resolve()
+    target = (root / rel).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        raise HTTPException(404, "文件不存在")
+    return FileResponse(target, media_type="application/octet-stream", filename=target.name)
+
+
+@worker_router.post("/tasks/claim")
+def worker_claim_task(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    node = _worker(request)
+    _require_ready(node)
+    store = get_store()
+    store.expire_worker_tasks()
+    data_revision = body.get("data_revision") or node.get("data_revision")
+    job = store.claim_worker_task(node_id=node["id"], data_revision=data_revision, lock_seconds=90)
+    if job is None:
+        return {}
+    return {
+        "id": job["id"], "kind": job["kind"], "config": job["config"],
+        "created_at": job.get("created_at"), "started_at": job.get("started_at"),
+    }
+
+
+def _safe_error(exc: Exception) -> str:
+    return str(exc)[:2000]
+
+
+@worker_router.post("/tasks/{job_id}/result")
+async def worker_upload_result(job_id: str, request: Request, success: bool = True) -> dict[str, Any]:
+    node = _worker(request)
+    _require_ready(node, allow_disabled=True)
+    from app.api.backtest_jobs import _extract_metrics, _json_safe, _persist_profile
+
+    store = get_store()
+    current_revision = current_manifest_revision()
+    job = store.get_worker_task_for_upload(job_id, node["id"], current_revision)
+    if job is None:
+        raise HTTPException(409, "任务不存在、不属于当前 worker 或数据版本已过期")
+    if job.get("_idempotent"):
+        return {"ok": True, "idempotent": True}
+    if not success:
+        try:
+            payload = json.loads((await request.body()).decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            payload = {}
+        error = str(payload.get("error") or "worker 执行失败")[:2000]
+        updated = store.complete_worker_task(job_id, node["id"], result_path=None, metrics={}, state="failed", error=error)
+        if updated is None:
+            raise HTTPException(409, "任务状态已变化")
+        _persist_profile(updated)
+        return {"ok": True}
+
+    import gzip as _gzip
+
+    tmp_upload = store.results_dir / f"{job_id}.worker-upload.tmp"
+    size = 0
+    try:
+        with tmp_upload.open("wb") as fh:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > 256 * 1024 * 1024:
+                    raise HTTPException(413, "结果文件过大")
+                fh.write(chunk)
+        if size == 0:
+            raise HTTPException(400, "结果内容为空")
+        try:
+            with tmp_upload.open("rb") as fh:
+                magic = fh.read(2)
+            if magic == b"\x1f\x8b":
+                with _gzip.open(tmp_upload, "rb") as fh:
+                    decoded = fh.read(1024 * 1024 * 1024 + 1)
+            else:
+                decoded = tmp_upload.read_bytes()
+            if len(decoded) > 1024 * 1024 * 1024:
+                raise HTTPException(413, "结果解压后过大")
+            result = json.loads(decoded.decode("utf-8"))
+            if not isinstance(result, dict):
+                raise ValueError("结果必须是 JSON 对象")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(400, f"结果解析失败: {_safe_error(exc)}") from exc
+    finally:
+        tmp_upload.unlink(missing_ok=True)
+    result = _json_safe(result)
+    metrics = _extract_metrics(result)
+    rel_path = store.write_result(job_id, result)
+    try:
+        updated = store.complete_worker_task(job_id, node["id"], result_path=rel_path, metrics=metrics, state="succeeded")
+    except Exception:
+        store.result_path(job_id).unlink(missing_ok=True)
+        raise
+    if updated is None or updated.get("state") != "succeeded":
+        store.result_path(job_id).unlink(missing_ok=True)
+        raise HTTPException(409, "任务已取消或不属于当前 worker")
+    _persist_profile(updated)
+    return {"ok": True, "status": "succeeded"}
+
+
+@worker_router.get("/tasks/mine")
+def worker_my_tasks(request: Request, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    node = _worker(request)
+    _require_ready(node, allow_disabled=True)
+    from app.api.backtest_jobs import _public_job
+
+    jobs, total = get_store().list_worker_tasks(node["id"], limit=limit, offset=offset)
+    return {"jobs": [_public_job(job, None) for job in jobs], "total": total}
+
+
+# ── Cloud management API ───────────────────────────────────────────────
+
+class SettingsBody(BaseModel):
+    enabled: bool
+
+
+class RuntimeBody(BaseModel):
+    mode: str
+    cloud_url: str | None = None
+
+
+def _public_node(node: dict[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in node.items() if k != "token_hash"}
+    last = node.get("last_seen_at")
+    offline = True
+    if last:
+        try:
+            offline = (datetime.now(UTC) - datetime.fromisoformat(last)).total_seconds() > 45
+        except ValueError:
+            offline = True
+    out["online"] = not offline
+    out["protocol_ok"] = node.get("protocol_version") == WORKER_PROTOCOL_VERSION
+    return out
+
+
+@manage_router.get("/nodes")
+def list_nodes() -> dict[str, Any]:
+    try:
+        get_store().expire_worker_tasks()
+    except Exception:
+        logger.exception("expire remote tasks failed")
+    current = current_manifest_revision()
+    nodes = [_public_node(n) for n in get_store().list_worker_nodes()]
+    for n in nodes:
+        n["data_revision_matches"] = bool(n.get("data_revision") and n["data_revision"] == current)
+    return {"nodes": nodes, "current_manifest_revision": current}
+
+
+@manage_router.post("/nodes/{node_id}/approve")
+def approve_node(node_id: str, request: Request) -> dict[str, Any]:
+    require_management(request)
+    if not get_store().approve_worker_node(node_id):
+        raise HTTPException(404, "节点不存在或已处理")
+    return {"ok": True}
+
+
+@manage_router.post("/nodes/{node_id}/enable")
+def enable_node(node_id: str, request: Request) -> dict[str, Any]:
+    require_management(request)
+    if not get_store().set_worker_node_status(node_id, "enabled"):
+        raise HTTPException(404, "节点不存在")
+    return {"ok": True}
+
+
+@manage_router.post("/nodes/{node_id}/disable")
+def disable_node(node_id: str, request: Request) -> dict[str, Any]:
+    require_management(request)
+    if not get_store().set_worker_node_status(node_id, "disabled"):
+        raise HTTPException(404, "节点不存在")
+    return {"ok": True}
+
+
+@manage_router.delete("/nodes/{node_id}")
+def delete_node(node_id: str, request: Request) -> dict[str, Any]:
+    require_management(request)
+    if not get_store().delete_worker_node(node_id):
+        raise HTTPException(404, "节点不存在")
+    return {"ok": True}
+
+
+@manage_router.post("/nodes/{node_id}/reset-token")
+def reset_node_token(node_id: str, request: Request) -> dict[str, Any]:
+    require_management(request)
+    if get_store().get_worker_node(node_id) is None:
+        raise HTTPException(404, "节点不存在")
+    raw = "tspw_" + secrets.token_urlsafe(32)
+    get_store().reset_worker_token(node_id, _token_hash(raw))
+    return {"ok": True, "token": raw}
+
+
+@manage_router.get("/settings")
+def get_remote_settings() -> dict[str, Any]:
+    return {"allow_local_strategy_backtest": preferences.get_local_strategy_backtest_enabled()}
+
+
+@manage_router.put("/settings")
+def put_remote_settings_route(body: SettingsBody, request: Request) -> dict[str, Any]:
+    require_management(request)
+    enabled = preferences.set_local_strategy_backtest_enabled(body.enabled)
+    return {"allow_local_strategy_backtest": enabled}
+
+
+@manage_router.get("/runtime")
+def get_runtime_state() -> dict[str, Any]:
+    cfg = get_runtime_config()
+    return {
+        **cfg,
+        "allow_local_strategy_backtest": preferences.get_local_strategy_backtest_enabled(),
+        "worker": get_worker_status() if cfg["mode"] == "worker" else get_local_node(),
+    }
+
+
+@manage_router.put("/runtime")
+def put_runtime_state(body: RuntimeBody, request: Request) -> dict[str, Any]:
+    require_management(request)
+    try:
+        return save_runtime_config(mode=body.mode, cloud_url=body.cloud_url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@local_tasks_router.get("/list")
+def local_worker_tasks(limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    """Panel-authenticated proxy used by worker-mode backtest-tasks page."""
+    import httpx
+
+    cfg = get_runtime_config()
+    if cfg["mode"] != "worker" or not cfg["cloud_url"]:
+        raise HTTPException(409, "当前不是 worker 模式或未配置云端地址")
+    creds_path = Path(settings.data_dir).resolve() / "worker" / "credentials.json"
+    try:
+        token = json.loads(creds_path.read_text(encoding="utf-8")).get("token")
+    except (OSError, json.JSONDecodeError):
+        token = None
+    if not token:
+        return {"jobs": [], "total": 0}
+    try:
+        resp = httpx.get(
+            f"{cfg['cloud_url'].rstrip('/')}/api/workers/tasks/mine",
+            params={"limit": limit, "offset": offset},
+            headers={"Authorization": f"Bearer {token}"}, timeout=15.0,
+        )
+        resp.raise_for_status()
+        return resp.json()
+    except Exception as exc:
+        raise HTTPException(502, f"读取云端任务失败: {exc}") from exc

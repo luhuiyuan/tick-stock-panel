@@ -2147,3 +2147,14 @@ def set_ui_prefs(updates: dict) -> dict:
             raise ValueError("ui_prefs 数据过大 (>16KB)")
         save({"ui_prefs": current})
     return current
+
+
+# ── 远程回测 worker ──────────────────────────────────────────
+def get_local_strategy_backtest_enabled() -> bool:
+    """云端是否允许本机执行普通策略回测；默认开启保持原有行为。"""
+    return bool(load().get("local_strategy_backtest_enabled", True))
+
+
+def set_local_strategy_backtest_enabled(enabled: bool) -> bool:
+    save({"local_strategy_backtest_enabled": bool(enabled)})
+    return get_local_strategy_backtest_enabled()

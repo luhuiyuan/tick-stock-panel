@@ -20,7 +20,7 @@ _CORS_ALLOW_ORIGINS = tuple(
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 # 访问认证白名单: /api/auth/* (设密码/登录本身)、/health 等探活。
-_AUTH_WHITELIST_PREFIX = ("/api/auth/",)
+_AUTH_WHITELIST_PREFIX = ("/api/auth/", "/api/workers/")
 _AUTH_WHITELIST_EXACT = (
     "/health",
     "/api/health",

@@ -131,7 +131,7 @@ class BacktestJobStore:
         self.max_age_days = max(1, int(max_age_days))
         with self.connection() as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1):
+            if version not in (0, 1, 2):
                 raise BacktestJobError("SCHEMA_UNSUPPORTED", "任务索引版本高于当前程序")
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA busy_timeout=10000")
@@ -206,7 +206,40 @@ class BacktestJobStore:
                 "CREATE INDEX IF NOT EXISTS idx_jobs_strategy "
                 "ON jobs(json_extract(config,'$.strategy_id'), kind, state)"
             )
-            conn.execute("PRAGMA user_version=1")
+            # v2: remote backtest workers.  Additive only; existing jobs rows stay unchanged.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS worker_nodes ("
+                "id TEXT PRIMARY KEY, "
+                "name TEXT NOT NULL, "
+                "token_hash TEXT NOT NULL UNIQUE, "
+                "status TEXT NOT NULL DEFAULT 'pending', "
+                "last_seen_at TEXT, "
+                "app_version TEXT, "
+                "protocol_version TEXT, "
+                "platform TEXT, "
+                "data_revision TEXT, "
+                "created_at TEXT NOT NULL, "
+                "approved_at TEXT"
+                ")"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_worker_nodes_status ON worker_nodes(status)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS worker_tasks ("
+                "job_id TEXT PRIMARY KEY, "
+                "worker_id TEXT, "
+                "data_revision TEXT NOT NULL, "
+                "lock_until TEXT, "
+                "heartbeat_at TEXT, "
+                "created_at TEXT NOT NULL, "
+                "FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE"
+                ")"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_worker_tasks_worker ON worker_tasks(worker_id, lock_until)"
+            )
+            conn.execute("PRAGMA user_version=2")
             conn.commit()
 
     @contextmanager
@@ -301,11 +334,17 @@ class BacktestJobStore:
         config: dict[str, Any],
         data_revisions: dict[str, str] | None = None,
         lease: dict[str, str] | None = None,
+        worker_data_revision: str | None = None,
     ) -> dict[str, Any]:
         """Create a queued job. Returns existing row if request_key already present (idempotent)."""
         if kind not in (*KINDS, MCP_RESEARCH_KIND):
             raise BacktestJobError("BAD_KIND", f"未知任务类型: {kind}")
-        return self._create(request_key, kind, config, data_revisions, lease=lease)
+        if worker_data_revision is not None and kind != "strategy":
+            raise BacktestJobError("BAD_KIND", "只有普通策略回测支持远程 worker")
+        return self._create(
+            request_key, kind, config, data_revisions, lease=lease,
+            worker_data_revision=worker_data_revision,
+        )
 
     def submit_research(
         self, *, subject: str, idempotency_key: str, plan_fingerprint: str,
@@ -349,6 +388,7 @@ class BacktestJobStore:
         self, request_key: str, kind: str, config: dict[str, Any],
         data_revisions: dict[str, str] | None, *, strict_replay: bool = False,
         lease: dict[str, str] | None = None,
+        worker_data_revision: str | None = None,
     ) -> dict[str, Any]:
         job_id = uuid.uuid4().hex[:20]
         created = now()
@@ -392,6 +432,11 @@ class BacktestJobStore:
             )
             if lease is not None:
                 self._write_strategy_lease(conn, lease["strategy_id"], lease["subject"], lease["client"], created, job_id)
+            if worker_data_revision is not None:
+                conn.execute(
+                    "INSERT INTO worker_tasks(job_id, data_revision, created_at) VALUES (?,?,?)",
+                    (job_id, worker_data_revision, created),
+                )
             conn.commit()
             row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return self._row_to_dict(row)
@@ -972,17 +1017,21 @@ class BacktestJobStore:
         items = [self._row_to_dict(r) for r in jobs]
         return items[offset:offset + limit], total
 
-    def next_queued(self, *, research_enabled: bool = False) -> dict[str, Any] | None:
-        """Atomically claim the oldest queued job (mark running) for the single owner."""
+    def next_queued(
+        self, *, research_enabled: bool = False, allow_strategy: bool = True,
+    ) -> dict[str, Any] | None:
+        """Atomically claim the oldest queued local job (mark running)."""
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT * FROM jobs WHERE state='queued' "
+                "AND NOT EXISTS (SELECT 1 FROM worker_tasks wt WHERE wt.job_id=jobs.id) "
                 "AND (? OR kind<>?) "
+                "AND (? OR kind<>'strategy') "
                 "ORDER BY CASE WHEN request_key LIKE ? OR request_key LIKE ? OR kind='signal_assessment' THEN 0 "
                 "WHEN request_key LIKE ? THEN 2 ELSE 1 END, "
                 "created_at ASC, rowid ASC LIMIT 1",
-                (research_enabled, AGENT_RESEARCH_KIND, FORMAL_KEY_PREFIX + "%",
+                (research_enabled, AGENT_RESEARCH_KIND, allow_strategy, FORMAL_KEY_PREFIX + "%",
                  STRATEGY_ASSESSMENT_KEY_PREFIX + "%", RESEARCH_KEY_PREFIX + "%"),
             ).fetchone()
             if row is None:
@@ -1066,6 +1115,7 @@ class BacktestJobStore:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
                 f"SELECT id FROM jobs WHERE state IN ({','.join('?' * len(ACTIVE))}) "
+                "AND NOT EXISTS (SELECT 1 FROM worker_tasks wt WHERE wt.job_id=jobs.id) "
                 "AND (state<>'queued' OR (request_key NOT LIKE ? AND request_key NOT LIKE ?))",
                 (*ACTIVE, RESEARCH_KEY_PREFIX + "%", STRATEGY_ASSESSMENT_KEY_PREFIX + "%"),
             ).fetchall()
@@ -1115,6 +1165,7 @@ class BacktestJobStore:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (job_id,))
+            conn.execute("DELETE FROM worker_tasks WHERE job_id=?", (job_id,))
             cur = conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
             deleted = cur.rowcount > 0
             conn.commit()
@@ -1148,6 +1199,7 @@ class BacktestJobStore:
                     (job_id, AGENT_RESEARCH_KIND),
                 )
                 conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (job_id,))
+                conn.execute("DELETE FROM worker_tasks WHERE job_id=?", (job_id,))
                 conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
             conn.commit()
         for job_id in remove:
@@ -1157,3 +1209,305 @@ class BacktestJobStore:
     def pending_count(self) -> int:
         with self.connection() as conn:
             return conn.execute("SELECT count(*) FROM jobs WHERE state='queued'").fetchone()[0]
+
+    # ---------- remote workers ----------
+
+    @staticmethod
+    def _node_row(row: sqlite3.Row | tuple) -> dict[str, Any]:
+        keys = (
+            "id", "name", "token_hash", "status", "last_seen_at", "app_version",
+            "protocol_version", "platform", "data_revision", "created_at", "approved_at",
+        )
+        return dict(zip(keys, row))
+
+    def create_worker_node(
+        self, *, name: str, token_hash: str, app_version: str | None,
+        protocol_version: str | None, platform: str | None,
+    ) -> dict[str, Any]:
+        node_id = uuid.uuid4().hex[:16]
+        created = now()
+        safe_name = (name or "worker").strip()[:120] or "worker"
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO worker_nodes(id,name,token_hash,status,app_version,protocol_version,platform,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (node_id, safe_name, token_hash, "pending", app_version, protocol_version, platform, created),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM worker_nodes WHERE id=?", (node_id,)).fetchone()
+        return self._node_row(row)
+
+    def get_worker_node(self, node_id: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM worker_nodes WHERE id=?", (node_id,)).fetchone()
+        return self._node_row(row) if row else None
+
+    def get_worker_node_by_token_hash(self, token_hash: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM worker_nodes WHERE token_hash=?", (token_hash,)).fetchone()
+        return self._node_row(row) if row else None
+
+    def list_worker_nodes(self) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT n.*, (SELECT wt.job_id FROM worker_tasks wt "
+                "JOIN jobs j ON j.id=wt.job_id WHERE wt.worker_id=n.id "
+                "AND j.state IN ('running','cancelling') ORDER BY j.created_at DESC LIMIT 1) "
+                "FROM worker_nodes n ORDER BY n.created_at DESC"
+            ).fetchall()
+        out = []
+        for row in rows:
+            node = self._node_row(row[:11])
+            node["current_job_id"] = row[11]
+            out.append(node)
+        return out
+
+    def approve_worker_node(self, node_id: str) -> bool:
+        with self.connection() as conn:
+            cur = conn.execute(
+                "UPDATE worker_nodes SET status='enabled', approved_at=? WHERE id=? AND status='pending'",
+                (now(), node_id),
+            )
+            conn.commit()
+        return cur.rowcount > 0
+
+    def set_worker_node_status(self, node_id: str, status: str) -> bool:
+        if status not in ("enabled", "disabled", "pending"):
+            return False
+        with self.connection() as conn:
+            cur = conn.execute("UPDATE worker_nodes SET status=? WHERE id=?", (status, node_id))
+            conn.commit()
+        return cur.rowcount > 0
+
+    def delete_worker_node(self, node_id: str) -> bool:
+        with self.connection() as conn:
+            cur = conn.execute("DELETE FROM worker_nodes WHERE id=?", (node_id,))
+            conn.commit()
+        return cur.rowcount > 0
+
+    def reset_worker_token(self, node_id: str, token_hash: str) -> bool:
+        with self.connection() as conn:
+            cur = conn.execute("UPDATE worker_nodes SET token_hash=? WHERE id=?", (token_hash, node_id))
+            conn.commit()
+        return cur.rowcount > 0
+
+    def heartbeat_worker(
+        self, node_id: str, *, app_version: str | None, protocol_version: str | None,
+        platform: str | None, data_revision: str | None,
+        running_job_id: str | None = None, progress: list[dict[str, Any]] | None = None,
+        lock_seconds: int = 90,
+    ) -> dict[str, Any]:
+        at = now()
+        lock_until = (datetime.now(UTC) + timedelta(seconds=lock_seconds)).isoformat()
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE worker_nodes SET last_seen_at=?, app_version=coalesce(?,app_version), "
+                "protocol_version=coalesce(?,protocol_version), platform=coalesce(?,platform), "
+                "data_revision=coalesce(?,data_revision) WHERE id=?",
+                (at, app_version, protocol_version, platform, data_revision, node_id),
+            )
+            task_ok = True
+            cancel = False
+            if running_job_id:
+                row = conn.execute(
+                    "SELECT j.state FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id "
+                    "WHERE wt.job_id=? AND wt.worker_id=?",
+                    (running_job_id, node_id),
+                ).fetchone()
+                if row is None:
+                    task_ok = False
+                elif row[0] in ("cancelling", "cancelled", "failed", "succeeded", "interrupted"):
+                    cancel = row[0] == "cancelling"
+                    task_ok = row[0] == "running"
+                else:
+                    conn.execute(
+                        "UPDATE worker_tasks SET lock_until=?, heartbeat_at=? WHERE job_id=? AND worker_id=?",
+                        (lock_until, at, running_job_id, node_id),
+                    )
+                if progress:
+                    current = conn.execute("SELECT progress FROM jobs WHERE id=?", (running_job_id,)).fetchone()
+                    if current and current[0]:
+                        try:
+                            merged = json.loads(current[0])
+                        except (TypeError, json.JSONDecodeError):
+                            merged = []
+                    else:
+                        merged = []
+                    merged.extend(progress)
+                    conn.execute("UPDATE jobs SET progress=? WHERE id=?",
+                                 (json.dumps(merged, ensure_ascii=False, default=str), running_job_id))
+            conn.commit()
+        return {"task_valid": task_ok, "cancel": cancel}
+
+    def expire_worker_tasks(self, *, lock_seconds: int = 90) -> int:
+        at = now()
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT wt.job_id, j.state FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id "
+                "WHERE wt.worker_id IS NOT NULL AND wt.lock_until IS NOT NULL "
+                "AND j.state IN ('running','cancelling') AND wt.lock_until < ?",
+                (at,),
+            ).fetchall()
+            count = 0
+            for job_id, state in rows:
+                if state == "cancelling":
+                    conn.execute(
+                        "UPDATE jobs SET state='cancelled', error='任务已取消', finished_at=? WHERE id=?",
+                        (at, job_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE jobs SET state='queued', started_at=NULL WHERE id=?",
+                        (job_id,),
+                    )
+                conn.execute(
+                    "UPDATE worker_tasks SET worker_id=NULL, lock_until=NULL, heartbeat_at=NULL WHERE job_id=?",
+                    (job_id,),
+                )
+                count += 1
+            conn.commit()
+        return count
+
+    def claim_worker_task(self, *, node_id: str, data_revision: str | None, lock_seconds: int = 90) -> dict[str, Any] | None:
+        at = now()
+        lock_until = (datetime.now(UTC) + timedelta(seconds=lock_seconds)).isoformat()
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            node = conn.execute("SELECT status FROM worker_nodes WHERE id=?", (node_id,)).fetchone()
+            if node is None or node[0] != "enabled":
+                conn.rollback()
+                return None
+            active = conn.execute(
+                "SELECT 1 FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id "
+                "WHERE wt.worker_id=? AND j.state IN ('running','cancelling') LIMIT 1",
+                (node_id,),
+            ).fetchone()
+            if active is not None:
+                conn.rollback()
+                return None
+            if not data_revision:
+                conn.rollback()
+                return None
+            sql = (
+                "SELECT j.* FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id "
+                "WHERE j.kind='strategy' AND j.state='queued' AND wt.worker_id IS NULL "
+                "AND wt.data_revision=? ORDER BY wt.created_at ASC, j.rowid ASC LIMIT 1"
+            )
+            params: list[Any] = [data_revision]
+            row = conn.execute(sql, params).fetchone()
+            if row is None:
+                conn.rollback()
+                return None
+            job = self._row_to_dict(row)
+            cur = conn.execute(
+                "UPDATE jobs SET state='running', started_at=? WHERE id=? AND state='queued'",
+                (at, job["id"]),
+            )
+            if cur.rowcount == 0:
+                conn.rollback()
+                return None
+            conn.execute(
+                "UPDATE worker_tasks SET worker_id=?, lock_until=?, heartbeat_at=? WHERE job_id=? AND worker_id IS NULL",
+                (node_id, lock_until, at, job["id"]),
+            )
+            conn.commit()
+        job["state"] = "running"
+        job["started_at"] = at
+        return job
+
+    def fail_stale_worker_tasks(self, current_revision: str) -> int:
+        at = now()
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT wt.job_id FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id "
+                "WHERE j.state='queued' AND wt.data_revision<>?",
+                (current_revision,),
+            ).fetchall()
+            for (job_id,) in rows:
+                conn.execute(
+                    "UPDATE jobs SET state='failed', error=?, finished_at=? WHERE id=?",
+                    ("行情数据已更新，请重新提交回测", at, job_id),
+                )
+            conn.commit()
+        return len(rows)
+
+    def get_worker_task_for_upload(self, job_id: str, node_id: str, current_revision: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT j.*, wt.worker_id, wt.data_revision AS worker_data_revision "
+                "FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id WHERE wt.job_id=?",
+                (job_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        data = self._row_to_dict(row[:14])
+        data["worker_id"] = row[14]
+        data["worker_data_revision"] = row[15]
+        if data["worker_id"] != node_id:
+            return None
+        if data["state"] == "succeeded":
+            return {**data, "_idempotent": True}
+        if data["state"] != "running" or data["worker_data_revision"] != current_revision:
+            return None
+        return data
+
+    def complete_worker_task(
+        self, job_id: str, node_id: str, *, result_path: str | None,
+        metrics: dict[str, Any] | None, state: str, error: str | None = None,
+    ) -> dict[str, Any] | None:
+        at = now()
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT j.*, wt.worker_id FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id WHERE wt.job_id=?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                return None
+            job = self._row_to_dict(row[:14])
+            worker_id = row[14]
+            if worker_id != node_id:
+                conn.rollback()
+                return None
+            if job["state"] == "succeeded":
+                conn.rollback()
+                return {**job, "_idempotent": True}
+            if job["state"] not in ("running", "cancelling"):
+                conn.rollback()
+                return None
+            if state == "succeeded" and job["state"] != "running":
+                state, error = "cancelled", "任务已取消"
+            duration_ms = None
+            if job.get("started_at"):
+                try:
+                    duration_ms = int((datetime.fromisoformat(at) - datetime.fromisoformat(job["started_at"])).total_seconds() * 1000)
+                except (TypeError, ValueError):
+                    pass
+            conn.execute(
+                "UPDATE jobs SET state=?, error=?, result_path=?, metrics=?, finished_at=?, duration_ms=? WHERE id=?",
+                (state, error, result_path, json.dumps(metrics or {}, ensure_ascii=False, default=str),
+                 at, duration_ms, job_id),
+            )
+            conn.commit()
+            updated = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return self._row_to_dict(updated)
+
+    def list_worker_tasks(self, node_id: str, *, limit: int = 50, offset: int = 0) -> tuple[list[dict[str, Any]], int]:
+        limit = max(1, min(int(limit), 200))
+        offset = max(0, int(offset))
+        with self.connection() as conn:
+            total = conn.execute(
+                "SELECT count(*) FROM worker_tasks WHERE worker_id=?", (node_id,),
+            ).fetchone()[0]
+            rows = conn.execute(
+                "SELECT j.*, wt.data_revision FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id "
+                "WHERE wt.worker_id=? ORDER BY wt.created_at DESC, j.rowid DESC LIMIT ? OFFSET ?",
+                (node_id, limit, offset),
+            ).fetchall()
+        return [self._row_to_dict(r) for r in rows], total
+
