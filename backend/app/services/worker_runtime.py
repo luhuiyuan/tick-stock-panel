@@ -11,8 +11,10 @@ import json
 import logging
 import platform
 import socket
+import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -41,6 +43,49 @@ _INFLIGHT_CANCEL: threading.Event | None = None
 
 def _worker_dir(data_dir: Path | str | None = None) -> Path:
     return Path(data_dir or settings.data_dir).resolve() / "worker"
+
+
+def _os_machine_id() -> str:
+    """Best-effort stable machine identifier from the host OS (no network)."""
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography") as key:
+                value, _ = winreg.QueryValueEx(key, "MachineGuid")
+            raw = str(value).strip().lower()
+            if raw:
+                return f"win:{raw}"
+        except OSError:
+            pass
+    else:
+        for candidate in (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id")):
+            try:
+                raw = candidate.read_text(encoding="utf-8").strip().lower()
+            except OSError:
+                continue
+            if raw:
+                return f"{sys.platform}:{raw}"
+    return ""
+
+
+def get_machine_id(data_dir: Path | str | None = None) -> str:
+    """Stable identity for this machine, persisted as a fallback in DATA_DIR."""
+    os_id = _os_machine_id()
+    if os_id:
+        return os_id
+    root = Path(data_dir or settings.data_dir).resolve()
+    path = _worker_dir(root) / "machine_id"
+    try:
+        saved = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        saved = ""
+    if saved:
+        return saved
+    value = "file:" + uuid.uuid4().hex
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, value + "\n", mode=0o600)
+    return value
 
 
 def _mode_path(data_dir: Path | str | None = None) -> Path:
@@ -244,6 +289,7 @@ def _post_heartbeat(
         "platform": f"{platform.system()} {platform.release()}",
         "activity": activity,
         "activity_progress": activity_progress or {},
+        "machine_id": get_machine_id(data_dir),
     }
     if running_job_id:
         payload["running_job_id"] = running_job_id
@@ -333,11 +379,32 @@ def _sync_with_heartbeat(
 
 def _register_if_needed(client: WorkerCloudClient, data_dir: Path, cloud_url: str, sharecode: str = "") -> None:
     node = get_local_node(data_dir)
+    try:
+        stored_url, stored_code = normalize_cloud_target(
+            node.get("cloud_url"), node.get("sharecode"),
+        )
+    except ValueError:
+        stored_url, stored_code = "", ""
     if (
         node.get("node_id") and node.get("has_token")
-        and node.get("cloud_url") == cloud_url
-        and (node.get("sharecode") or "") == (sharecode or "")
+        and stored_url == cloud_url
+        and stored_code == (sharecode or "")
     ):
+        # Legacy node.json stored the raw share link (cloud_url with ?sharecode=
+        # and an empty sharecode field).  Rewrite it to the normalized split so
+        # future upgrades/restarts keep the same identity instead of registering
+        # a duplicate node.
+        if (
+            (node.get("cloud_url") or "") != cloud_url
+            or (node.get("sharecode") or "") != (sharecode or "")
+        ):
+            token = _read_json(_credentials_path(data_dir)).get("token")
+            if token:
+                _save_node_identity(
+                    data_dir, node_id=node["node_id"],
+                    name=node.get("name") or socket.gethostname() or "worker",
+                    cloud_url=cloud_url, token=token, sharecode=sharecode,
+                )
         return
     name = socket.gethostname() or platform.node() or "worker"
     data = client.post("/api/workers/register", {
@@ -345,6 +412,7 @@ def _register_if_needed(client: WorkerCloudClient, data_dir: Path, cloud_url: st
         "app_version": __version__,
         "protocol_version": WORKER_PROTOCOL_VERSION,
         "platform": f"{platform.system()} {platform.release()}",
+        "machine_id": get_machine_id(data_dir),
     })
     node_id = data.get("node_id")
     token = data.get("token")

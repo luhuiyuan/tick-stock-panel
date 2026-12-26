@@ -220,7 +220,13 @@ export function SettingsRuntimePanel() {
                     const stale = node.data_revision !== currentRevision
                     return (
                       <tr key={node.id} className="border-b border-border/60 align-top">
-                        <td className="py-2 pr-3"><div className="font-medium text-foreground">{node.name}</div><div className="text-muted">{node.platform || '—'}</div></td>
+                        <td className="py-2 pr-3">
+                          <div className="font-medium text-foreground">{node.name}</div>
+                          <div className="text-muted">{node.platform || '—'}</div>
+                          <div className="mt-0.5 font-mono text-[10px] text-muted" title={`节点 ${node.id}`}>
+                            #{node.id.slice(0, 8)}{node.machine_fingerprint ? ` · 机器 ${node.machine_fingerprint}` : ''}
+                          </div>
+                        </td>
                         <td className="py-2 pr-3">{statusLabel(node.status)}{node.protocol_ok === false && <div className="mt-1 text-danger">需要升级</div>}</td>
                         <td className="py-2 pr-3">{fmtTime(node.last_seen_at)}{node.online === false && <div className="text-muted">离线</div>}</td>
                         <td className="py-2 pr-3">{node.app_version || '—'}<div className="text-muted">协议 v{node.protocol_version || '—'}</div></td>

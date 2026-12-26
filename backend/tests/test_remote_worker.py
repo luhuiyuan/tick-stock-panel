@@ -153,6 +153,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "data_dir", tmp_path)
     monkeypatch.setattr(workers_api, "_STORE", None)
     monkeypatch.setattr(workers_api, "require_management", lambda request: None)
+    workers_api._REGISTER_HITS.clear()
     app = FastAPI()
     app.include_router(workers_api.worker_router)
     app.include_router(workers_api.manage_router)
@@ -288,3 +289,89 @@ def test_worker_incremental_sync(client, tmp_path, monkeypatch):
     second = sync_worker_data(cloud_url="http://testserver", token=token, data_dir=worker_data)
     assert second["downloaded"] == 0 and second["skipped"] >= 1
     assert (worker_data / "worker" / "sync_state.json").exists()
+
+
+def test_register_reuses_machine_identity_and_keeps_approval(client):
+    body = {
+        "name": "desktop", "app_version": "1", "protocol_version": "1",
+        "platform": "Windows 10", "machine_id": "win:machine-a",
+    }
+    first = client.post("/api/workers/register", json=body).json()
+    assert first["status"] == "pending" and first["reused"] is False
+
+    second = client.post("/api/workers/register", json=body).json()
+    assert second["node_id"] == first["node_id"]
+    assert second["token"] != first["token"]
+    assert second["status"] == "pending" and second["reused"] is True
+
+    nodes = client.get("/api/backtest-workers/nodes").json()["nodes"]
+    assert len(nodes) == 1
+    assert nodes[0]["id"] == first["node_id"]
+    assert nodes[0]["machine_fingerprint"] and len(nodes[0]["machine_fingerprint"]) == 12
+    assert "machine_key" not in nodes[0]
+
+    other = client.post("/api/workers/register", json={**body, "machine_id": "win:machine-b"}).json()
+    assert other["node_id"] != first["node_id"]
+    assert len(client.get("/api/backtest-workers/nodes").json()["nodes"]) == 2
+
+    client.post(f"/api/backtest-workers/nodes/{first['node_id']}/approve")
+    again = client.post("/api/workers/register", json=body).json()
+    assert again["node_id"] == first["node_id"] and again["status"] == "enabled"
+    assert client.get(
+        "/api/workers/me", headers={"Authorization": f"Bearer {first['token']}"},
+    ).status_code == 401
+    assert client.get(
+        "/api/workers/me", headers={"Authorization": f"Bearer {again['token']}"},
+    ).status_code == 200
+
+
+def test_heartbeat_binds_legacy_node_to_machine_identity(client):
+    store = workers_api.get_store()
+    node = store.create_worker_node(
+        name="legacy", token_hash=workers_api._token_hash("tok-legacy"),
+        app_version="0.5.3", protocol_version="1", platform="Windows 10",
+    )
+    store.approve_worker_node(node["id"])
+    headers = {"Authorization": "Bearer tok-legacy"}
+    hb = client.post("/api/workers/heartbeat", headers=headers, json={
+        "app_version": "0.5.3", "protocol_version": "1", "platform": "Windows 10",
+        "machine_id": "win:legacy-machine",
+    })
+    assert hb.status_code == 200 and hb.json()["status"] == "enabled"
+    assert store.get_worker_node(node["id"])["machine_key"] is not None
+
+    reg = client.post("/api/workers/register", json={
+        "name": "legacy", "app_version": "0.5.3", "protocol_version": "1",
+        "platform": "Windows 10", "machine_id": "win:legacy-machine",
+    }).json()
+    assert reg["node_id"] == node["id"] and reg["status"] == "enabled"
+    assert len(store.list_worker_nodes()) == 1
+
+
+def test_legacy_sharecode_node_json_is_normalized_without_reregister(tmp_path):
+    data_dir = tmp_path / "legacy-data"
+    worker_runtime._save_node_identity(
+        data_dir, node_id="node-legacy", name="pc",
+        cloud_url="https://a.app/?sharecode=xyz", token="tok", sharecode="",
+    )
+
+    class NoRegisterClient:
+        token = None
+        def post(self, *args, **kwargs):
+            raise AssertionError("should reuse existing identity")
+
+    worker_runtime._register_if_needed(NoRegisterClient(), data_dir, "https://a.app", "xyz")
+    node = json.loads((data_dir / "worker" / "node.json").read_text(encoding="utf-8"))
+    assert node["node_id"] == "node-legacy"
+    assert node["cloud_url"] == "https://a.app"
+    assert node["sharecode"] == "xyz"
+    creds = json.loads((data_dir / "worker" / "credentials.json").read_text(encoding="utf-8"))
+    assert creds["token"] == "tok"
+
+
+def test_machine_id_falls_back_to_persistent_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker_runtime, "_os_machine_id", lambda: "")
+    first = worker_runtime.get_machine_id(tmp_path)
+    second = worker_runtime.get_machine_id(tmp_path)
+    assert first.startswith("file:") and second == first
+    assert (tmp_path / "worker" / "machine_id").is_file()

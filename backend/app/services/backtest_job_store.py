@@ -221,7 +221,8 @@ class BacktestJobStore:
                 "created_at TEXT NOT NULL, "
                 "approved_at TEXT, "
                 "activity TEXT, "
-                "activity_progress TEXT"
+                "activity_progress TEXT, "
+                "machine_key TEXT"
                 ")"
             )
             node_cols = {r[1] for r in conn.execute("PRAGMA table_info(worker_nodes)").fetchall()}
@@ -229,8 +230,14 @@ class BacktestJobStore:
                 conn.execute("ALTER TABLE worker_nodes ADD COLUMN activity TEXT")
             if "activity_progress" not in node_cols:
                 conn.execute("ALTER TABLE worker_nodes ADD COLUMN activity_progress TEXT")
+            if "machine_key" not in node_cols:
+                conn.execute("ALTER TABLE worker_nodes ADD COLUMN machine_key TEXT")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_worker_nodes_status ON worker_nodes(status)"
+            )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_worker_nodes_machine_key "
+                "ON worker_nodes(machine_key) WHERE machine_key IS NOT NULL"
             )
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS worker_tasks ("
@@ -1224,13 +1231,14 @@ class BacktestJobStore:
         keys = (
             "id", "name", "token_hash", "status", "last_seen_at", "app_version",
             "protocol_version", "platform", "data_revision", "created_at", "approved_at",
-            "activity", "activity_progress",
+            "activity", "activity_progress", "machine_key",
         )
         return dict(zip(keys, row, strict=False))
 
     def create_worker_node(
         self, *, name: str, token_hash: str, app_version: str | None,
         protocol_version: str | None, platform: str | None,
+        machine_key: str | None = None,
     ) -> dict[str, Any]:
         node_id = uuid.uuid4().hex[:16]
         created = now()
@@ -1238,13 +1246,56 @@ class BacktestJobStore:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
-                "INSERT INTO worker_nodes(id,name,token_hash,status,app_version,protocol_version,platform,created_at) "
-                "VALUES (?,?,?,?,?,?,?,?)",
-                (node_id, safe_name, token_hash, "pending", app_version, protocol_version, platform, created),
+                "INSERT INTO worker_nodes(id,name,token_hash,status,app_version,protocol_version,platform,created_at,machine_key) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (node_id, safe_name, token_hash, "pending", app_version, protocol_version, platform, created, machine_key),
             )
             conn.commit()
             row = conn.execute("SELECT * FROM worker_nodes WHERE id=?", (node_id,)).fetchone()
         return self._node_row(row)
+
+    def register_worker_node(
+        self, *, name: str, token_hash: str, app_version: str | None,
+        protocol_version: str | None, platform: str | None,
+        machine_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Find-or-create a worker node bound to a stable machine identity.
+
+        Re-registering from the same machine rotates the token on the existing
+        row instead of creating a duplicate pending node, preserving approval
+        state and historical task ownership.
+        """
+        if not machine_key:
+            return self.create_worker_node(
+                name=name, token_hash=token_hash, app_version=app_version,
+                protocol_version=protocol_version, platform=platform,
+            )
+        node_id = uuid.uuid4().hex[:16]
+        created = now()
+        safe_name = (name or "worker").strip()[:120] or "worker"
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT id FROM worker_nodes WHERE machine_key=?", (machine_key,)
+            ).fetchone()
+            if row is not None:
+                existing_id = row[0]
+                conn.execute(
+                    "UPDATE worker_nodes SET name=?, token_hash=?, app_version=?, "
+                    "protocol_version=?, platform=? WHERE id=?",
+                    (safe_name, token_hash, app_version, protocol_version, platform, existing_id),
+                )
+                conn.commit()
+                updated = conn.execute("SELECT * FROM worker_nodes WHERE id=?", (existing_id,)).fetchone()
+                return self._node_row(updated)
+            conn.execute(
+                "INSERT INTO worker_nodes(id,name,token_hash,status,app_version,protocol_version,platform,created_at,machine_key) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (node_id, safe_name, token_hash, "pending", app_version, protocol_version, platform, created, machine_key),
+            )
+            conn.commit()
+            inserted = conn.execute("SELECT * FROM worker_nodes WHERE id=?", (node_id,)).fetchone()
+        return self._node_row(inserted)
 
     def get_worker_node(self, node_id: str) -> dict[str, Any] | None:
         with self.connection() as conn:
@@ -1254,6 +1305,13 @@ class BacktestJobStore:
     def get_worker_node_by_token_hash(self, token_hash: str) -> dict[str, Any] | None:
         with self.connection() as conn:
             row = conn.execute("SELECT * FROM worker_nodes WHERE token_hash=?", (token_hash,)).fetchone()
+        return self._node_row(row) if row else None
+
+    def get_worker_node_by_machine_key(self, machine_key: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM worker_nodes WHERE machine_key=?", (machine_key,)
+            ).fetchone()
         return self._node_row(row) if row else None
 
     def list_worker_nodes(self) -> list[dict[str, Any]]:
@@ -1266,8 +1324,8 @@ class BacktestJobStore:
             ).fetchall()
         out = []
         for row in rows:
-            node = self._node_row(row[:13])
-            node["current_job_id"] = row[13]
+            node = self._node_row(row[:14])
+            node["current_job_id"] = row[14]
             out.append(node)
         return out
 
@@ -1305,7 +1363,7 @@ class BacktestJobStore:
         platform: str | None, data_revision: str | None,
         running_job_id: str | None = None, progress: list[dict[str, Any]] | None = None,
         activity: str | None = None, activity_progress: dict[str, Any] | None = None,
-        lock_seconds: int = 90,
+        lock_seconds: int = 90, machine_key: str | None = None,
     ) -> dict[str, Any]:
         at = now()
         lock_until = (datetime.now(UTC) + timedelta(seconds=lock_seconds)).isoformat()
@@ -1315,13 +1373,28 @@ class BacktestJobStore:
         )
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            bind_machine_key = False
+            if machine_key:
+                own = conn.execute(
+                    "SELECT machine_key FROM worker_nodes WHERE id=?", (node_id,)
+                ).fetchone()
+                if own is not None and not own[0]:
+                    owner = conn.execute(
+                        "SELECT id FROM worker_nodes WHERE machine_key=? AND id<>?",
+                        (machine_key, node_id),
+                    ).fetchone()
+                    bind_machine_key = owner is None
             conn.execute(
                 "UPDATE worker_nodes SET last_seen_at=?, app_version=coalesce(?,app_version), "
                 "protocol_version=coalesce(?,protocol_version), platform=coalesce(?,platform), "
                 "data_revision=coalesce(?,data_revision), activity=coalesce(?,activity), "
-                "activity_progress=coalesce(?,activity_progress) WHERE id=?",
+                "activity_progress=coalesce(?,activity_progress)"
+                + (", machine_key=?" if bind_machine_key else "")
+                + " WHERE id=?",
                 (at, app_version, protocol_version, platform, data_revision,
-                 activity, activity_progress_raw, node_id),
+                 activity, activity_progress_raw)
+                + ((machine_key,) if bind_machine_key else ())
+                + (node_id,),
             )
             task_ok = True
             cancel = False

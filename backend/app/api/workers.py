@@ -58,6 +58,14 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _machine_key(machine_id: Any) -> str | None:
+    """Hash the worker-reported stable machine id; never store the raw value."""
+    text = machine_id.strip() if isinstance(machine_id, str) else ""
+    if not text or len(text) > 300:
+        return None
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _bearer(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     token = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
@@ -94,6 +102,7 @@ class RegisterBody(BaseModel):
     app_version: str | None = None
     protocol_version: str | None = None
     platform: str | None = None
+    machine_id: str | None = None
 
 
 @worker_router.post("/register")
@@ -106,19 +115,29 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
             hits.popleft()
         if len(hits) >= 10:
             raise HTTPException(429, "注册过于频繁，请稍后重试")
-        pending = [n for n in get_store().list_worker_nodes() if n["status"] == "pending"]
-        if len(pending) >= 50:
-            raise HTTPException(429, "待通过节点过多，请先在设置页处理")
+        machine_key = _machine_key(body.machine_id)
+        existing = (
+            get_store().get_worker_node_by_machine_key(machine_key)
+            if machine_key else None
+        )
+        if existing is None:
+            pending = [n for n in get_store().list_worker_nodes() if n["status"] == "pending"]
+            if len(pending) >= 50:
+                raise HTTPException(429, "待通过节点过多，请先在设置页处理")
         hits.append(now_ts)
     raw_token = "tspw_" + secrets.token_urlsafe(32)
-    node = get_store().create_worker_node(
+    node = get_store().register_worker_node(
         name=body.name or "worker",
         token_hash=_token_hash(raw_token),
         app_version=body.app_version,
         protocol_version=body.protocol_version,
         platform=body.platform,
+        machine_key=machine_key,
     )
-    return {"node_id": node["id"], "token": raw_token, "status": node["status"]}
+    return {
+        "node_id": node["id"], "token": raw_token, "status": node["status"],
+        "reused": existing is not None,
+    }
 
 
 @worker_router.post("/heartbeat")
@@ -138,6 +157,7 @@ def worker_heartbeat(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         activity=activity[:64] if activity else None,
         activity_progress=activity_progress,
         lock_seconds=90,
+        machine_key=_machine_key(body.get("machine_id")),
     )
     updated = store.get_worker_node(node["id"]) or node
     protocol_ok = (body.get("protocol_version") or updated.get("protocol_version")) == WORKER_PROTOCOL_VERSION
@@ -312,7 +332,9 @@ class RuntimeBody(BaseModel):
 
 
 def _public_node(node: dict[str, Any]) -> dict[str, Any]:
-    out = {k: v for k, v in node.items() if k != "token_hash"}
+    out = {k: v for k, v in node.items() if k not in ("token_hash", "machine_key")}
+    machine_key = node.get("machine_key")
+    out["machine_fingerprint"] = machine_key[:12] if isinstance(machine_key, str) and machine_key else None
     last = node.get("last_seen_at")
     offline = True
     if last:

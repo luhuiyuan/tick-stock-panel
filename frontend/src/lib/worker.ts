@@ -24,6 +24,7 @@ export interface WorkerNode {
   online?: boolean
   protocol_ok?: boolean
   data_revision_matches?: boolean
+  machine_fingerprint?: string | null
 }
 
 export interface RuntimeState {
