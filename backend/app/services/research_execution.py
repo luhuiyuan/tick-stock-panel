@@ -112,6 +112,64 @@ def evaluate_claimed_research(
     return items
 
 
+class _DetachedResearchExecution:
+    """无任务库版执行守卫（远程 worker 使用）：预算与取消仅在本地内存校验。"""
+
+    def __init__(self, config: dict[str, Any], *, deadline: float,
+                 cancel_check: Callable[[], bool] = lambda: False,
+                 clock: Callable[[], float] = monotonic) -> None:
+        self.config = config
+        self.deadline = deadline
+        self.cancel_check = cancel_check
+        self.clock = clock
+        self.used = 0
+
+    def _check(self) -> None:
+        if self.cancel_check():
+            raise BacktestJobError("RESEARCH_CANCELLED", "研究已取消")
+        if self.clock() >= self.deadline:
+            raise BacktestJobError("RESEARCH_DEADLINE", "研究已达到执行期限")
+
+    def checkpoint(self) -> None:
+        self._check()
+
+    def note_diagnostics(self, stress: list[dict]) -> None:
+        return None
+
+    def evaluate(self, evaluate: Callable[[], T]) -> T:
+        self._check()
+        budget = EvaluationBudget(**self.config["request"]["budget"])
+        if self.used >= budget.total_calls:
+            raise BacktestJobError("RESEARCH_BUDGET", "研究已用完评价预算")
+        self.used += 1
+        return evaluate()
+
+
+def evaluate_detached_research(
+    config: dict[str, Any], *, deadline: float,
+    resolve: ResearchResolver,
+    run: Callable[[FrozenResearchPlan, Any], list[Any]],
+    cancel_check: Callable[[], bool] = lambda: False,
+    clock: Callable[[], float] = monotonic,
+) -> list[Any]:
+    """远程 worker 上执行 agent_research：不依赖云端任务库，输入由 claim 任务包下发。"""
+    snapshot = config["request"]
+    plan = FrozenResearchPlan.restore(snapshot)
+    try:
+        plan.verify_resolution(resolve_research_inputs(resolve, plan.request()))
+        if plan.fingerprint != config.get("plan_fingerprint"):
+            raise ValueError("Research plan has changed")
+    except (ValueError, BacktestJobError) as exc:
+        if isinstance(exc, BacktestJobError) and exc.code not in UNVERIFIED_INPUT_CODES:
+            raise
+        raise BacktestJobError("PLAN_INPUT_DRIFT", "无法验证已冻结的研究输入或预算") from exc
+    guard = _DetachedResearchExecution(config, deadline=deadline, cancel_check=cancel_check, clock=clock)
+    items = run(plan, guard)
+    if not isinstance(items, list):
+        raise ValueError("Research result items must be a list")
+    return items
+
+
 def execute_claimed_research(store, job_id, *, deadline, resolve, run, clock=monotonic):
     """In-process harness for controlled adapter tests."""
     _finish(store, job_id, deadline, lambda: evaluate_claimed_research(

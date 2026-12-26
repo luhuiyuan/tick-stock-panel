@@ -329,19 +329,31 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
             kind = task["kind"]
             if kind == "agent_research":
                 from app.services.backtest_job_store import BacktestJobError, BacktestJobStore
-                from app.services.research_execution import evaluate_claimed_research
+                from app.services.research_execution import evaluate_claimed_research, evaluate_detached_research
                 from app.services.research_factor_evidence_files import PinnedFactorEvidence
                 from app.services.research_native_adapters import NativeResearchAdapters
 
-                pins = task['evidence_pins']
+                pins = task.get('evidence_pins')
+                if isinstance(pins, dict) and pins.get('membership_file'):
+                    pins = {**pins, 'membership_file': Path(pins['membership_file'])}
                 adapter = NativeResearchAdapters(data_dir, strategy_engine, repo,
                                                  factor_evidence=PinnedFactorEvidence(**pins) if pins else None)
                 try:
-                    result = {'items': evaluate_claimed_research(
-                        BacktestJobStore(data_dir), task['job_id'], deadline=task['deadline'],
-                        resolve=adapter.resolve, run=adapter.run)}
+                    if task.get('research_config') is not None:
+                        def _cancelled() -> bool:
+                            return bool(cancel_event is not None and cancel_event.is_set())
+
+                        items = evaluate_detached_research(
+                            task['research_config'], deadline=task['deadline'],
+                            resolve=adapter.resolve, run=adapter.run, cancel_check=_cancelled,
+                        )
+                        result = {'items': items}
+                    else:
+                        result = {'items': evaluate_claimed_research(
+                            BacktestJobStore(data_dir), task['job_id'], deadline=task['deadline'],
+                            resolve=adapter.resolve, run=adapter.run)}
                 except BacktestJobError as exc:
-                    event_queue.put({'type': 'error', 'code': exc.code})
+                    event_queue.put({'type': 'error', 'code': exc.code, 'message': str(exc)})
                     return
             elif kind == "backtest":
                 config = _decode_backtest_config(task["config"])

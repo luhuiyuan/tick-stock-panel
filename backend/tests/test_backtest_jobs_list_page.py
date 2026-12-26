@@ -339,3 +339,87 @@ def test_list_exposes_strategy_params_only_when_overridden(client):
     assert rows[custom["id"]]["parameter_summary"]["overrides"] == {"cooldown_loss_streak": None}
     default_rows = [row for jid, row in rows.items() if jid != custom["id"]]
     assert default_rows and "parameter_summary" not in default_rows[0]
+
+
+def test_list_reports_actual_status_counts_and_ignores_status_filter(client):
+    http, data_dir = client
+    _seed(data_dir, [
+        ("succeeded", "2026-01-01T00:00:00", "a"),
+        ("succeeded", "2026-01-02T00:00:00", "b"),
+        ("queued", "2026-01-03T00:00:00", "c"),
+        ("running", "2026-01-04T00:00:00", "d"),
+        ("failed", "2026-01-05T00:00:00", "e"),
+    ])
+
+    body = http.get("/api/backtest-jobs/list", params={"kind": "strategy"}).json()
+    assert body["stats"] == {
+        "queued": 1, "running": 1, "cancelling": 0, "succeeded": 2,
+        "failed": 1, "cancelled": 0, "interrupted": 0, "total": 5,
+    }
+
+    filtered = http.get("/api/backtest-jobs/list",
+                        params={"kind": "strategy", "status": "queued"}).json()
+    assert filtered["total"] == 1 and len(filtered["jobs"]) == 1
+    # 状态筛选只影响列表，统计仍覆盖当前 tab 全量
+    assert filtered["stats"]["queued"] == 1
+    assert filtered["stats"]["succeeded"] == 2
+    assert filtered["stats"]["total"] == 5
+
+
+def test_list_exposes_local_executor_by_default(client):
+    http, data_dir = client
+    _seed(data_dir, [("running", "2026-01-01T00:00:00", "a")])
+
+    row = http.get("/api/backtest-jobs/list", params={"kind": "strategy"}).json()["jobs"][0]
+
+    assert row["executor"]["type"] == "local"
+    assert row["executor"]["worker_name"] is None
+
+
+def test_list_exposes_remote_worker_and_pending_executor(client):
+    from datetime import UTC, datetime, timedelta
+
+    http, data_dir = client
+    store = BacktestJobStore(data_dir)
+    cfg = {"strategy_id": "s", "start": "2025-01-01", "end": "2025-05-01"}
+    remote_job = store.create(request_key="remote-1", kind="strategy", config=cfg,
+                              dispatch="remote")
+    pending_job = store.create(request_key="remote-2", kind="strategy", config=cfg,
+                               dispatch="remote")
+    node = store.create_worker_node(
+        name="DESKTOP-CCCIA5B", token_hash="hash", app_version="0.5.3",
+        protocol_version="1", platform="Windows 10", machine_key="a" * 64,
+    )
+    store.approve_worker_node(node["id"])
+    now = datetime.now(UTC).isoformat().replace("+00:00", "+00:00")
+    with store.connection() as conn:
+        conn.execute(
+            "UPDATE jobs SET state='running', started_at=?, worker_id=?, worker_heartbeat_at=?, "
+            "worker_lease_until=? WHERE id=?",
+            (now, node["id"], now, (datetime.now(UTC) + timedelta(seconds=90)).isoformat(), remote_job["id"]),
+        )
+        conn.execute("UPDATE worker_nodes SET last_seen_at=? WHERE id=?", (now, node["id"]))
+
+    rows = http.get("/api/backtest-jobs/list", params={"kind": "strategy"}).json()["jobs"]
+    by_id = {row["job_id"]: row for row in rows}
+
+    remote = by_id[remote_job["id"]]["executor"]
+    assert remote["type"] == "remote"
+    assert remote["worker_name"] == "DESKTOP-CCCIA5B"
+    assert remote["worker_id"] == node["id"]
+    assert remote["machine_fingerprint"] == "a" * 12
+    assert remote["online"] is True and remote["claimed_at"] == now
+
+    pending = by_id[pending_job["id"]]["executor"]
+    assert pending["type"] == "pending"
+    assert pending["worker_name"] is None
+
+    # 节点离线后，已完成任务仍保留当时的执行 worker，仅 online 变 false
+    old = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    with store.connection() as conn:
+        conn.execute("UPDATE jobs SET state='succeeded', finished_at=? WHERE id=?", (now, remote_job["id"]))
+        conn.execute("UPDATE worker_nodes SET last_seen_at=? WHERE id=?", (old, node["id"]))
+    rows = http.get("/api/backtest-jobs/list", params={"kind": "strategy"}).json()["jobs"]
+    done = next(row for row in rows if row["job_id"] == remote_job["id"])["executor"]
+    assert done["type"] == "remote" and done["worker_name"] == "DESKTOP-CCCIA5B"
+    assert done["online"] is False

@@ -204,9 +204,13 @@ class PerformanceQueue:
                 if job_id is None:
                     job_id = uuid.uuid4().hex[:20]
                     stamp = now()
-                    db.execute("""INSERT INTO jobs (id,request_key,kind,state,config,created_at)
-                        VALUES (?,?,'strategy','queued',?,?)""", (job_id, RESEARCH_KEY_PREFIX + key,
-                        json.dumps(json.loads(payload)["config"], ensure_ascii=False), stamp))
+                    from app.services.remote_dispatch import dispatch_for_job
+
+                    plan_config = json.loads(payload)["config"]
+                    db.execute("""INSERT INTO jobs (id,request_key,kind,state,config,created_at,dispatch)
+                        VALUES (?,?,'strategy','queued',?,?,?)""", (job_id, RESEARCH_KEY_PREFIX + key,
+                        json.dumps(plan_config, ensure_ascii=False), stamp,
+                        dispatch_for_job("strategy", plan_config)))
                     db.execute("UPDATE performance_plans SET job_id=?, attempts=1 WHERE id=?", (job_id, key))
                     db.execute("INSERT INTO performance_attempts VALUES (?,1,'queued',?,NULL)", (key, stamp))
                 jobs.append({"id": key, "job_id": job_id,
@@ -244,8 +248,13 @@ class PerformanceQueue:
             db.execute("INSERT INTO performance_attempts VALUES (?,?,'queued',?,NULL)", (key, attempt + 1, stamp))
             if not formal:
                 db.execute("UPDATE performance_plans SET attempts=? WHERE id=?", (attempt + 1, key))
+            from app.services.remote_dispatch import dispatch_for_job
+
             db.execute("""UPDATE jobs SET state='queued',progress='[]',started_at=NULL,
-                finished_at=NULL,error=NULL,duration_ms=NULL WHERE id=?""", (job_id,))
+                finished_at=NULL,error=NULL,duration_ms=NULL,dispatch=?,
+                worker_id=NULL,worker_lease_until=NULL,worker_heartbeat_at=NULL,
+                worker_data_revision=NULL WHERE id=?""",
+                (dispatch_for_job("strategy"), job_id))
             db.commit()
         return {"job_id": job_id, "status": "queued", "reused": True}
 
@@ -427,9 +436,12 @@ class PerformanceQueue:
             replay = {**plan["config"], "strategy_id": strategy_id, "research_strategy": None}
             job_id = uuid.uuid4().hex[:20]
             stamp = now()
-            db.execute("""INSERT INTO jobs (id,request_key,kind,state,config,created_at)
-                       VALUES (?,?,'strategy','queued',?,?)""",
-                       (job_id, FORMAL_KEY_PREFIX + plan_id, json.dumps(replay, ensure_ascii=False), stamp))
+            from app.services.remote_dispatch import dispatch_for_job
+
+            db.execute("""INSERT INTO jobs (id,request_key,kind,state,config,created_at,dispatch)
+                       VALUES (?,?,'strategy','queued',?,?,?)""",
+                       (job_id, FORMAL_KEY_PREFIX + plan_id, json.dumps(replay, ensure_ascii=False), stamp,
+                        dispatch_for_job("strategy", replay)))
             db.execute("INSERT INTO performance_attempts VALUES (?,1,'queued',?,NULL)",
                        ("formal:" + plan_id, stamp))
             db.execute("INSERT INTO performance_approvals VALUES (?,?,?,?,?)",

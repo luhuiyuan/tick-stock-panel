@@ -10,13 +10,13 @@ from typing import Any
 from app.services.backtest_job_store import ACTIVE, STRATEGY_ASSESSMENT_KEY_PREFIX, BacktestJobStore
 from app.services.performance_catalog import PerformanceCatalog, collect_objects
 from app.services.performance_queue import ResearchConflictError
+from app.services.remote_dispatch import FORMAL_INPUT
 
 STRATEGY_ASSESSMENT_NOTICE = (
     "已使用本机日线运行全量策略回测；历史股票资格、ST、停牌及退市估值事实未核验，"
     "结果仅供研究，不是正式初检或入库依据。"
 )
 FORMAL_NOTICE = "已使用冻结输入运行正式策略初检；不使用候选研究成绩。"
-FORMAL_INPUT = "formal_assessment"
 STRATEGY_DEFAULT_DAYS = 365 * 3
 
 

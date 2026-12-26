@@ -150,10 +150,13 @@ class SignalJobs:
             config = {'sequence': sequence, 'signal_id': key, 'name': name, 'baseline_version': version,
                       'baseline': locked, 'signal': {**payload, 'id': key, 'name': name}}
             job_id = uuid4().hex[:20]
-            db.execute('''INSERT INTO jobs (id,request_key,kind,state,config,created_at)
-                VALUES (?,?,?,'queued',?,?)''',
+            from app.services.remote_dispatch import dispatch_for_job
+
+            db.execute('''INSERT INTO jobs (id,request_key,kind,state,config,created_at,dispatch)
+                VALUES (?,?,?,'queued',?,?,?)''',
                 (job_id, f"{signal_key('signal_assessment', sequence)}:manual:{uuid4().hex[:12]}",
-                 'signal_assessment', json.dumps(config, allow_nan=False, ensure_ascii=False), now()))
+                 'signal_assessment', json.dumps(config, allow_nan=False, ensure_ascii=False), now(),
+                 dispatch_for_job('signal_assessment', config)))
             db.execute('''INSERT INTO performance_signal_checks(sequence,job_id,baseline,reason)
                 VALUES (?,?,?,NULL) ON CONFLICT(sequence) DO UPDATE SET
                 job_id=excluded.job_id,baseline=excluded.baseline''', (sequence, job_id, version))
@@ -166,9 +169,12 @@ class SignalJobs:
 
         from app.services.backtest_job_store import now
 
-        return db.execute('''INSERT OR IGNORE INTO jobs (id,request_key,kind,state,config,created_at)
-            VALUES (?,?,?,'queued',?,?)''', (uuid4().hex[:20], signal_key(kind, config['sequence']), kind,
-                                          json.dumps(config, allow_nan=False, ensure_ascii=False), now())).rowcount
+        from app.services.remote_dispatch import dispatch_for_job
+
+        return db.execute('''INSERT OR IGNORE INTO jobs (id,request_key,kind,state,config,created_at,dispatch)
+            VALUES (?,?,?,'queued',?,?,?)''', (uuid4().hex[:20], signal_key(kind, config['sequence']), kind,
+                                          json.dumps(config, allow_nan=False, ensure_ascii=False), now(),
+                                          dispatch_for_job(kind, config))).rowcount
 
     def retry(self, job_id: str) -> dict:
         with self.store.connection() as db:
@@ -184,8 +190,12 @@ class SignalJobs:
             if attempt >= MAX_ATTEMPTS:
                 raise ResearchConflictError('已达到任务重跑上限')
             db.execute('INSERT INTO performance_signal_retries VALUES (?,?,?,?)', (job_id, attempt, job[1], job[3]))
+            from app.services.remote_dispatch import dispatch_for_job
+
             db.execute("""UPDATE jobs SET state='queued',progress='[]',started_at=NULL,finished_at=NULL,
-                error=NULL,duration_ms=NULL WHERE id=?""", (job_id,))
+                error=NULL,duration_ms=NULL,dispatch=?,worker_id=NULL,worker_lease_until=NULL,
+                worker_heartbeat_at=NULL,worker_data_revision=NULL WHERE id=?""",
+                (dispatch_for_job(), job_id))
             db.commit()
         return {'job_id': job_id, 'status': 'queued', 'reused': True}
 

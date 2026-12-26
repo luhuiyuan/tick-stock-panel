@@ -17,7 +17,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 from app import __version__
 from app.config import settings
@@ -423,13 +423,29 @@ def _register_if_needed(client: WorkerCloudClient, data_dir: Path, cloud_url: st
     _set_status(data_dir, registered=True, node_id=node_id)
 
 
-def _decode_remote_job(job: dict[str, Any]):
-    from app.api.backtest_jobs import _rebuild_config
-    from app.backtest.worker import make_worker_task
+def _prepare_remote_task(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
+    task = dict(job.get("task") or {})
+    if not task:
+        raise ValueError("云端未返回任务执行包")
+    task["data_dir"] = str(Path(data_dir).resolve())
+    if task.get("kind") == "agent_research":
+        task["deadline"] = time.monotonic() + float(task.get("timeout_seconds") or 120)
+    if task.get("kind") in ("signal_assessment", "signal_scan"):
+        detail_dir = Path(data_dir) / "backtest_jobs" / "results"
+        detail_dir.mkdir(parents=True, exist_ok=True)
+        task["signal_detail_path"] = str(detail_dir / f"{job['id']}.signal-events.parquet")
+    return task
 
-    config = dict(job.get("config") or {})
-    cfg = _rebuild_config("strategy", config)
-    return make_worker_task("backtest", Path(settings.data_dir).resolve(), cfg)
+
+def _upload_signal_detail(client: WorkerCloudClient, job_id: str, path: Path) -> None:
+    with path.open("rb") as fh:
+        resp = client.http.post(
+            client.url(f"/api/workers/tasks/{job_id}/signal-detail"),
+            content=fh,
+            headers={**client.headers(), "Content-Type": "application/octet-stream"},
+            timeout=httpx_timeout(),
+        )
+    resp.raise_for_status()
 
 
 def _run_claimed_job(
@@ -492,23 +508,27 @@ def _run_claimed_job(
     hb_thread = threading.Thread(target=heartbeat_loop, name="worker-task-heartbeat", daemon=True)
     hb_thread.start()
     try:
-        task = _decode_remote_job(job)
+        task = _prepare_remote_task(job, data_dir)
         result = run_worker_task(task, progress_cb, cancel_event)
         with progress_lock:
             chunk = list(pending_progress)
             pending_progress.clear()
         error = result.get("error") if isinstance(result, dict) else getattr(result, "error", None)
+        executed_revision = local_data_revision(data_dir)
         if cancel_seen["value"] or cancel_event.is_set():
             _set_status(data_dir, current_job_id=None, current_job_state="cancelled")
             return
         if error:
-            _upload_failure(client, job_id, str(error))
+            _upload_failure(client, job_id, str(error), executed_revision)
             _set_status(data_dir, current_job_id=None, current_job_state="failed", last_error=str(error))
             return
+        detail_path = Path(task["signal_detail_path"]) if task.get("signal_detail_path") else None
+        if detail_path is not None and detail_path.is_file():
+            _upload_signal_detail(client, job_id, detail_path)
         payload = json.dumps(result, ensure_ascii=False, default=str).encode("utf-8")
         body = gzip.compress(payload)
         resp = client.http.post(
-            client.url(f"/api/workers/tasks/{job_id}/result?success=true"),
+            client.url(f"/api/workers/tasks/{job_id}/result?success=true{_revision_query(executed_revision)}"),
             content=body,
             headers={**client.headers(), "Content-Type": "application/gzip"},
             timeout=httpx_timeout(),
@@ -518,7 +538,7 @@ def _run_claimed_job(
     except Exception as exc:
         logger.exception("remote worker job %s failed", job_id)
         try:
-            _upload_failure(client, job_id, str(exc))
+            _upload_failure(client, job_id, str(exc), local_data_revision(data_dir))
         except Exception:
             logger.exception("upload failure for %s failed", job_id)
         _set_status(data_dir, current_job_id=None, current_job_state="failed", last_error=str(exc))
@@ -534,9 +554,13 @@ def httpx_timeout():
     return httpx.Timeout(300.0, connect=15.0)
 
 
-def _upload_failure(client: WorkerCloudClient, job_id: str, error: str) -> None:
+def _revision_query(data_revision: str | None) -> str:
+    return f"&data_revision={quote(data_revision, safe='')}" if data_revision else ""
+
+
+def _upload_failure(client: WorkerCloudClient, job_id: str, error: str, data_revision: str | None = None) -> None:
     resp = client.http.post(
-        client.url(f"/api/workers/tasks/{job_id}/result?success=false"),
+        client.url(f"/api/workers/tasks/{job_id}/result?success=false{_revision_query(data_revision)}"),
         json={"error": error},
         headers={**client.headers(), "Content-Type": "application/json"},
         timeout=httpx_timeout(),
@@ -615,7 +639,7 @@ def _worker_loop(data_dir: Path) -> None:
                             continue
                 if _STOP.is_set():
                     break
-                job = client.post("/api/workers/tasks/claim", {"data_revision": local_data_revision(data_dir)})
+                job = client.post("/api/workers/tasks/claim", {})
                 if job and job.get("id"):
                     _run_claimed_job(client, data_dir, job, token)
                 else:

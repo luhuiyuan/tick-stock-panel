@@ -24,7 +24,7 @@ def test_remote_task_excluded_from_local_queue_and_recovery(tmp_path):
     store.approve_worker_node(node["id"])
     remote = store.create(
         request_key="remote-1", kind="strategy", config={"strategy_id": "s", "start": "2024-01-01", "end": "2024-01-05"},
-        data_revisions={}, worker_data_revision="rev1",
+        data_revisions={}, dispatch="remote",
     )
     local = store.create(
         request_key="local-1", kind="strategy", config={"strategy_id": "s", "start": "2024-01-01", "end": "2024-01-05"},
@@ -42,14 +42,14 @@ def test_worker_claim_heartbeat_upload_and_idempotency(tmp_path):
     job = store.create(
         request_key="remote-2", kind="strategy",
         config={"strategy_id": "s", "start": "2024-01-01", "end": "2024-01-05"},
-        data_revisions={}, worker_data_revision="rev2",
+        data_revisions={}, dispatch="remote",
     )
-    assert store.claim_worker_task(node_id=node["id"], data_revision="rev2") is None  # pending
+    assert store.claim_worker_task(node_id=node["id"]) is None  # pending
     store.approve_worker_node(node["id"])
-    assert store.claim_worker_task(node_id=node["id"], data_revision="other") is None
-    claimed = store.claim_worker_task(node_id=node["id"], data_revision="rev2")
+    # 不再绑定任务提交时的数据版本：节点同步完成后可用新版本领取并执行
+    claimed = store.claim_worker_task(node_id=node["id"])
     assert claimed["id"] == job["id"] and claimed["state"] == "running"
-    assert store.claim_worker_task(node_id=node["id"], data_revision="rev2") is None  # single task
+    assert store.claim_worker_task(node_id=node["id"]) is None  # single task
     hb = store.heartbeat_worker(
         node["id"], app_version="1", protocol_version="1", platform="linux",
         data_revision="rev2", running_job_id=job["id"], progress=[{"stage": "loaded"}],
@@ -59,9 +59,12 @@ def test_worker_claim_heartbeat_upload_and_idempotency(tmp_path):
     node_row = store.get_worker_node(node["id"])
     assert node_row["activity"] == "running_job"
     assert json.loads(node_row["activity_progress"])["percent"] == 10.0
-    assert store.get_worker_task_for_upload(job["id"], node["id"], "rev2") is not None
-    assert store.get_worker_task_for_upload(job["id"], node["id"], "rev3") is None
-    done = store.complete_worker_task(job["id"], node["id"], result_path="r.json.gz", metrics={"sharpe": 1.2}, state="succeeded")
+    assert store.get_worker_task_for_upload(job["id"], node["id"]) is not None
+    assert store.get_worker_task_for_upload(job["id"], node["id"]) is not None
+    done = store.complete_worker_task(
+        job["id"], node["id"], result_path="r.json.gz", metrics={"sharpe": 1.2},
+        state="succeeded", data_revision="actual-run-rev",
+    )
     assert done["state"] == "succeeded"
     again = store.complete_worker_task(job["id"], node["id"], result_path="r.json.gz", metrics={}, state="succeeded")
     assert again["_idempotent"] is True
@@ -210,21 +213,21 @@ def test_worker_http_flow(client, tmp_path):
     assert client.get(f"/api/workers/data/files/{rel}", headers=headers).content == b"parquet"
     # enqueue remote task and claim
     store = workers_api.get_store()
+    cfg = {"strategy_id": "s", "symbols": None, "start": "2024-01-01", "end": "2024-01-05"}
     job = store.create(
-        request_key="remote-http", kind="strategy",
-        config={"strategy_id": "s", "start": "2024-01-01", "end": "2024-01-05"},
-        data_revisions={}, worker_data_revision=m["revision"],
+        request_key="remote-http", kind="strategy", config=cfg,
+        data_revisions={}, dispatch="remote",
     )
     claim = client.post("/api/workers/tasks/claim", headers=headers, json={"data_revision": m["revision"]})
     assert claim.status_code == 200 and claim.json()["id"] == job["id"]
-    stem = {"strategy_id": "s", "start": "2024-01-01", "end": "2024-01-05"}
-    payload = gzip.compress(json.dumps({"stats": {"sharpe": 1.1, "total_return": 0.2}, "config": stem}).encode())
+    payload = gzip.compress(json.dumps({"stats": {"sharpe": 1.1, "total_return": 0.2}, "config": cfg}).encode())
     up = client.post(
         f"/api/workers/tasks/{job['id']}/result?success=true",
         headers={**headers, "Content-Type": "application/gzip"}, content=payload,
     )
     assert up.status_code == 200, up.text
     assert store.get(job["id"])["state"] == "succeeded"
+    assert claim.json()["task"]["kind"] == "backtest"
     mine = client.get("/api/workers/tasks/mine", headers=headers).json()
     assert mine["total"] == 1 and mine["jobs"][0]["status"] == "succeeded"
 
@@ -375,3 +378,181 @@ def test_machine_id_falls_back_to_persistent_file(tmp_path, monkeypatch):
     second = worker_runtime.get_machine_id(tmp_path)
     assert first.startswith("file:") and second == first
     assert (tmp_path / "worker" / "machine_id").is_file()
+
+
+def test_manifest_revision_change_does_not_fail_queued_tasks(tmp_path):
+    store = _store(tmp_path)
+    node = store.create_worker_node(
+        name="pc", token_hash="h2", app_version="1", protocol_version="1", platform="linux",
+    )
+    store.approve_worker_node(node["id"])
+    job = store.create(
+        request_key="remote-stale", kind="strategy",
+        config={"strategy_id": "s", "start": "2024-01-01", "end": "2024-01-05"},
+        data_revisions={}, dispatch="remote",
+    )
+    assert store.get(job["id"])["state"] == "queued"
+    claimed = store.claim_worker_task(node_id=node["id"])
+    assert claimed["id"] == job["id"] and claimed["state"] == "running"
+
+
+def test_initial_assessment_dispatches_to_remote_worker_when_local_disabled(tmp_path, monkeypatch):
+    from datetime import date
+
+    from app.services import remote_dispatch
+    from app.services.performance_catalog import PerformanceCatalog
+    from app.services.performance_strategy_jobs import PerformanceStrategyJobs
+
+    monkeypatch.setattr(remote_dispatch, "local_strategy_enabled", lambda: False)
+    monkeypatch.setattr("app.backtest.worker.encode_backtest_config", lambda config: {
+        "strategy_id": config.strategy_id, "start": config.start.isoformat(),
+        "end": config.end.isoformat(), "mode": config.mode, "matching": config.matching,
+        "symbols": config.symbols,
+    })
+    store = _store(tmp_path)
+    PerformanceCatalog(store).reconcile(
+        [("strategy", "demo", "Demo", True, {"source": "v1", "meta": {}, "overrides": {}, "signals": {}})],
+        kind="strategy",
+    )
+    jobs = PerformanceStrategyJobs(store)
+    outcome = jobs.assess(
+        "demo", earliest=date(2020, 1, 1), latest=date(2025, 1, 1), data_revisions={"daily": "rev"},
+    )
+    with store.connection() as conn:
+        row = conn.execute(
+            "SELECT dispatch, worker_id FROM jobs WHERE id=?",
+            (outcome["job_id"],),
+        ).fetchone()
+    assert row is not None and row[0] == "remote" and row[1] is None
+    # 任一已通过节点（即使 manifest 版本已变）可领取该初检任务
+    node = store.create_worker_node(
+        name="pc", token_hash="h3", app_version="1", protocol_version="1", platform="linux",
+    )
+    store.approve_worker_node(node["id"])
+    claimed = store.claim_worker_task(node_id=node["id"])
+    assert claimed["id"] == outcome["job_id"]
+
+    # retry 同样走远程派发
+    with store.connection() as conn:
+        conn.execute("UPDATE jobs SET state='failed', error='boom' WHERE id=?", (outcome["job_id"],))
+        conn.commit()
+    retried = jobs.retry(outcome["job_id"], data_revisions={"daily": "rev"})
+    with store.connection() as conn:
+        row = conn.execute("SELECT dispatch FROM jobs WHERE id=?", (retried["job_id"],)).fetchone()
+    assert row is not None and row[0] == "remote"
+
+
+def test_all_job_kinds_can_be_dispatched_to_remote_worker(tmp_path):
+    store = _store(tmp_path)
+    node = store.create_worker_node(name="pc", token_hash="hk", app_version="1", protocol_version="1", platform="linux")
+    store.approve_worker_node(node["id"])
+    created = [
+        store.create(request_key=f"kind-{kind}", kind=kind, config={"strategy_id": "s"}, data_revisions={}, dispatch="remote")
+        for kind in ("strategy", "robust_optimize", "walkforward", "mcp_research")
+    ]
+    for item in created:
+        claimed = store.claim_worker_task(node_id=node["id"])
+        assert claimed is not None and claimed["id"] == item["id"]
+        store.complete_worker_task(item["id"], node["id"], result_path=None, metrics={}, state="failed", error="x")
+
+
+
+def _insert_signal_job(store, request_key, kind, config):
+    from app.services.backtest_job_store import now
+    from uuid import uuid4
+
+    job_id = uuid4().hex[:20]
+    with store.connection() as conn:
+        conn.execute(
+            "INSERT INTO jobs (id, request_key, kind, state, config, progress, data_revisions, "
+            "created_at, dispatch) VALUES (?,?,?,'queued',?,'[]','{}',?, 'remote')",
+            (job_id, request_key, kind, json.dumps(config), now()),
+        )
+        conn.commit()
+    return store.get(job_id)
+
+def test_claim_builds_tasks_for_all_job_kinds(tmp_path, monkeypatch):
+    from app.api import backtest_jobs
+    from app.services import remote_dispatch
+    from app.services.remote_jobs import build_claim_task
+
+    monkeypatch.setattr(remote_dispatch, "local_strategy_enabled", lambda: False)
+    store = _store(tmp_path)
+    node = store.create_worker_node(name="pc", token_hash="h-all", app_version="1", protocol_version="1", platform="linux")
+    store.approve_worker_node(node["id"])
+    cases = [
+        ("strategy", {"strategy_id": "s", "symbols": None, "start": "2024-01-01", "end": "2024-01-05"}),
+        ("robust_optimize", {"strategy_id": "s", "symbols": None, "start": "2024-01-01", "end": "2024-01-05"}),
+        ("walkforward", {"strategy_id": "s", "symbols": None, "start": "2024-01-01", "end": "2024-01-05"}),
+        ("mcp_research", {"backtest": {"strategy_id": "s", "symbols": None, "start": "2024-01-01", "end": "2024-01-05"}}),
+        ("signal_assessment", {"signal": {"id": "s"}, "baseline": {}}),
+        ("signal_scan", {"signal": {"id": "s"}, "baseline": {}}),
+        ("agent_research", {"subject": "s", "plan_fingerprint": "f", "request": {}}),
+    ]
+    for index, (kind, cfg) in enumerate(cases):
+        if kind in ("signal_assessment", "signal_scan", "agent_research"):
+            _insert_signal_job(store, f"kind-{index}", kind, cfg)
+        else:
+            store.create(request_key=f"kind-{index}", kind=kind, config=cfg, data_revisions={})
+    # 远程任务会被按顺序领取；每种任务都能构建有效执行包
+    for kind, cfg in cases:
+        claimed = store.claim_worker_task(node_id=node["id"])
+        assert claimed is not None and claimed["kind"] == kind
+        if kind in ("robust_optimize", "walkforward"):
+            monkeypatch.setattr(backtest_jobs, "_rebuild_config", lambda k, c: c)
+            from app.backtest import worker as backtest_worker
+            monkeypatch.setattr(backtest_worker, "make_worker_task", lambda k, d, c: {"kind": k, "data_dir": str(d), "config": dict(c)})
+        if kind == "agent_research":
+            task = build_claim_task(store, claimed)
+            assert task["kind"] == "agent_research" and task["research_config"] == claimed["config"]
+        else:
+            task = build_claim_task(store, claimed)
+            assert task["kind"] in ("backtest", "robust_optimize", "walkforward", "signal_assessment", "signal_scan")
+        store.complete_worker_task(claimed["id"], node["id"], result_path=None, metrics={}, state="failed", error="done")
+
+
+def test_signal_task_detail_upload_and_completion(client, tmp_path):
+    from app.api import workers as workers_api
+
+    r = client.post("/api/workers/register", json={
+        "name": "desktop", "app_version": "1", "protocol_version": "1", "platform": "linux",
+    })
+    assert r.status_code == 200
+    reg = r.json()
+    headers = {"Authorization": f"Bearer {reg['token']}"}
+    client.post(f"/api/backtest-workers/nodes/{reg['node_id']}/approve")
+    store = workers_api.get_store()
+    job = _insert_signal_job(store, "remote-sig", "signal_assessment",
+                             {"signal": {"id": "s"}, "baseline": {}})
+    claim = client.post("/api/workers/tasks/claim", headers=headers, json={})
+    assert claim.status_code == 200 and claim.json()["task"]["kind"] == "signal_assessment"
+    up = client.post(f"/api/workers/tasks/{job['id']}/signal-detail", headers=headers, content=b"parquet-bytes")
+    assert up.status_code == 200, up.text
+    assert store.signal_detail_path(job["id"]).read_bytes() == b"parquet-bytes"
+    payload = gzip.compress(json.dumps({"status": "insufficient_data", "reason": "x"}).encode())
+    res = client.post(
+        f"/api/workers/tasks/{job['id']}/result?success=true",
+        headers={**headers, "Content-Type": "application/gzip"}, content=payload,
+    )
+    assert res.status_code == 200, res.text
+    assert store.get(job["id"])["state"] == "succeeded"
+    assert store.signal_detail_path(job["id"]).is_file()
+
+
+def test_prepare_remote_task_rebinds_worker_paths(tmp_path):
+    job = {"id": "j1", "task": {"kind": "signal_assessment", "data_dir": "/server/data", "config": {}}}
+    task = worker_runtime._prepare_remote_task(job, tmp_path)
+    assert task["data_dir"] == str(tmp_path.resolve())
+    assert task["signal_detail_path"].startswith(str(tmp_path.resolve() / "backtest_jobs" / "results"))
+    agent = {"id": "j2", "task": {"kind": "agent_research", "data_dir": "/server/data", "timeout_seconds": 60, "research_config": {}}}
+    prepared = worker_runtime._prepare_remote_task(agent, tmp_path)
+    assert prepared["deadline"] > 0
+
+
+def test_dispatch_target_covers_all_job_kinds(tmp_path, monkeypatch):
+    from app.services import remote_dispatch
+
+    monkeypatch.setattr(remote_dispatch, "local_strategy_enabled", lambda: False)
+    for kind in ("strategy", "robust_optimize", "walkforward", "mcp_research",
+                 "signal_assessment", "signal_scan", "agent_research"):
+        assert remote_dispatch.dispatch_for_job(kind) == "remote"

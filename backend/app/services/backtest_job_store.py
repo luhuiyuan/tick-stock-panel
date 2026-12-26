@@ -130,12 +130,20 @@ class BacktestJobStore:
         self.max_jobs = max(1, int(max_jobs))
         self.max_age_days = max(1, int(max_age_days))
         with self.connection() as conn:
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2):
-                raise BacktestJobError("SCHEMA_UNSUPPORTED", "任务索引版本高于当前程序")
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA busy_timeout=10000")
             conn.execute("BEGIN IMMEDIATE")
+            job_cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+            if job_cols and "dispatch" not in job_cols:
+                # 结构不兼容：直接清理旧任务数据重建，不做迁移。
+                conn.execute("DROP TABLE IF EXISTS worker_tasks")
+                conn.execute("DROP TABLE IF EXISTS jobs")
+                for table in ("research_factor_windows", "research_cancel_audit"):
+                    if conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                    ).fetchone():
+                        conn.execute(f"DELETE FROM {table}")
+            conn.execute("DROP TABLE IF EXISTS worker_tasks")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS jobs ("
                 "id TEXT PRIMARY KEY, "
@@ -151,8 +159,17 @@ class BacktestJobStore:
                 "created_at TEXT NOT NULL, "
                 "started_at TEXT, "
                 "finished_at TEXT, "
-                "duration_ms INTEGER"
+                "duration_ms INTEGER, "
+                "dispatch TEXT NOT NULL DEFAULT 'local', "
+                "worker_id TEXT, "
+                "worker_lease_until TEXT, "
+                "worker_heartbeat_at TEXT, "
+                "worker_data_revision TEXT"
                 ")"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_jobs_dispatch_state "
+                "ON jobs(dispatch, state, created_at)"
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state)"
@@ -239,21 +256,6 @@ class BacktestJobStore:
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_worker_nodes_machine_key "
                 "ON worker_nodes(machine_key) WHERE machine_key IS NOT NULL"
             )
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS worker_tasks ("
-                "job_id TEXT PRIMARY KEY, "
-                "worker_id TEXT, "
-                "data_revision TEXT NOT NULL, "
-                "lock_until TEXT, "
-                "heartbeat_at TEXT, "
-                "created_at TEXT NOT NULL, "
-                "FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE"
-                ")"
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_worker_tasks_worker ON worker_tasks(worker_id, lock_until)"
-            )
-            conn.execute("PRAGMA user_version=2")
             conn.commit()
 
     @contextmanager
@@ -290,6 +292,8 @@ class BacktestJobStore:
             "id", "request_key", "kind", "state", "config", "progress",
             "result_path", "error", "metrics", "data_revisions",
             "created_at", "started_at", "finished_at", "duration_ms",
+            "dispatch", "worker_id", "worker_lease_until", "worker_heartbeat_at",
+            "worker_data_revision",
         )
         d = dict(zip(keys, row))
         for field in ("config", "progress", "metrics", "data_revisions"):
@@ -348,16 +352,19 @@ class BacktestJobStore:
         config: dict[str, Any],
         data_revisions: dict[str, str] | None = None,
         lease: dict[str, str] | None = None,
-        worker_data_revision: str | None = None,
+        dispatch: str | None = None,
     ) -> dict[str, Any]:
         """Create a queued job. Returns existing row if request_key already present (idempotent)."""
         if kind not in (*KINDS, MCP_RESEARCH_KIND):
             raise BacktestJobError("BAD_KIND", f"未知任务类型: {kind}")
-        if worker_data_revision is not None and kind != "strategy":
-            raise BacktestJobError("BAD_KIND", "只有普通策略回测支持远程 worker")
+        if dispatch is None:
+            from app.services.remote_dispatch import dispatch_for_job
+
+            dispatch = dispatch_for_job(kind, config)
+        if dispatch not in ("local", "remote"):
+            raise BacktestJobError("BAD_DISPATCH", f"未知执行位置: {dispatch}")
         return self._create(
-            request_key, kind, config, data_revisions, lease=lease,
-            worker_data_revision=worker_data_revision,
+            request_key, kind, config, data_revisions, lease=lease, dispatch=dispatch,
         )
 
     def submit_research(
@@ -402,7 +409,7 @@ class BacktestJobStore:
         self, request_key: str, kind: str, config: dict[str, Any],
         data_revisions: dict[str, str] | None, *, strict_replay: bool = False,
         lease: dict[str, str] | None = None,
-        worker_data_revision: str | None = None,
+        dispatch: str = "local",
     ) -> dict[str, Any]:
         job_id = uuid.uuid4().hex[:20]
         created = now()
@@ -435,22 +442,17 @@ class BacktestJobStore:
                 self._check_strategy_lease(conn, lease["strategy_id"], lease["subject"], lease["client"], created)
             conn.execute(
                 "INSERT INTO jobs (id, request_key, kind, state, config, progress, "
-                "data_revisions, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                "data_revisions, created_at, dispatch) VALUES (?,?,?,?,?,?,?,?,?)",
                 (
                     job_id, request_key, kind, "queued",
                     json.dumps(config, ensure_ascii=False, default=str),
                     "[]",
                     json.dumps(data_revisions or {}, ensure_ascii=False),
-                    created,
+                    created, dispatch,
                 ),
             )
             if lease is not None:
                 self._write_strategy_lease(conn, lease["strategy_id"], lease["subject"], lease["client"], created, job_id)
-            if worker_data_revision is not None:
-                conn.execute(
-                    "INSERT INTO worker_tasks(job_id, data_revision, created_at) VALUES (?,?,?)",
-                    (job_id, worker_data_revision, created),
-                )
             conn.commit()
             row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return self._row_to_dict(row)
@@ -932,7 +934,7 @@ class BacktestJobStore:
         "WHEN 'cancelling' THEN 1 ELSE 2 END, created_at DESC, rowid DESC"
     )
 
-    def list_page(
+    def _build_job_filters(
         self,
         *,
         kind: str | None = None,
@@ -940,21 +942,13 @@ class BacktestJobStore:
         strategy: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
-        limit: int = 100,
-        offset: int = 0,
         names: dict[str, str] | None = None,
         include_agent_research: bool = False,
         research_subject: str | None = None,
         research_source: str | None = None,
         research_category: str | None = None,
-    ) -> tuple[list[dict[str, Any]], int]:
-        """分页查询，返回 (当前页任务, 过滤后总数)。
-
-        名称搜索已下推到 SQL；只有日期区间需要读 config 的 start/end，仍退化
-        为全量取回后 Python 过滤再切片。
-        """
-        limit = max(1, min(int(limit), 500))
-        offset = max(0, int(offset))
+    ) -> tuple[list[str], list[Any]]:
+        """列表页与状态统计共用的 WHERE 条件（日期区间仍需按 config 在 Python 侧过滤）。"""
         clauses: list[str] = []
         params: list[Any] = []
         # 页面「策略回测」tab 与 MCP 研究回测同表展示（标注来源），其余场景默认隐藏
@@ -988,6 +982,105 @@ class BacktestJobStore:
         if clause:
             clauses.append(clause)
             params.extend(extra)
+        return clauses, params
+
+    def job_status_counts(
+        self,
+        *,
+        kind: str | None = None,
+        strategy: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        names: dict[str, str] | None = None,
+    ) -> dict[str, int]:
+        """按当前列表筛选范围（不含状态筛选）统计各状态任务数。"""
+        clauses, params = self._build_job_filters(
+            kind=kind, strategy=strategy, names=names,
+        )
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self.connection() as conn:
+            if not date_from and not date_to:
+                rows = conn.execute(
+                    f"SELECT state, COUNT(*) FROM jobs {where} GROUP BY state", params,
+                ).fetchall()
+                return {str(state): int(count) for state, count in rows}
+            rows = conn.execute(f"SELECT * FROM jobs {where}", params).fetchall()
+        counts: dict[str, int] = {}
+        for row in rows:
+            item = self._row_to_dict(row)
+            if not self._in_date_range(item, date_from, date_to):
+                continue
+            state = str(item.get("state") or "")
+            counts[state] = counts.get(state, 0) + 1
+        return counts
+
+    @staticmethod
+    def _in_date_range(item: dict[str, Any], date_from: str | None, date_to: str | None) -> bool:
+        if not date_from and not date_to:
+            return True
+        start, end = config_window(item.get("config") or {})
+        if date_from and end and end < date_from:
+            return False
+        if date_to and start and start > date_to:
+            return False
+        return True
+
+    def worker_executors_for_jobs(self, job_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """批量取任务对应的远程 worker 与节点信息（一次查询，避免 N+1）。"""
+        ids = [job_id for job_id in job_ids if job_id]
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT j.id, j.worker_id, j.started_at, j.worker_data_revision, "
+                "n.id, n.name, n.platform, n.machine_key, n.status, n.last_seen_at "
+                "FROM jobs j LEFT JOIN worker_nodes n ON n.id = j.worker_id "
+                f"WHERE j.id IN ({placeholders}) AND j.worker_id IS NOT NULL",
+                ids,
+            ).fetchall()
+        result: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            result[row[0]] = {
+                "worker_id": row[1],
+                "claimed_at": row[2],
+                "data_revision": row[3],
+                "node": {
+                    "id": row[4], "name": row[5], "platform": row[6],
+                    "machine_key": row[7], "status": row[8], "last_seen_at": row[9],
+                } if row[4] else None,
+            }
+        return result
+
+    def list_page(
+        self,
+        *,
+        kind: str | None = None,
+        status: str | None = None,
+        strategy: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+        names: dict[str, str] | None = None,
+        include_agent_research: bool = False,
+        research_subject: str | None = None,
+        research_source: str | None = None,
+        research_category: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """分页查询，返回 (当前页任务, 过滤后总数)。
+
+        名称搜索已下推到 SQL；只有日期区间需要读 config 的 start/end，仍退化
+        为全量取回后 Python 过滤再切片。
+        """
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, int(offset))
+        clauses, params = self._build_job_filters(
+            kind=kind, status=status, strategy=strategy, names=names,
+            include_agent_research=include_agent_research,
+            research_subject=research_subject, research_source=research_source,
+            research_category=research_category,
+        )
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         with self.connection() as conn:
             if not date_from and not date_to:
@@ -1002,14 +1095,7 @@ class BacktestJobStore:
             ).fetchall()
         items = [self._row_to_dict(r) for r in rows]
         if date_from or date_to:
-            def in_range(item: dict[str, Any]) -> bool:
-                s, e = config_window(item.get("config") or {})
-                if date_from and e and e < date_from:
-                    return False
-                if date_to and s and s > date_to:
-                    return False
-                return True
-            items = [i for i in items if in_range(i)]
+            items = [i for i in items if self._in_date_range(i, date_from, date_to)]
         return items[offset:offset + limit], len(items)
 
     def list_research_page(
@@ -1031,21 +1117,17 @@ class BacktestJobStore:
         items = [self._row_to_dict(r) for r in jobs]
         return items[offset:offset + limit], total
 
-    def next_queued(
-        self, *, research_enabled: bool = False, allow_strategy: bool = True,
-    ) -> dict[str, Any] | None:
+    def next_queued(self, *, research_enabled: bool = False) -> dict[str, Any] | None:
         """Atomically claim the oldest queued local job (mark running)."""
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT * FROM jobs WHERE state='queued' "
-                "AND NOT EXISTS (SELECT 1 FROM worker_tasks wt WHERE wt.job_id=jobs.id) "
+                "SELECT * FROM jobs WHERE state='queued' AND dispatch='local' "
                 "AND (? OR kind<>?) "
-                "AND (? OR kind<>'strategy') "
                 "ORDER BY CASE WHEN request_key LIKE ? OR request_key LIKE ? OR kind='signal_assessment' THEN 0 "
                 "WHEN request_key LIKE ? THEN 2 ELSE 1 END, "
                 "created_at ASC, rowid ASC LIMIT 1",
-                (research_enabled, AGENT_RESEARCH_KIND, allow_strategy, FORMAL_KEY_PREFIX + "%",
+                (research_enabled, AGENT_RESEARCH_KIND, FORMAL_KEY_PREFIX + "%",
                  STRATEGY_ASSESSMENT_KEY_PREFIX + "%", RESEARCH_KEY_PREFIX + "%"),
             ).fetchone()
             if row is None:
@@ -1129,7 +1211,7 @@ class BacktestJobStore:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
                 f"SELECT id FROM jobs WHERE state IN ({','.join('?' * len(ACTIVE))}) "
-                "AND NOT EXISTS (SELECT 1 FROM worker_tasks wt WHERE wt.job_id=jobs.id) "
+                "AND dispatch!='remote' "
                 "AND (state<>'queued' OR (request_key NOT LIKE ? AND request_key NOT LIKE ?))",
                 (*ACTIVE, RESEARCH_KEY_PREFIX + "%", STRATEGY_ASSESSMENT_KEY_PREFIX + "%"),
             ).fetchall()
@@ -1179,7 +1261,6 @@ class BacktestJobStore:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (job_id,))
-            conn.execute("DELETE FROM worker_tasks WHERE job_id=?", (job_id,))
             cur = conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
             deleted = cur.rowcount > 0
             conn.commit()
@@ -1213,7 +1294,6 @@ class BacktestJobStore:
                     (job_id, AGENT_RESEARCH_KIND),
                 )
                 conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (job_id,))
-                conn.execute("DELETE FROM worker_tasks WHERE job_id=?", (job_id,))
                 conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
             conn.commit()
         for job_id in remove:
@@ -1317,9 +1397,8 @@ class BacktestJobStore:
     def list_worker_nodes(self) -> list[dict[str, Any]]:
         with self.connection() as conn:
             rows = conn.execute(
-                "SELECT n.*, (SELECT wt.job_id FROM worker_tasks wt "
-                "JOIN jobs j ON j.id=wt.job_id WHERE wt.worker_id=n.id "
-                "AND j.state IN ('running','cancelling') ORDER BY j.created_at DESC LIMIT 1) "
+                "SELECT n.*, (SELECT j.id FROM jobs j WHERE j.worker_id=n.id "
+                "AND j.state IN ('running','cancelling') ORDER BY j.started_at DESC LIMIT 1) "
                 "FROM worker_nodes n ORDER BY n.created_at DESC"
             ).fetchall()
         out = []
@@ -1400,8 +1479,7 @@ class BacktestJobStore:
             cancel = False
             if running_job_id:
                 row = conn.execute(
-                    "SELECT j.state FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id "
-                    "WHERE wt.job_id=? AND wt.worker_id=?",
+                    "SELECT state FROM jobs WHERE id=? AND worker_id=?",
                     (running_job_id, node_id),
                 ).fetchone()
                 if row is None:
@@ -1411,7 +1489,8 @@ class BacktestJobStore:
                     task_ok = row[0] == "running"
                 else:
                     conn.execute(
-                        "UPDATE worker_tasks SET lock_until=?, heartbeat_at=? WHERE job_id=? AND worker_id=?",
+                        "UPDATE jobs SET worker_lease_until=?, worker_heartbeat_at=? "
+                        "WHERE id=? AND worker_id=?",
                         (lock_until, at, running_job_id, node_id),
                     )
                 if progress:
@@ -1429,39 +1508,39 @@ class BacktestJobStore:
             conn.commit()
         return {"task_valid": task_ok, "cancel": cancel}
 
-    def expire_worker_tasks(self, *, lock_seconds: int = 90) -> int:
+    def expire_worker_leases(self) -> int:
         at = now()
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
-                "SELECT wt.job_id, j.state FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id "
-                "WHERE wt.worker_id IS NOT NULL AND wt.lock_until IS NOT NULL "
-                "AND j.state IN ('running','cancelling') AND wt.lock_until < ?",
+                "SELECT id, state FROM jobs WHERE worker_id IS NOT NULL "
+                "AND worker_lease_until IS NOT NULL "
+                "AND state IN ('running','cancelling') AND worker_lease_until < ?",
                 (at,),
             ).fetchall()
             count = 0
             for job_id, state in rows:
                 if state == "cancelling":
                     conn.execute(
-                        "UPDATE jobs SET state='cancelled', error='任务已取消', finished_at=? WHERE id=?",
+                        "UPDATE jobs SET state='cancelled', error='任务已取消', finished_at=?, "
+                        "worker_id=NULL, worker_lease_until=NULL, worker_heartbeat_at=NULL WHERE id=?",
                         (at, job_id),
                     )
                 else:
                     conn.execute(
-                        "UPDATE jobs SET state='queued', started_at=NULL WHERE id=?",
+                        "UPDATE jobs SET state='queued', started_at=NULL, finished_at=NULL, "
+                        "duration_ms=NULL, worker_id=NULL, worker_lease_until=NULL, "
+                        "worker_heartbeat_at=NULL, worker_data_revision=NULL WHERE id=?",
                         (job_id,),
                     )
-                conn.execute(
-                    "UPDATE worker_tasks SET worker_id=NULL, lock_until=NULL, heartbeat_at=NULL WHERE job_id=?",
-                    (job_id,),
-                )
                 count += 1
             conn.commit()
         return count
 
-    def claim_worker_task(self, *, node_id: str, data_revision: str | None, lock_seconds: int = 90) -> dict[str, Any] | None:
+    def claim_worker_task(self, *, node_id: str, lock_seconds: int = 90) -> dict[str, Any] | None:
+        """领取一条可远程执行的任务（所有任务类型均可派发）。"""
         at = now()
-        lock_until = (datetime.now(UTC) + timedelta(seconds=lock_seconds)).isoformat()
+        lease_until = (datetime.now(UTC) + timedelta(seconds=lock_seconds)).isoformat()
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             node = conn.execute("SELECT status FROM worker_nodes WHERE id=?", (node_id,)).fetchone()
@@ -1469,97 +1548,64 @@ class BacktestJobStore:
                 conn.rollback()
                 return None
             active = conn.execute(
-                "SELECT 1 FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id "
-                "WHERE wt.worker_id=? AND j.state IN ('running','cancelling') LIMIT 1",
+                "SELECT 1 FROM jobs WHERE worker_id=? AND state IN ('running','cancelling') LIMIT 1",
                 (node_id,),
             ).fetchone()
             if active is not None:
                 conn.rollback()
                 return None
-            if not data_revision:
-                conn.rollback()
-                return None
-            sql = (
-                "SELECT j.* FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id "
-                "WHERE j.kind='strategy' AND j.state='queued' AND wt.worker_id IS NULL "
-                "AND wt.data_revision=? ORDER BY wt.created_at ASC, j.rowid ASC LIMIT 1"
-            )
-            params: list[Any] = [data_revision]
-            row = conn.execute(sql, params).fetchone()
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE state='queued' AND dispatch='remote' "
+                "ORDER BY created_at ASC, rowid ASC LIMIT 1"
+            ).fetchone()
             if row is None:
                 conn.rollback()
                 return None
             job = self._row_to_dict(row)
             cur = conn.execute(
-                "UPDATE jobs SET state='running', started_at=? WHERE id=? AND state='queued'",
-                (at, job["id"]),
+                "UPDATE jobs SET state='running', started_at=?, worker_id=?, "
+                "worker_lease_until=?, worker_heartbeat_at=? WHERE id=? AND state='queued'",
+                (at, node_id, lease_until, at, job["id"]),
             )
             if cur.rowcount == 0:
                 conn.rollback()
                 return None
-            conn.execute(
-                "UPDATE worker_tasks SET worker_id=?, lock_until=?, heartbeat_at=? WHERE job_id=? AND worker_id IS NULL",
-                (node_id, lock_until, at, job["id"]),
-            )
             conn.commit()
-        job["state"] = "running"
-        job["started_at"] = at
+        job.update(
+            state="running", started_at=at, worker_id=node_id,
+            worker_lease_until=lease_until, worker_heartbeat_at=at,
+        )
         return job
 
-    def fail_stale_worker_tasks(self, current_revision: str) -> int:
-        at = now()
+    def get_worker_task_for_upload(self, job_id: str, node_id: str) -> dict[str, Any] | None:
+        """校验结果上传归属；不再要求与云端当前数据版本一致。"""
         with self.connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            rows = conn.execute(
-                "SELECT wt.job_id FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id "
-                "WHERE j.state='queued' AND wt.data_revision<>?",
-                (current_revision,),
-            ).fetchall()
-            for (job_id,) in rows:
-                conn.execute(
-                    "UPDATE jobs SET state='failed', error=?, finished_at=? WHERE id=?",
-                    ("行情数据已更新，请重新提交回测", at, job_id),
-                )
-            conn.commit()
-        return len(rows)
-
-    def get_worker_task_for_upload(self, job_id: str, node_id: str, current_revision: str) -> dict[str, Any] | None:
-        with self.connection() as conn:
-            row = conn.execute(
-                "SELECT j.*, wt.worker_id, wt.data_revision AS worker_data_revision "
-                "FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id WHERE wt.job_id=?",
-                (job_id,),
-            ).fetchone()
+            row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if row is None:
             return None
-        data = self._row_to_dict(row[:14])
-        data["worker_id"] = row[14]
-        data["worker_data_revision"] = row[15]
-        if data["worker_id"] != node_id:
+        data = self._row_to_dict(row)
+        if data.get("worker_id") != node_id:
             return None
         if data["state"] == "succeeded":
             return {**data, "_idempotent": True}
-        if data["state"] != "running" or data["worker_data_revision"] != current_revision:
+        if data["state"] != "running":
             return None
         return data
 
     def complete_worker_task(
         self, job_id: str, node_id: str, *, result_path: str | None,
         metrics: dict[str, Any] | None, state: str, error: str | None = None,
+        data_revision: str | None = None,
     ) -> dict[str, Any] | None:
         at = now()
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT j.*, wt.worker_id FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id WHERE wt.job_id=?",
-                (job_id,),
-            ).fetchone()
+            row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
             if row is None:
                 conn.rollback()
                 return None
-            job = self._row_to_dict(row[:14])
-            worker_id = row[14]
-            if worker_id != node_id:
+            job = self._row_to_dict(row)
+            if job.get("worker_id") != node_id:
                 conn.rollback()
                 return None
             if job["state"] == "succeeded":
@@ -1568,7 +1614,7 @@ class BacktestJobStore:
             if job["state"] not in ("running", "cancelling"):
                 conn.rollback()
                 return None
-            if state == "succeeded" and job["state"] != "running":
+            if job["state"] == "cancelling":
                 state, error = "cancelled", "任务已取消"
             duration_ms = None
             if job.get("started_at"):
@@ -1577,10 +1623,18 @@ class BacktestJobStore:
                 except (TypeError, ValueError):
                     pass
             conn.execute(
-                "UPDATE jobs SET state=?, error=?, result_path=?, metrics=?, finished_at=?, duration_ms=? WHERE id=?",
-                (state, error, result_path, json.dumps(metrics or {}, ensure_ascii=False, default=str),
-                 at, duration_ms, job_id),
+                "UPDATE jobs SET state=?, error=?, result_path=?, metrics=?, finished_at=?, "
+                "duration_ms=?, worker_lease_until=NULL, worker_heartbeat_at=?, "
+                "worker_data_revision=coalesce(?, worker_data_revision) WHERE id=?",
+                (state, error, result_path,
+                 json.dumps(metrics or {}, ensure_ascii=False, default=str),
+                 at, duration_ms, at, data_revision, job_id),
             )
+            if job["kind"] == AGENT_RESEARCH_KIND:
+                if state == "succeeded" and result_path:
+                    conn.execute("UPDATE research_factor_windows SET revealed=1 WHERE job_id=?", (job_id,))
+                elif state not in ACTIVE:
+                    conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (job_id,))
             conn.commit()
             updated = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return self._row_to_dict(updated)
@@ -1590,12 +1644,11 @@ class BacktestJobStore:
         offset = max(0, int(offset))
         with self.connection() as conn:
             total = conn.execute(
-                "SELECT count(*) FROM worker_tasks WHERE worker_id=?", (node_id,),
+                "SELECT count(*) FROM jobs WHERE worker_id=?", (node_id,),
             ).fetchone()[0]
             rows = conn.execute(
-                "SELECT j.*, wt.data_revision FROM worker_tasks wt JOIN jobs j ON j.id=wt.job_id "
-                "WHERE wt.worker_id=? ORDER BY wt.created_at DESC, j.rowid DESC LIMIT ? OFFSET ?",
+                "SELECT * FROM jobs WHERE worker_id=? "
+                "ORDER BY coalesce(started_at, created_at) DESC, rowid DESC LIMIT ? OFFSET ?",
                 (node_id, limit, offset),
             ).fetchall()
         return [self._row_to_dict(r) for r in rows], total
-

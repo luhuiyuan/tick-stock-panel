@@ -11,6 +11,28 @@ export interface BacktestJobParameterSummary {
   overrides: Record<string, any> | null
 }
 
+export interface BacktestExecutor {
+  type: 'local' | 'remote' | 'pending'
+  worker_id: string | null
+  worker_name: string | null
+  platform: string | null
+  machine_fingerprint: string | null
+  online: boolean
+  claimed_at: string | null
+  data_revision?: string | null
+}
+
+export interface BacktestJobStats {
+  queued: number
+  running: number
+  cancelling: number
+  succeeded: number
+  failed: number
+  cancelled: number
+  interrupted: number
+  total: number
+}
+
 export interface BacktestJobSummary {
   job_id: string
   kind: BacktestJobKind
@@ -33,6 +55,7 @@ export interface BacktestJobSummary {
   research?: boolean
   formal_assessment?: boolean
   parameter_summary?: BacktestJobParameterSummary | null
+  executor?: BacktestExecutor | null
 }
 
 export interface BacktestJobDetail extends BacktestJobSummary {
@@ -72,7 +95,7 @@ export const backtestJobs = {
       body: JSON.stringify({ kind, config, force }),
     })
   },
-  list(params: ListJobsParams = {}): Promise<{ jobs: BacktestJobSummary[]; total: number }> {
+  list(params: ListJobsParams = {}): Promise<{ jobs: BacktestJobSummary[]; total: number; stats?: BacktestJobStats }> {
     const sp = new URLSearchParams()
     Object.entries(params).forEach(([k, v]) => {
       if (v != null && v !== '') sp.set(k, String(v))

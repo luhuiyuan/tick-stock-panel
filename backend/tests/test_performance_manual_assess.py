@@ -4,6 +4,14 @@ from types import SimpleNamespace
 
 import polars as pl
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _local_strategy_backtest_default(monkeypatch):
+    """历史用例假定本机策略回测开启；远程派发用例在测试内显式关闭。"""
+    from app.services import remote_dispatch
+
+    monkeypatch.setattr(remote_dispatch, "local_strategy_enabled", lambda: True)
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 

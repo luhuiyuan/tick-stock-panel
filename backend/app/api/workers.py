@@ -196,10 +196,6 @@ def worker_data_manifest(request: Request) -> dict[str, Any]:
     node = _worker(request)
     _require_ready(node)
     manifest = get_manifest(force=False)
-    try:
-        get_store().fail_stale_worker_tasks(str(manifest.get("revision") or ""))
-    except Exception:
-        logger.exception("fail stale remote tasks failed")
     return manifest
 
 
@@ -218,48 +214,88 @@ def worker_data_file(rel: str, request: Request) -> FileResponse:
 
 
 @worker_router.post("/tasks/claim")
-def worker_claim_task(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+def worker_claim_task(request: Request, body: dict[str, Any] | None = None) -> dict[str, Any]:
     node = _worker(request)
     _require_ready(node)
     store = get_store()
-    store.expire_worker_tasks()
-    data_revision = body.get("data_revision") or node.get("data_revision")
-    job = store.claim_worker_task(node_id=node["id"], data_revision=data_revision, lock_seconds=90)
-    if job is None:
-        return {}
-    return {
-        "id": job["id"], "kind": job["kind"], "config": job["config"],
-        "created_at": job.get("created_at"), "started_at": job.get("started_at"),
-    }
+    store.expire_worker_leases()
+    from app.services.remote_jobs import build_claim_task, finalize_remote_job
+
+    while True:
+        job = store.claim_worker_task(node_id=node["id"], lock_seconds=90)
+        if job is None:
+            return {}
+        try:
+            task = build_claim_task(store, job)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("build remote task failed for %s: %s", job["id"], exc)
+            finalize_remote_job(store, job, success=False, error=str(exc))
+            continue
+        return {
+            "id": job["id"], "kind": job["kind"], "config": job["config"],
+            "created_at": job.get("created_at"), "started_at": job.get("started_at"),
+            "task": task,
+        }
 
 
 def _safe_error(exc: Exception) -> str:
     return str(exc)[:2000]
 
 
-@worker_router.post("/tasks/{job_id}/result")
-async def worker_upload_result(job_id: str, request: Request, success: bool = True) -> dict[str, Any]:
+@worker_router.post("/tasks/{job_id}/signal-detail")
+async def worker_upload_signal_detail(job_id: str, request: Request) -> dict[str, Any]:
     node = _worker(request)
     _require_ready(node, allow_disabled=True)
-    from app.api.backtest_jobs import _extract_metrics, _json_safe, _persist_profile
-
     store = get_store()
-    current_revision = current_manifest_revision()
-    job = store.get_worker_task_for_upload(job_id, node["id"], current_revision)
+    job = store.get_worker_task_for_upload(job_id, node["id"])
     if job is None:
-        raise HTTPException(409, "任务不存在、不属于当前 worker 或数据版本已过期")
+        raise HTTPException(409, "任务不存在或不属于当前 worker")
+    target = store.signal_detail_path(job_id)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".upload")
+    size = 0
+    try:
+        with tmp.open("wb") as fh:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > 512 * 1024 * 1024:
+                    raise HTTPException(413, "信号明细文件过大")
+                fh.write(chunk)
+        if size == 0:
+            raise HTTPException(400, "信号明细内容为空")
+        tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {"ok": True}
+
+
+@worker_router.post("/tasks/{job_id}/result")
+async def worker_upload_result(
+    job_id: str, request: Request, success: bool = True,
+    data_revision: str | None = None,
+) -> dict[str, Any]:
+    node = _worker(request)
+    _require_ready(node, allow_disabled=True)
+    store = get_store()
+    reported_revision = data_revision[:128] if isinstance(data_revision, str) and data_revision else None
+    job = store.get_worker_task_for_upload(job_id, node["id"])
+    if job is None:
+        raise HTTPException(409, "任务不存在或不属于当前 worker")
     if job.get("_idempotent"):
         return {"ok": True, "idempotent": True}
+    from app.services.remote_jobs import finalize_remote_job
+
     if not success:
         try:
             payload = json.loads((await request.body()).decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             payload = {}
         error = str(payload.get("error") or "worker 执行失败")[:2000]
-        updated = store.complete_worker_task(job_id, node["id"], result_path=None, metrics={}, state="failed", error=error)
+        updated = finalize_remote_job(
+            store, job, success=False, error=error, data_revision=reported_revision,
+        )
         if updated is None:
             raise HTTPException(409, "任务状态已变化")
-        _persist_profile(updated)
         return {"ok": True}
 
     import gzip as _gzip
@@ -294,19 +330,12 @@ async def worker_upload_result(job_id: str, request: Request, success: bool = Tr
             raise HTTPException(400, f"结果解析失败: {_safe_error(exc)}") from exc
     finally:
         tmp_upload.unlink(missing_ok=True)
-    result = _json_safe(result)
-    metrics = _extract_metrics(result)
-    rel_path = store.write_result(job_id, result)
-    try:
-        updated = store.complete_worker_task(job_id, node["id"], result_path=rel_path, metrics=metrics, state="succeeded")
-    except Exception:
-        store.result_path(job_id).unlink(missing_ok=True)
-        raise
-    if updated is None or updated.get("state") != "succeeded":
-        store.result_path(job_id).unlink(missing_ok=True)
+    updated = finalize_remote_job(
+        store, job, success=True, result=result, data_revision=reported_revision,
+    )
+    if updated is None:
         raise HTTPException(409, "任务已取消或不属于当前 worker")
-    _persist_profile(updated)
-    return {"ok": True, "status": "succeeded"}
+    return {"ok": True, "status": updated.get("state")}
 
 
 @worker_router.get("/tasks/mine")
@@ -351,7 +380,7 @@ def _public_node(node: dict[str, Any]) -> dict[str, Any]:
 @manage_router.get("/nodes")
 def list_nodes() -> dict[str, Any]:
     try:
-        get_store().expire_worker_tasks()
+        get_store().expire_worker_leases()
     except Exception:
         logger.exception("expire remote tasks failed")
     current = current_manifest_revision()

@@ -2,6 +2,14 @@ from datetime import date
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _local_strategy_backtest_default(monkeypatch):
+    """历史用例假定本机策略回测开启；远程派发用例在测试内显式关闭。"""
+    from app.services import remote_dispatch
+
+    monkeypatch.setattr(remote_dispatch, "local_strategy_enabled", lambda: True)
+
 from app.services.backtest_job_store import BacktestJobStore
 from app.services.performance_catalog import PerformanceCatalog
 from app.services.performance_strategy_jobs import (

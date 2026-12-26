@@ -10,7 +10,7 @@ import { cn } from '@/lib/cn'
 import { fmtPct } from '@/lib/format'
 import {
   backtestJobs, JOB_KIND_LABEL, JOB_STATUS_LABEL,
-  type BacktestJobKind, type BacktestJobSummary,
+  type BacktestExecutor, type BacktestJobKind, type BacktestJobStats, type BacktestJobSummary,
 } from '@/lib/backtestJobs'
 import { workerApi } from '@/lib/worker'
 
@@ -229,6 +229,43 @@ function WorkerTasksView({ cloudUrl, sharecode }: { cloudUrl: string; sharecode:
   )
 }
 
+function statTone(status: string, active: boolean): string {
+  if (active) return 'border-accent/60 bg-accent/15 text-foreground'
+  if (status === 'succeeded') return 'border-pos/30 bg-pos/5 text-pos'
+  if (status === 'failed' || status === 'interrupted') return 'border-danger/30 bg-danger/5 text-danger'
+  if (status === 'running' || status === 'queued' || status === 'cancelling') return 'border-accent/30 bg-accent/5 text-accent'
+  return 'border-border bg-base text-muted'
+}
+
+function ExecutorCell({ executor }: { executor?: BacktestExecutor | null }) {
+  if (!executor) return <span className="text-xs text-muted">—</span>
+  if (executor.type === 'local') return <span className="text-xs text-secondary">本机</span>
+  if (executor.type === 'pending') return <span className="text-xs text-muted">等待 Worker</span>
+  const details = [
+    executor.worker_name || 'worker',
+    executor.platform,
+    executor.online ? '在线' : '离线',
+    executor.worker_id ? `节点 ${executor.worker_id}` : '',
+    executor.machine_fingerprint ? `机器 ${executor.machine_fingerprint}` : '',
+    executor.data_revision ? `数据版本 ${executor.data_revision}` : '',
+    executor.claimed_at
+      ? `领取 ${new Date(executor.claimed_at).toLocaleString('zh-CN', { hour12: false })}`
+      : '',
+  ].filter(Boolean).join('\n')
+  return (
+    <div className="min-w-0" title={details}>
+      <div className="flex items-center gap-1 text-xs text-secondary">
+        <span className={cn('size-1.5 shrink-0 rounded-full', executor.online ? 'bg-pos' : 'bg-muted')} />
+        <span className="truncate">{executor.worker_name || 'worker'}</span>
+      </div>
+      <div className="truncate font-mono text-[10px] text-muted">
+        #{executor.worker_id ? executor.worker_id.slice(0, 8) : '—'}
+        {executor.machine_fingerprint ? ` · ${executor.machine_fingerprint}` : ''}
+      </div>
+    </div>
+  )
+}
+
 function LegacyBacktestTasks() {
   const [kind, setKind] = useState<BacktestJobKind>('strategy')
   const [status, setStatus] = useState('')
@@ -238,6 +275,7 @@ function LegacyBacktestTasks() {
   const [dateTo, setDateTo] = useState('')
   const [jobs, setJobs] = useState<BacktestJobSummary[]>([])
   const [total, setTotal] = useState(0)
+  const [stats, setStats] = useState<BacktestJobStats | null>(null)
   const [page, setPage] = useState(0)
   const [pageSize, setPageSize] = useState(50)
   const [loading, setLoading] = useState(false)
@@ -260,6 +298,7 @@ function LegacyBacktestTasks() {
       })
       setJobs(data.jobs)
       setTotal(data.total ?? data.jobs.length)
+      setStats(data.stats ?? null)
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -361,6 +400,31 @@ function LegacyBacktestTasks() {
           <span className="ml-auto text-xs text-muted">共 {total} 条 · 每 3 秒自动刷新</span>
         </div>
 
+        {/* 状态统计：按当前 tab / 搜索 / 日期范围统计，不受状态筛选影响；点击可快捷筛选 */}
+        <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-btn border border-border bg-surface px-2.5 py-2 text-xs">
+          <span className="text-muted">任务统计</span>
+          {STATUS_ORDER.map(s => {
+            const active = status === s
+            const count = stats ? ((stats as unknown as Record<string, number>)[s] ?? 0) : 0
+            return (
+              <button
+                key={s}
+                type="button"
+                onClick={() => { setStatus(active ? '' : s); setPage(0) }}
+                title={active ? '点击取消状态筛选' : `只看${JOB_STATUS_LABEL[s] ?? s}`}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors',
+                  statTone(s, active),
+                  !active && 'hover:border-accent/50',
+                )}
+              >
+                <span>{JOB_STATUS_LABEL[s] ?? s}</span>
+                <span className="font-semibold tabular-nums">{count}</span>
+              </button>
+            )
+          })}
+        </div>
+
         {error && (
           <div className="shrink-0 rounded-btn border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{error}</div>
         )}
@@ -369,19 +433,21 @@ function LegacyBacktestTasks() {
         <div className="min-h-0 flex-1 overflow-auto rounded-btn border border-border bg-surface">
           <table className="w-full table-fixed text-sm">
             <colgroup>
-              <col className="w-[10%]" />
-              <col className="w-[18%]" />
+              <col className="w-[9%]" />
               <col className="w-[15%]" />
-              <col className="w-[17%]" />
-              <col className="w-[7%]" />
-              <col className="w-[16%]" />
-              <col className="w-[17%]" />
+              <col className="w-[14%]" />
+              <col className="w-[13%]" />
+              <col className="w-[14%]" />
+              <col className="w-[6%]" />
+              <col className="w-[11%]" />
+              <col className="w-[18%]" />
             </colgroup>
             <thead className="sticky top-0 z-10 border-b border-border bg-elevated text-left text-xs text-muted">
               <tr>
                 <th className="px-3 py-2 font-medium">任务</th>
                 <th className="px-3 py-2 font-medium">{isSignalKind ? '信号 / 区间' : '策略 / 区间'}</th>
                 <th className="px-3 py-2 font-medium" title="排序：运行中 → 排队中 → 其它">状态</th>
+                <th className="px-3 py-2 font-medium">执行 Worker</th>
                 <th className="px-3 py-2 font-medium">指标</th>
                 <th className="px-3 py-2 font-medium">耗时</th>
                 <th className="px-3 py-2 font-medium">提交时间</th>
@@ -390,7 +456,7 @@ function LegacyBacktestTasks() {
             </thead>
             <tbody>
               {jobs.length === 0 && (
-                <tr><td colSpan={7} className="px-3 py-10 text-center text-muted">
+                <tr><td colSpan={8} className="px-3 py-10 text-center text-muted">
                   {loading ? '加载中…'
                     : strategy || status || dateFrom || dateTo
                       ? '没有符合条件的任务，试试调整关键词或筛选条件'
@@ -427,6 +493,9 @@ function LegacyBacktestTasks() {
                         {job.error}
                       </div>
                     )}
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <ExecutorCell executor={job.executor} />
                   </td>
                   <td className="px-3 py-2.5 text-xs text-secondary" title={String((job.metrics as any)?.reason ?? '')}>
                     {fmtMetric(job)}

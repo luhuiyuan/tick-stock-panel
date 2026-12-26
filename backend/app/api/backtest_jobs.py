@@ -14,7 +14,7 @@ import os
 import sqlite3
 import threading
 import time
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -96,26 +96,6 @@ def _local_strategy_backtest_enabled() -> bool:
     from app.services import preferences
 
     return preferences.get_local_strategy_backtest_enabled()
-
-
-def _remote_dispatch_failure(snapshot: dict[str, Any]) -> str | None:
-    if snapshot.get("minute_fill"):
-        return "分钟成交依赖分钟 K 数据，第一版不支持远程 worker 回测"
-    if snapshot.get("entry_filters") or snapshot.get("filter_data_version"):
-        return "扩展过滤依赖额外数据表，第一版不支持远程 worker 回测"
-    return None
-
-
-def _remote_data_revision(snapshot: dict[str, Any]) -> str | None:
-    """返回远程派发需要的 manifest revision；不需要远程时返回 None。"""
-    if not _local_strategy_backtest_enabled():
-        reason = _remote_dispatch_failure(snapshot)
-        if reason:
-            raise HTTPException(400, reason)
-        from app.services.worker_data_sync import current_manifest_revision
-
-        return current_manifest_revision()
-    return None
 
 
 def _cancel_event_for(job_id: str) -> threading.Event:
@@ -621,10 +601,7 @@ def _owner_loop(signal_inputs=None, research_runner=None) -> None:
                     signal_inputs(store)
                 except Exception:
                     logger.exception("标准信号初检对账失败")
-            job = store.next_queued(
-                research_enabled=research_runner is not None,
-                allow_strategy=_local_strategy_backtest_enabled(),
-            )
+            job = store.next_queued(research_enabled=research_runner is not None)
             if job is None:
                 _stop_event.wait(1.0)
                 continue
@@ -761,13 +738,11 @@ def submit(body: SubmitBody, request: Request):
     if body.force and existing:
         # create a fresh job: vary key so the unique constraint allows a new row
         request_key = _request_key(body.kind, snapshot) + f"|force={int(time.time() * 1000)}"
-    worker_revision = _remote_data_revision(snapshot) if body.kind == "strategy" else None
     job = store.create(
         request_key=request_key,
         kind=body.kind,
         config=snapshot,
         data_revisions=revisions,
-        worker_data_revision=worker_revision,
     )
     return {"job_id": job["id"], "status": job["state"], "reused": False}
 
@@ -840,11 +815,63 @@ def _parameter_summary(job_kind: str, cfg: dict[str, Any]) -> dict[str, Any] | N
     return None
 
 
-def _public_job(job: dict[str, Any], names: dict[str, str] | None = None) -> dict[str, Any]:
+JOB_STATUS_KEYS = (
+    "queued", "running", "cancelling", "succeeded", "failed", "cancelled", "interrupted",
+)
+
+
+def _worker_node_online(last_seen_at: Any) -> bool:
+    """与节点列表一致的在线判定：45 秒内有心跳。"""
+    if not last_seen_at:
+        return False
+    try:
+        return (datetime.now(UTC) - datetime.fromisoformat(str(last_seen_at))).total_seconds() <= 45
+    except (TypeError, ValueError):
+        return False
+
+
+def _executor_payload(
+    job: dict[str, Any],
+    task: dict[str, Any] | None,
+) -> dict[str, Any]:
+    def _blank(kind: str) -> dict[str, Any]:
+        return {
+            "type": kind, "worker_id": None, "worker_name": None, "platform": None,
+            "machine_fingerprint": None, "online": False, "claimed_at": None,
+            "data_revision": None,
+        }
+
+    if task and task.get("worker_id"):
+        worker_id = str(task["worker_id"])
+        node = task.get("node") or {}
+        machine_key = node.get("machine_key")
+        return {
+            "type": "remote",
+            "worker_id": worker_id,
+            "worker_name": node.get("name") or f"节点 {worker_id[:8]}",
+            "platform": node.get("platform"),
+            "machine_fingerprint": machine_key[:12] if isinstance(machine_key, str) and machine_key else None,
+            "online": bool(
+                node.get("id") and node.get("status") == "enabled"
+                and _worker_node_online(node.get("last_seen_at"))
+            ),
+            "claimed_at": task.get("claimed_at"),
+            "data_revision": task.get("data_revision") or None,
+        }
+    if task is not None or job.get("dispatch") == "remote":
+        return _blank("pending")
+    return _blank("local")
+
+
+def _public_job(
+    job: dict[str, Any],
+    names: dict[str, str] | None = None,
+    executor: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     cfg = job.get("config") or {}
     start, end = _job_window(cfg)
     parameter_summary = _parameter_summary(job.get("kind"), cfg)
-    return {
+    payload = {
         "job_id": job["id"],
         "kind": job["kind"],
         "status": job["state"],
@@ -870,6 +897,9 @@ def _public_job(job: dict[str, Any], names: dict[str, str] | None = None) -> dic
         **({"research": True} if (job["kind"] == MCP_RESEARCH_KIND
                                   or job["request_key"].startswith(RESEARCH_KEY_PREFIX)) else {}),
     }
+    if executor is not None:
+        payload["executor"] = executor
+    return payload
 
 
 @router.get("/list")
@@ -890,7 +920,23 @@ def list_jobs(
     jobs, total = store.list_page(kind=kind, status=status, strategy=strategy,
                                   date_from=date_from, date_to=date_to,
                                   limit=limit, offset=offset, names=names)
-    return {"jobs": [_public_job(j, names) for j in jobs], "total": total}
+    executors = store.worker_executors_for_jobs([j["id"] for j in jobs])
+    counts = store.job_status_counts(
+        kind=kind, strategy=strategy, date_from=date_from, date_to=date_to, names=names,
+    )
+    stats = {state: int(counts.get(state, 0)) for state in JOB_STATUS_KEYS}
+    for state, count in counts.items():
+        if state not in stats:
+            stats[state] = int(count)
+    stats["total"] = sum(int(count) for count in counts.values())
+    return {
+        "jobs": [
+            _public_job(j, names, _executor_payload(j, executors.get(j["id"])))
+            for j in jobs
+        ],
+        "total": total,
+        "stats": stats,
+    }
 
 
 @router.get("/{job_id}")
@@ -947,13 +993,11 @@ def retry_job(job_id: str, request: Request):
         # 重跑生成普通策略回测任务（使用研究任务冻结的回测配置快照）。
         snapshot = (job.get("config") or {}).get("backtest") or {}
         request_key = _request_key("strategy", snapshot) + f"|force={int(time.time() * 1000)}"
-        worker_revision = _remote_data_revision(snapshot)
         new_job = store.create(
             request_key=request_key,
             kind="strategy",
             config=snapshot,
             data_revisions=_daily_data_revisions(),
-            worker_data_revision=worker_revision,
         )
         return {"job_id": new_job["id"], "status": new_job["state"], "reused": False}
     if job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX):
@@ -989,13 +1033,11 @@ def retry_job(job_id: str, request: Request):
             raise HTTPException(409, str(exc)) from exc
     # replay with same config + force key
     request_key = job["request_key"].split("|force=")[0] + f"|force={int(time.time() * 1000)}"
-    worker_revision = _remote_data_revision(job["config"]) if job["kind"] == "strategy" else None
     new_job = store.create(
         request_key=request_key,
         kind=job["kind"],
         config=job["config"],
         data_revisions=_daily_data_revisions(),
-        worker_data_revision=worker_revision,
     )
     return {"job_id": new_job["id"], "status": new_job["state"], "reused": False}
 
