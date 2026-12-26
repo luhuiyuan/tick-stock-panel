@@ -77,14 +77,37 @@ hiddenimports += collect_submodules("polars")
 # entry 又是 importlib 字符串动态导入 — 两条链路静态分析都看不见, 必须双声明:
 # datas 把清单 yaml 落盘 (frozen 下 plugins_dir() 恰好解析到 _internal/app/plugins),
 # hiddenimports 把 provider/client 塞进 PYZ。
-# 注: 其他内置插件如需进桌面包, 仿照 fuyao 双声明添加。
-datas += [
-    (str(ROOT / "backend" / "app" / "plugins" / "fuyao" / "plugin.yaml"), "app/plugins/fuyao"),
-]
+# 桌面包收纳全部内置插件 (fuyao / qatdx / eltdx / akshare)。
+_PLUGIN_NAMES = ("fuyao", "qatdx", "eltdx", "akshare")
+for _plugin_name in _PLUGIN_NAMES:
+    datas += [(
+        str(ROOT / "backend" / "app" / "plugins" / _plugin_name / "plugin.yaml"),
+        f"app/plugins/{_plugin_name}",
+    )]
+# qatdx 的 pytdx 源码按文件系统路径加载: availability() 检查
+# <client.py 所在目录>/vendor/pytdx/hq.py, client._import_api() 把该目录插入
+# sys.path 后 `from pytdx.hq import ...`, 因此 vendor 必须原样落盘, 仅进 PYZ 不够。
+datas += [(
+    str(ROOT / "backend" / "app" / "plugins" / "qatdx" / "vendor"),
+    "app/plugins/qatdx/vendor",
+)]
 hiddenimports += [
     "app.plugins.fuyao.provider",
     "app.plugins.fuyao.client",
+    "app.plugins.qatdx.provider",
+    "app.plugins.qatdx.client",
+    "app.plugins.eltdx.provider",
+    "app.plugins.eltdx.client",
+    "app.plugins.eltdx.http_client",
+    "app.plugins.akshare.provider",
 ]
+# 插件第三方 SDK (eltdx 含 Rust 原生扩展, akshare 含数据文件与众多子模块)
+for _pkg in ("eltdx", "akshare"):
+    if find_spec(_pkg) is not None:
+        _pd, _pb, _ph = collect_all(_pkg)
+        datas += _pd
+        binaries += _pb
+        hiddenimports += _ph
 
 # ── 后端源码扩展 (app/custom/*) ──────────────────────────────────────
 # extensions/loader.py 运行时用 importlib.import_module + pkgutil.iter_modules

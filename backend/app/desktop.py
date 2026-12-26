@@ -620,9 +620,34 @@ def _parse_wait_pid(argv: list[str]) -> int | None:
         return None
 
 
+def _run_plugin_gateway() -> None:
+    """在冻结 exe 内等效 `python -m <gateway.module> ...`。
+
+    由 app.services.plugin_gateway._spawn 以分离子进程方式拉起, 必须早于
+    存储检查 / 引擎 launcher / GUI 初始化执行。模块名来自内置插件清单,
+    这里再做一次严格校验, 不接受任意输入。
+    """
+    import re
+    import runpy
+
+    argv = sys.argv[1:]
+    idx = argv.index("--plugin-gateway")
+    if idx + 1 >= len(argv) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", argv[idx + 1]):
+        raise SystemExit("invalid --plugin-gateway module")
+    module = argv[idx + 1]
+    sys.argv = [module, *argv[:idx], *argv[idx + 2:]]
+    runpy.run_module(module, run_name="__main__", alter_sys=True)
+
+
 def _entrypoint() -> None:
     import multiprocessing
     import sqlite3
+
+    # 插件网关子进程 (冻结 exe 内由 --plugin-gateway 等效 `python -m`)。
+    # 必须最先拦截, 避免误入单实例检查、存储迁移或 GUI 启动。
+    if "--plugin-gateway" in sys.argv[1:]:
+        _run_plugin_gateway()
+        return
 
     # 离线迁移与断盘恢复必须在挂载 DesktopStore / 导入 app.main 之前拦截，
     # 避免提前打开/创建旧目录或未挂载外置盘的句柄与锁。

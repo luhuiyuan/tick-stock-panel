@@ -7,7 +7,6 @@ results are archived as gzip for later replay/inspection.
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import logging
@@ -639,6 +638,30 @@ def _owner_loop(signal_inputs=None, research_runner=None) -> None:
             _stop_event.wait(1.0)
 
 
+def _acquire_owner_lock(stream) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        stream.seek(0)
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _release_owner_lock(stream) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        stream.seek(0)
+        msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+
 def research_owner_ready() -> bool:
     thread = _owner_thread
     return bool(_owner_has_research and _owner_lock_stream is not None
@@ -653,7 +676,7 @@ def start_owner(signal_inputs=None, *, research_runner=None) -> None:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     stream = lock_path.open("a+b")
     try:
-        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _acquire_owner_lock(stream)
     except OSError:
         stream.close()
         logger.info("backtest job owner lock held by another process; scheduler disabled here")
@@ -691,7 +714,7 @@ def shutdown_owner() -> None:
     _owner_thread = None
     if _owner_lock_stream is not None:
         try:
-            fcntl.flock(_owner_lock_stream.fileno(), fcntl.LOCK_UN)
+            _release_owner_lock(_owner_lock_stream)
         finally:
             _owner_lock_stream.close()
             _owner_lock_stream = None

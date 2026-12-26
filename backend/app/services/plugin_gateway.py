@@ -77,10 +77,15 @@ def log_path(name: str) -> Path:
 def _spawn(name: str, cfg: dict) -> tuple[subprocess.Popen | None, str]:
     """拉起分离的网关进程; 失败返回 (None, 原因)。"""
     port = int(cfg.get("port") or 8000)
-    cmd = [
-        sys.executable, "-m", str(cfg["module"]).strip(),
-        "--host", "127.0.0.1", "--port", str(port),
-    ]
+    module = str(cfg["module"]).strip()
+    cmd = [sys.executable]
+    if getattr(sys, "frozen", False):
+        # 冻结包中 sys.executable 是 TSP.exe (onedir bootloader), 不识别 `-m`;
+        # 由桌面入口的 --plugin-gateway 内部参数等效执行 `python -m <module>`。
+        cmd += ["--plugin-gateway", module]
+    else:
+        cmd += ["-m", module]
+    cmd += ["--host", "127.0.0.1", "--port", str(port)]
     path = log_path(name)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
