@@ -323,8 +323,11 @@ def test_cancelled_assessment_falls_back_to_latest_default_backtest(tmp_path, mo
         "params": None, "overrides": None,
     })
     with store.transaction(manual["id"]) as data:
-        data.update(state="succeeded", metrics={"sharpe": -0.6, "total_return": -0.288, "n_trades": 965},
-                    finished_at="2026-12-27T05:38:30+00:00")
+        data.update(state="succeeded", metrics={
+            "sharpe": -0.6, "total_return": -0.288, "n_trades": 965, "win_rate": 0.343,
+            "avg_return": -0.0026, "median_return": -0.0513, "profit_factor": 1.78,
+            "avg_duration": 2.0, "n_days": 218,
+        }, finished_at="2026-12-27T05:38:30+00:00")
     # 带参数的调参回测不参与指标回退。
     tuned = store.create(request_key="bt_tuned", kind="strategy", dispatch="local", config={
         "strategy_id": "demo", "start": "2026-01-01", "end": "2026-12-07",
@@ -338,5 +341,11 @@ def test_cancelled_assessment_falls_back_to_latest_default_backtest(tmp_path, mo
     assert row["assessment_status"] == "cancelled"
     assert row["metrics_source"] == "latest_backtest"
     assert row["metrics"]["sharpe"] == -0.6
+    # 逐笔统计也随回退展示, 列表策略列不再全是占位符。
+    assert row["metrics"]["avg_return"] == -0.0026
+    assert row["metrics"]["median_return"] == -0.0513
+    assert row["metrics"]["profit_factor"] == 1.78
+    assert row["metrics"]["n_days"] == 218
+    assert row["metrics"]["avg_duration"] == 2.0
     assert row["metrics_window"] == {"start": "2026-01-01", "end": "2026-12-07"}
     assert row["metrics_job_id"] == manual["id"]

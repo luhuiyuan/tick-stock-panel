@@ -19,6 +19,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
+from app.backtest.metrics_schema import SUMMARY_KEYS as STRATEGY_METRIC_KEYS
+
 logger = logging.getLogger(__name__)
 
 RESEARCH_KEY_PREFIX = "confirmed-research:"
@@ -37,7 +39,6 @@ DEFAULT_MAX_JOBS = 200
 DEFAULT_MAX_AGE_DAYS = 90
 # 策略研究租约: 空档期内无动作超过该时长自动释放, 允许其他研究方接手。
 RESEARCH_LEASE_MINUTES = 30
-STRATEGY_METRIC_KEYS = ("sharpe", "total_return", "annual_return", "max_drawdown", "win_rate", "n_trades")
 
 
 class BacktestJobError(RuntimeError):

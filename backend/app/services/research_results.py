@@ -2,6 +2,7 @@
 import re
 from typing import Any
 
+from app.backtest.metrics_schema import SUMMARY_KEYS
 from app.services.backtest_job_store import AGENT_RESEARCH_KIND, BacktestJobError, BacktestJobStore
 
 _FAILURE_PATH_RE = re.compile(r"(?:[A-Za-z]:\\|/)(?:[^\s:;,'\"\uff0c\u3002\uff1b]+[/\\])+[^\s:;,'\"\uff0c\u3002\uff1b]*")
@@ -54,10 +55,7 @@ STRATEGY_RESULT_SECTIONS = ("summary", "equity", "trades", "per_symbol")
 _SECTION_LIMITS = {
     "summary": 1000, "equity": 1000, "trades": 500, "per_symbol": 500,
 }
-_SUMMARY_STAT_KEYS = (
-    "total_return", "annual_return", "sharpe", "max_drawdown", "win_rate",
-    "n_trades", "n_days", "sortino", "calmar", "profit_factor",
-)
+_SUMMARY_STAT_KEYS = SUMMARY_KEYS
 _EVIDENCE_KEYS = (
     "run_id", "created_at", "config_sha256", "strategy", "data",
     "lookahead", "reproducibility_sha256", "limitations",

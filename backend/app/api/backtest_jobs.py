@@ -547,17 +547,12 @@ def _extract_metrics(
     result: dict[str, Any], *, formal: bool = False, strategy_assessment: bool = False,
     initial_check: dict | None = None,
 ) -> dict[str, Any]:
+    """任务摘要统一由 metrics_schema 归一：组合/独立执行两套 stats 在此对齐字段名。"""
     if not isinstance(result, dict):
         return {}
-    stats = result.get("stats") if isinstance(result.get("stats"), dict) else {}
-    keys = ("total_return", "annual_return", "sharpe", "max_drawdown", "n_trades", "win_rate")
-    if formal or strategy_assessment:
-        from app.backtest.performance_selection import CORE
+    from app.backtest.metrics_schema import normalize_metrics
 
-        # CORE 是评估口径的必需字段 (performance_selection._metrics 按它校验完整性),
-        # 组合口径指标只追加到摘要供列表展示, 不并入 CORE 以免抬高校验门槛。
-        keys = (*CORE, "total_return", "sharpe", "max_drawdown")
-    metrics = {k: stats[k] for k in keys if k in stats}
+    metrics = normalize_metrics(result)
     for k in ("best_score", "n_combinations", "n_completed", "elapsed_ms"):
         if k in result:
             metrics[k] = result[k]

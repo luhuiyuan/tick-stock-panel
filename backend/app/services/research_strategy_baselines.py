@@ -12,13 +12,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.backtest.metrics_schema import SUMMARY_KEYS
 from app.services.fs_utils import atomic_write_text
 
 _LOCK = threading.RLock()
-METRIC_KEYS = (
-    "total_return", "annual_return", "sharpe", "max_drawdown", "win_rate",
-    "n_trades", "n_days", "sortino", "calmar", "profit_factor",
-)
+METRIC_KEYS = SUMMARY_KEYS
 MIN_SAMPLE_TRADES = 10
 
 

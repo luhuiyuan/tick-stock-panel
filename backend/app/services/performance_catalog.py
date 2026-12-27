@@ -14,6 +14,7 @@ from app.services.backtest_job_store import (
 from app.strategy import config, custom_signals
 
 BASELINE_GAP = "未接入可核验的历史股票资格与冻结基准，未运行标准初检。"
+# 指标字段集合统一来自 metrics_schema（STRATEGY_METRIC_KEYS 即 SUMMARY_KEYS）。
 _METADATA = {"id", "name", "description", "created_at", "updated_at", "archived", "archived_at", "tags"}
 
 

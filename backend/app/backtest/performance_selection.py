@@ -5,7 +5,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-CORE = ('avg_return', 'median_return', 'win_rate', 'profit_factor', 'n_trades', 'n_days', 'avg_duration')
+from app.backtest.metrics_schema import CORE
 
 
 @dataclass(frozen=True)
