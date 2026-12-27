@@ -280,6 +280,53 @@ def test_strategy_tab_includes_mcp_research_with_page_actions(client, monkeypatc
     assert store.get(job["id"]) is None
 
 
+def test_batch_cancel_and_delete_report_per_job_results(client):
+    http, data_dir = client
+    store = BacktestJobStore(data_dir)
+    queued = store.create(request_key="batch-q", kind="strategy", config={"strategy_id": "a"})
+    running = store.create(request_key="batch-r", kind="strategy", config={"strategy_id": "b"})
+    done = store.create(request_key="batch-d", kind="strategy", config={"strategy_id": "c"})
+    research = store.create(request_key="confirmed-research:batch", kind="strategy", config={"strategy_id": "d"})
+    with store.connection() as conn:
+        conn.execute("UPDATE jobs SET state='running' WHERE id=?", (running["id"],))
+        conn.execute("UPDATE jobs SET state='succeeded' WHERE id IN (?,?)", (done["id"], research["id"]))
+
+    cancel = http.post("/api/backtest-jobs/batch/cancel", json={
+        "job_ids": [queued["id"], running["id"], done["id"], "missing", queued["id"]],
+    })
+    assert cancel.status_code == 200
+    body = cancel.json()
+    assert body["succeeded"] == 2 and body["failed"] == 2
+    by_id = {item["job_id"]: item for item in body["results"]}
+    assert len(body["results"]) == 4  # 重复 id 去重
+    assert by_id[queued["id"]]["ok"] is True
+    assert by_id[running["id"]]["ok"] is True
+    assert by_id[done["id"]]["message"] == "任务不在运行状态"
+    assert by_id["missing"]["message"] == "任务不存在"
+    assert store.get(queued["id"])["state"] == "cancelled"
+    assert store.get(running["id"])["state"] == "cancelling"
+
+    delete = http.post("/api/backtest-jobs/batch/delete", json={
+        "job_ids": [queued["id"], running["id"], done["id"], research["id"], "missing"],
+    })
+    assert delete.status_code == 200
+    body = delete.json()
+    assert body["succeeded"] == 2 and body["failed"] == 3
+    by_id = {item["job_id"]: item for item in body["results"]}
+    assert by_id[queued["id"]]["ok"] is True and store.get(queued["id"]) is None
+    assert by_id[done["id"]]["ok"] is True and store.get(done["id"]) is None
+    assert by_id[running["id"]]["message"] == "运行中的任务无法删除, 请先取消"
+    assert by_id[research["id"]]["message"] == "研究任务是版本证据，不能从普通任务池删除"
+    assert by_id["missing"]["message"] == "任务不存在"
+    assert store.get(research["id"]) is not None
+
+
+def test_batch_jobs_reject_too_many_ids(client):
+    http, _ = client
+    resp = http.post("/api/backtest-jobs/batch/delete", json={"job_ids": [f"id-{i}" for i in range(501)]})
+    assert resp.status_code == 400
+
+
 def test_list_exposes_mcp_research_parameter_summary(client):
     http, data_dir = client
     store = BacktestJobStore(data_dir)

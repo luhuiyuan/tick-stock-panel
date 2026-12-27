@@ -939,6 +939,69 @@ def list_jobs(
     }
 
 
+class BatchJobActionRequest(BaseModel):
+    job_ids: list[str]
+
+
+_BATCH_JOB_LIMIT = 500
+
+
+def _dedupe_job_ids(job_ids: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for job_id in job_ids:
+        if not isinstance(job_id, str) or not job_id or job_id in seen:
+            continue
+        seen.add(job_id)
+        out.append(job_id)
+    if len(out) > _BATCH_JOB_LIMIT:
+        raise HTTPException(400, f"单次批量操作最多 {_BATCH_JOB_LIMIT} 个任务")
+    return out
+
+
+def _cancel_job_result(store: BacktestJobStore, job_id: str) -> dict[str, Any]:
+    job = store.get(job_id)
+    if not job or job["kind"] == AGENT_RESEARCH_KIND:
+        return {"job_id": job_id, "ok": False, "message": "任务不存在"}
+    if job["state"] not in ACTIVE:
+        return {"job_id": job_id, "ok": False, "message": "任务不在运行状态"}
+    ok = store.mark_cancel_requested(job_id)
+    if ok:
+        _cancel_event_for(job_id).set()
+    return {"job_id": job_id, "ok": bool(ok), "message": None if ok else "任务状态已变化"}
+
+
+def _delete_job_result(store: BacktestJobStore, job_id: str) -> dict[str, Any]:
+    job = store.get(job_id)
+    if not job or job["kind"] == AGENT_RESEARCH_KIND:
+        return {"job_id": job_id, "ok": False, "message": "任务不存在"}
+    if job["state"] in ACTIVE:
+        return {"job_id": job_id, "ok": False, "message": "运行中的任务无法删除, 请先取消"}
+    if (job["request_key"].startswith(RESEARCH_KEY_PREFIX)
+            or job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX)):
+        return {"job_id": job_id, "ok": False, "message": "研究任务是版本证据，不能从普通任务池删除"}
+    return {"job_id": job_id, "ok": bool(store.delete(job_id)), "message": None}
+
+
+def _batch_response(results: list[dict[str, Any]]) -> dict[str, Any]:
+    succeeded = sum(1 for item in results if item["ok"])
+    return {"results": results, "succeeded": succeeded, "failed": len(results) - succeeded}
+
+
+@router.post("/batch/cancel")
+def batch_cancel_jobs(body: BatchJobActionRequest, request: Request):
+    store = get_store()
+    results = [_cancel_job_result(store, job_id) for job_id in _dedupe_job_ids(body.job_ids)]
+    return _batch_response(results)
+
+
+@router.post("/batch/delete")
+def batch_delete_jobs(body: BatchJobActionRequest, request: Request):
+    store = get_store()
+    results = [_delete_job_result(store, job_id) for job_id in _dedupe_job_ids(body.job_ids)]
+    return _batch_response(results)
+
+
 @router.get("/{job_id}")
 def get_job(job_id: str, request: Request):
     job = get_store().get(job_id)
@@ -964,16 +1027,12 @@ def get_result(job_id: str, request: Request):
 
 @router.post("/{job_id}/cancel")
 def cancel_job(job_id: str, request: Request):
-    store = get_store()
-    job = store.get(job_id)
-    if not job or job["kind"] == AGENT_RESEARCH_KIND:
+    result = _cancel_job_result(get_store(), job_id)
+    if result["message"] == "任务不存在":
         raise HTTPException(404, "任务不存在")
-    if job["state"] not in ACTIVE:
+    if result["message"] == "任务不在运行状态":
         return {"ok": False, "message": "任务不在运行状态"}
-    ok = store.mark_cancel_requested(job_id)
-    if ok:
-        _cancel_event_for(job_id).set()
-    return {"ok": ok}
+    return {"ok": result["ok"]}
 
 
 @router.post("/{job_id}/retry")
@@ -1044,14 +1103,11 @@ def retry_job(job_id: str, request: Request):
 
 @router.delete("/{job_id}")
 def delete_job(job_id: str, request: Request):
-    store = get_store()
-    job = store.get(job_id)
-    if not job or job["kind"] == AGENT_RESEARCH_KIND:
+    result = _delete_job_result(get_store(), job_id)
+    if result["message"] == "任务不存在":
         raise HTTPException(404, "任务不存在")
-    if job["state"] in ACTIVE:
+    if result["message"] == "运行中的任务无法删除, 请先取消":
         raise HTTPException(409, "运行中的任务无法删除, 请先取消")
-    if (job["request_key"].startswith(RESEARCH_KEY_PREFIX)
-            or job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX)):
+    if result["message"] == "研究任务是版本证据，不能从普通任务池删除":
         raise HTTPException(409, "研究任务是版本证据，不能从普通任务池删除")
-    deleted = store.delete(job_id)
-    return {"ok": deleted}
+    return {"ok": result["ok"]}

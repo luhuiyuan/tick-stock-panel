@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ResearchTasksView } from '@/pages/research/ResearchTasksView'
 import {
@@ -280,12 +280,20 @@ function LegacyBacktestTasks() {
   const [pageSize, setPageSize] = useState(50)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [batchBusy, setBatchBusy] = useState<'cancel' | 'delete' | null>(null)
+  const selectAllRef = useRef<HTMLInputElement>(null)
 
   const strategy = searchByKind[kind] ?? ''
   const setStrategy = useCallback((value: string) => {
     setSearchByKind(prev => ({ ...prev, [kind]: value }))
   }, [kind])
+
+  useEffect(() => {
+    setSelected(new Set())
+  }, [kind, status, strategy, dateFrom, dateTo, page, pageSize])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -299,6 +307,12 @@ function LegacyBacktestTasks() {
       setJobs(data.jobs)
       setTotal(data.total ?? data.jobs.length)
       setStats(data.stats ?? null)
+      setSelected(prev => {
+        if (!prev.size) return prev
+        const visible = new Set(data.jobs.map(j => j.job_id))
+        const next = new Set([...prev].filter(id => visible.has(id)))
+        return next.size === prev.size ? prev : next
+      })
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -320,6 +334,7 @@ function LegacyBacktestTasks() {
 
   const act = async (jobId: string, action: 'cancel' | 'retry' | 'delete') => {
     setBusy(jobId + action)
+    setNotice(null)
     try {
       if (action === 'cancel') await backtestJobs.cancel(jobId)
       else if (action === 'retry') await backtestJobs.retry(jobId)
@@ -333,6 +348,62 @@ function LegacyBacktestTasks() {
   }
 
   const isActive = (j: BacktestJobSummary) => ['queued', 'running', 'cancelling'].includes(j.status)
+  const canCancel = (j: BacktestJobSummary) => j.status === 'queued' || j.status === 'running'
+  const canDelete = (j: BacktestJobSummary) => !isActive(j) && (!j.research || j.kind === 'mcp_research')
+  const selectableJobs = jobs.filter(j => canCancel(j) || canDelete(j))
+  const selectedJobs = jobs.filter(j => selected.has(j.job_id))
+  const cancelableCount = selectedJobs.filter(canCancel).length
+  const deletableCount = selectedJobs.filter(canDelete).length
+  const allSelected = selectableJobs.length > 0 && selectableJobs.every(j => selected.has(j.job_id))
+  const someSelected = selectableJobs.some(j => selected.has(j.job_id))
+
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = someSelected && !allSelected
+  }, [someSelected, allSelected])
+
+  const toggleAll = () => {
+    setSelected(allSelected ? new Set() : new Set(selectableJobs.map(j => j.job_id)))
+  }
+  const toggleOne = (jobId: string) => {
+    setSelected(prev => {
+      const next = new Set(prev)
+      if (next.has(jobId)) next.delete(jobId)
+      else next.add(jobId)
+      return next
+    })
+  }
+
+  const runBatch = async (action: 'cancel' | 'delete') => {
+    const targets = selectedJobs.filter(action === 'cancel' ? canCancel : canDelete).map(j => j.job_id)
+    if (!targets.length) return
+    const verb = action === 'cancel' ? '取消' : '删除'
+    if (action === 'delete' && !window.confirm(`确定删除选中的 ${targets.length} 个任务？删除后任务与结果存档不可恢复。`)) return
+    setBatchBusy(action)
+    setError(null)
+    setNotice(null)
+    try {
+      const resp = action === 'cancel'
+        ? await backtestJobs.batchCancel(targets)
+        : await backtestJobs.batchDelete(targets)
+      const failed = resp.results.filter(r => !r.ok)
+      const okIds = new Set(resp.results.filter(r => r.ok).map(r => r.job_id))
+      setSelected(prev => new Set([...prev].filter(id => !okIds.has(id))))
+      if (failed.length) {
+        const detail = failed.slice(0, 3)
+          .map(r => `${r.job_id.slice(0, 10)}：${r.message ?? '失败'}`)
+          .join('；')
+        setError(`批量${verb}完成 ${resp.succeeded} 个，失败 ${resp.failed} 个：${detail}${failed.length > 3 ? ' …' : ''}`)
+      } else {
+        setNotice(`已${verb} ${resp.succeeded} 个任务`)
+      }
+      await load()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBatchBusy(null)
+    }
+  }
+
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const isSignalKind = kind === 'signal_assessment' || kind === 'signal_scan'
 
@@ -425,25 +496,71 @@ function LegacyBacktestTasks() {
           })}
         </div>
 
+        {selected.size > 0 && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-btn border border-accent/30 bg-accent/5 px-3 py-2 text-xs">
+            <span className="text-secondary">已选 <span className="font-semibold text-foreground">{selected.size}</span> 项</span>
+            <button
+              type="button"
+              disabled={batchBusy !== null || cancelableCount === 0}
+              onClick={() => void runBatch('cancel')}
+              className="inline-flex items-center gap-1 rounded-btn border border-border bg-surface px-2.5 py-1.5 text-xs text-secondary hover:text-danger disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <XCircle className="size-3" /> 批量取消{cancelableCount > 0 ? ` (${cancelableCount})` : ''}
+            </button>
+            <button
+              type="button"
+              disabled={batchBusy !== null || deletableCount === 0}
+              onClick={() => void runBatch('delete')}
+              className="inline-flex items-center gap-1 rounded-btn border border-border bg-surface px-2.5 py-1.5 text-xs text-secondary hover:text-danger disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Trash2 className="size-3" /> 批量删除{deletableCount > 0 ? ` (${deletableCount})` : ''}
+            </button>
+            <button
+              type="button"
+              disabled={batchBusy !== null}
+              onClick={() => setSelected(new Set())}
+              className="rounded-btn border border-border bg-surface px-2.5 py-1.5 text-xs text-secondary hover:text-accent disabled:opacity-40"
+            >
+              取消选择
+            </button>
+            {batchBusy && <Loader2 className="size-3.5 animate-spin text-accent" />}
+          </div>
+        )}
+
         {error && (
           <div className="shrink-0 rounded-btn border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{error}</div>
+        )}
+        {notice && (
+          <div className="shrink-0 rounded-btn border border-pos/30 bg-pos/5 px-3 py-2 text-sm text-pos">{notice}</div>
         )}
 
         {/* 任务表格：表头固定，仅表体滚动 */}
         <div className="min-h-0 flex-1 overflow-auto rounded-btn border border-border bg-surface">
           <table className="w-full table-fixed text-sm">
             <colgroup>
+              <col className="w-[4%]" />
               <col className="w-[9%]" />
-              <col className="w-[15%]" />
               <col className="w-[14%]" />
               <col className="w-[13%]" />
-              <col className="w-[14%]" />
+              <col className="w-[12%]" />
+              <col className="w-[13%]" />
               <col className="w-[6%]" />
-              <col className="w-[11%]" />
-              <col className="w-[18%]" />
+              <col className="w-[10%]" />
+              <col className="w-[19%]" />
             </colgroup>
             <thead className="sticky top-0 z-10 border-b border-border bg-elevated text-left text-xs text-muted">
               <tr>
+                <th className="px-3 py-2 font-medium">
+                  <input
+                    ref={selectAllRef}
+                    type="checkbox"
+                    aria-label="选择当前页可选任务"
+                    checked={allSelected}
+                    disabled={!selectableJobs.length}
+                    onChange={toggleAll}
+                    className="size-3.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
+                  />
+                </th>
                 <th className="px-3 py-2 font-medium">任务</th>
                 <th className="px-3 py-2 font-medium">{isSignalKind ? '信号 / 区间' : '策略 / 区间'}</th>
                 <th className="px-3 py-2 font-medium" title="排序：运行中 → 排队中 → 其它">状态</th>
@@ -456,7 +573,7 @@ function LegacyBacktestTasks() {
             </thead>
             <tbody>
               {jobs.length === 0 && (
-                <tr><td colSpan={8} className="px-3 py-10 text-center text-muted">
+                <tr><td colSpan={9} className="px-3 py-10 text-center text-muted">
                   {loading ? '加载中…'
                     : strategy || status || dateFrom || dateTo
                       ? '没有符合条件的任务，试试调整关键词或筛选条件'
@@ -465,6 +582,16 @@ function LegacyBacktestTasks() {
               )}
               {jobs.map(job => (
                 <tr key={job.job_id} className="border-b border-border/60 last:border-0 hover:bg-elevated/40">
+                  <td className="px-3 py-2.5">
+                    <input
+                      type="checkbox"
+                      aria-label={`选择任务 ${job.job_id}`}
+                      checked={selected.has(job.job_id)}
+                      disabled={!canCancel(job) && !canDelete(job)}
+                      onChange={() => toggleOne(job.job_id)}
+                      className="size-3.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
+                    />
+                  </td>
                   <td className="px-3 py-2.5">
                     <div className="font-mono text-xs text-accent">{job.job_id.slice(0, 10)}{job.formal_assessment ? " · 正式初检" : job.kind === 'mcp_research' ? " · MCP 发起" : job.research && " · 研究"}</div>
                     <div className="text-[10px] text-muted">{JOB_KIND_LABEL[job.kind]}</div>

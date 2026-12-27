@@ -62,6 +62,18 @@ export interface BacktestJobDetail extends BacktestJobSummary {
   progress: Record<string, any>[]
 }
 
+export interface BatchJobActionItem {
+  job_id: string
+  ok: boolean
+  message: string | null
+}
+
+export interface BatchJobActionResponse {
+  results: BatchJobActionItem[]
+  succeeded: number
+  failed: number
+}
+
 export interface ListJobsParams {
   kind?: BacktestJobKind
   status?: string
@@ -126,6 +138,18 @@ export const backtestJobs = {
   },
   delete(jobId: string): Promise<{ ok: boolean }> {
     return req(`/api/backtest-jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' })
+  },
+  batchCancel(jobIds: string[]): Promise<BatchJobActionResponse> {
+    return req('/api/backtest-jobs/batch/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ job_ids: jobIds }),
+    })
+  },
+  batchDelete(jobIds: string[]): Promise<BatchJobActionResponse> {
+    return req('/api/backtest-jobs/batch/delete', {
+      method: 'POST',
+      body: JSON.stringify({ job_ids: jobIds }),
+    })
   },
 }
 

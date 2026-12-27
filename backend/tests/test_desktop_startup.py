@@ -311,6 +311,23 @@ def test_open_window_enables_downloads_before_start(data_dir, monkeypatch):
     assert calls == ["set:ALLOW_DOWNLOADS=True", "create_window", "start"]
 
 
+def test_open_window_enables_text_selection(data_dir, monkeypatch):
+    """pywebview 默认 text_select=False 会注入 user-select:none, 页面文字无法选中复制。"""
+    captured = {}
+    window = SimpleNamespace(show=lambda: None)
+
+    def create_window(*args, **kwargs):
+        captured.update(kwargs)
+        return window
+
+    fake = SimpleNamespace(settings={}, create_window=create_window, start=lambda *a, **k: None)
+    monkeypatch.setitem(sys.modules, "webview", fake)
+
+    desktop._open_window("http://127.0.0.1:3018")
+
+    assert captured.get("text_select") is True
+
+
 def test_open_window_explicitly_shows_window_after_gui_start(data_dir, monkeypatch):
     """Windows 继承 SW_HIDE 时, GUI 就绪后应显式显示主窗口。"""
     shown = []

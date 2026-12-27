@@ -472,6 +472,8 @@ def _open_window(url: str) -> None:
         min_size=(1024, 700),
         # 桌面版固定单窗口, 禁用外部浏览器跳转
         confirm_close=False,
+        # pywebview 默认注入 body { user-select: none } 禁用页面文字选择/复制，需显式开启。
+        text_select=True,
         js_api=_DesktopJsApi(),
     )
     with _runtime_lock:
@@ -499,6 +501,7 @@ def _open_static_window(html_text: str) -> None:
         width=560,
         height=360,
         confirm_close=False,
+        text_select=True,
     )
     # 启动器以 SW_HIDE 隐藏控制台, Windows 会把隐藏标志传给进程第一个窗口
     # (即本窗口), 故 GUI 循环就绪后显式 show (同 _open_window 的就绪处理)
