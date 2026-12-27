@@ -237,6 +237,16 @@ def set_performance_baseline_range(start: str | None, end: str | None) -> tuple[
     return get_performance_baseline_range()
 
 
+def get_performance_signal_baseline() -> str | None:
+    """活动信号研究基准版本号（原 performance_signal_baseline 单例表）。"""
+    value = load().get("performance_signal_baseline")
+    return str(value) if value else None
+
+
+def set_performance_signal_baseline(version: str) -> None:
+    save({"performance_signal_baseline": version})
+
+
 STOCK_PREVIEW_DAILY_BARS_MAX = 2**53 - 1  # JavaScript 安全整数上限
 
 

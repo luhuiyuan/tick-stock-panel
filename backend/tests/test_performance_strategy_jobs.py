@@ -301,3 +301,42 @@ def test_formal_initial_check_rejects_changed_dependencies_before_worker(tmp_pat
     assert failed['state'] == 'failed'
     assert '不可读取' in failed['error']
     assert not failed['result_path']
+
+
+def test_cancelled_assessment_falls_back_to_latest_default_backtest(tmp_path, monkeypatch):
+    store = BacktestJobStore(tmp_path)
+    jobs = PerformanceStrategyJobs(store)
+    monkeypatch.setattr("app.backtest.worker.encode_backtest_config", lambda config: {
+        "strategy_id": config.strategy_id,
+        "start": config.start.isoformat(),
+        "end": config.end.isoformat(),
+        "params": None,
+        "overrides": None,
+    })
+    assert jobs.reconcile([_strategy()], earliest=date(2020, 1, 1), latest=date(2025, 12, 31),
+                          data_revisions={"stock": "r1"}) == 1
+    assessment = store.next_queued()
+    with store.transaction(assessment["id"]) as data:
+        data.update(state="cancelled", error="任务已取消")
+    manual = store.create(request_key="bt_demo", kind="strategy", dispatch="local", config={
+        "strategy_id": "demo", "start": "2026-01-01", "end": "2026-12-07",
+        "params": None, "overrides": None,
+    })
+    with store.transaction(manual["id"]) as data:
+        data.update(state="succeeded", metrics={"sharpe": -0.6, "total_return": -0.288, "n_trades": 965},
+                    finished_at="2026-12-27T05:38:30+00:00")
+    # 带参数的调参回测不参与指标回退。
+    tuned = store.create(request_key="bt_tuned", kind="strategy", dispatch="local", config={
+        "strategy_id": "demo", "start": "2026-01-01", "end": "2026-12-07",
+        "params": {"fast": 5}, "overrides": None,
+    })
+    with store.transaction(tuned["id"]) as data:
+        data.update(state="succeeded", metrics={"sharpe": 9.9},
+                    finished_at="2026-12-27T06:00:00+00:00")
+
+    row, = PerformanceCatalog(store).list_current()
+    assert row["assessment_status"] == "cancelled"
+    assert row["metrics_source"] == "latest_backtest"
+    assert row["metrics"]["sharpe"] == -0.6
+    assert row["metrics_window"] == {"start": "2026-01-01", "end": "2026-12-07"}
+    assert row["metrics_job_id"] == manual["id"]

@@ -120,21 +120,21 @@ def verify_initial_check_dependencies(data_dir, locked):
 
 def _qualified(store, version, limit):
     with store.connection() as db:
-        pending = db.execute('''SELECT 1 FROM performance_current c
-            JOIN jobs j ON j.request_key=? || c.sequence
-            WHERE c.kind='signal' AND j.kind='signal_assessment'
+        pending = db.execute('''SELECT 1 FROM performance_versions v
+            JOIN jobs j ON j.request_key=? || v.sequence
+            WHERE v.kind='signal' AND v.is_current=1 AND j.kind='signal_assessment'
             AND json_extract(j.config,'$.baseline_version')=?
             AND j.state IN ('queued','running','cancelling') LIMIT 1''',
             (signal_key('signal_assessment', ''), version)).fetchone()
         if pending:
             return None
-        return db.execute('''SELECT c.object_id,c.sequence,j.config FROM performance_current c
-            JOIN jobs j ON j.request_key=? || c.sequence AND j.kind='signal_assessment' AND j.state='succeeded'
-            WHERE c.kind='signal' AND json_extract(j.config,'$.baseline_version')=?
+        return db.execute('''SELECT v.object_id,v.sequence,j.config FROM performance_versions v
+            JOIN jobs j ON j.request_key=? || v.sequence AND j.kind='signal_assessment' AND j.state='succeeded'
+            WHERE v.kind='signal' AND v.is_current=1 AND json_extract(j.config,'$.baseline_version')=?
             AND COALESCE(json_extract(j.config,'$.baseline.local'),0)=0
             AND json_extract(j.metrics,'$.outcome')='ok'
             AND json_extract(j.metrics,'$.primary.mean')>0
-            ORDER BY c.object_id LIMIT ?''', (signal_key('signal_assessment', ''), version, limit)).fetchall()
+            ORDER BY v.object_id LIMIT ?''', (signal_key('signal_assessment', ''), version, limit)).fetchall()
 
 
 def reconcile_formal_strategy_plans(store, baseline):

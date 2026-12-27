@@ -20,6 +20,8 @@ type Row = {
   horizons?: HorizonMetrics | null; segments?: Segment[] | null
   definition?: string | null
   research_status: string; scan_job_id: string | null; can_scan: boolean; metrics: Record<string, number | null> | null
+  metrics_source?: 'assessment' | 'latest_backtest' | null; metrics_job_id?: string | null
+  metrics_window?: { start: string | null; end: string | null } | null; metrics_finished_at?: string | null
   research_state?: { state: string; locked?: boolean; client?: string | null; expires_at?: string | null; lock_reason?: string | null } | null
 }
 type HorizonMetrics = Record<string, { mean?: number | null; up_share?: number | null; down_share?: number | null
@@ -330,6 +332,12 @@ function VersionDetail({ kind, id, initial }: { kind: Kind; id: string; initial?
         {row.research_status === 'succeeded' && <a className={action}
           href={`/api/backtest-jobs/${encodeURIComponent(row.scan_job_id)}/result`}>复核结果</a>}</span>}
       {row.assessment_reason && <span className="min-w-0 text-muted/80">{row.assessment_reason}</span>}
+      {row.metrics_source === 'latest_backtest' && row.metrics_window && (
+        <span className="min-w-0 text-warning">
+          指标来自最近回测 {row.metrics_window.start ?? '—'} ~ {row.metrics_window.end ?? '—'}
+          （任务 {row.metrics_job_id}，非同口径初检）
+        </span>
+      )}
     </p>
 
     {kind === 'signal' ? <div className="space-y-4">
@@ -655,6 +663,12 @@ export function PerformanceResearch() {
                   <span className={row.assessment_reason ? 'cursor-help' : undefined}>
                     <Status value={row.assessment_status} prefix={row.research_only ? '研究 · ' : undefined} />
                   </span>
+                  {row.metrics_source === 'latest_backtest' && row.metrics_window && (
+                    <span className="mt-0.5 block cursor-help text-[10px] leading-4 text-muted"
+                      title={`指标来自最近回测 ${row.metrics_window.start ?? '—'} ~ ${row.metrics_window.end ?? '—'} · 任务 ${row.metrics_job_id} · 完成于 ${row.metrics_finished_at ? stamp(row.metrics_finished_at) : '—'}`}>
+                      指标：最近回测
+                    </span>
+                  )}
                 </td>
                 <td className="px-2"><Status value={row.research_status} /></td>
                 <td className="px-2"><div className="flex items-center gap-1">

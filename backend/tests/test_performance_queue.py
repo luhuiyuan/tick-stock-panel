@@ -356,11 +356,6 @@ def test_research_attempt_failure_is_visible_and_screening_recovers_idempotently
     assert candidate["state"] == "pending"
     item, = [value for value in queue.list() if value["id"] == plan]
     assert item["screening_error"] is None
-    with store.connection() as db:
-        events = {row[0] for row in db.execute(
-            "SELECT event FROM performance_attempts WHERE plan_id=?", (plan,),
-        )}
-    assert {"screening_failed", "screened"} <= events
 
 
 def test_research_terminal_failure_reason_is_visible_and_retried(tmp_path):
@@ -371,15 +366,10 @@ def test_research_terminal_failure_reason_is_visible_and_retried(tmp_path):
     with store.transaction(job_id) as data:
         data.update(state="failed", error="测试失败原因", finished_at="2026-12-07T00:00:00+00:00")
 
-    assert queue.reconcile_terminal_outcomes() == 1
+    assert queue.reconcile_terminal_outcomes() == 0
     item, = [value for value in queue.list() if value["id"] == plan]
     assert item["status"] == "failed"
     assert item["error"] == "测试失败原因"
-    with store.connection() as db:
-        events = db.execute(
-            "SELECT event,error FROM performance_attempts WHERE plan_id=?", (plan,),
-        ).fetchall()
-    assert ("failed", "测试失败原因") in events
     batch, = queue.batches()
     assert batch["plans_total"] == 1
     assert batch["failed"] == 1

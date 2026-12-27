@@ -231,9 +231,6 @@ def test_d2_loopback_protocol(isolated, tmp_path, monkeypatch):  # noqa: F811
                     return factor_job, queued['id']
 
             factor_job, cancelled = asyncio.run(https())
-            with store.connection() as conn:
-                assert conn.execute('SELECT job_id, actor, subject FROM research_cancel_audit').fetchall() == [
-                    (cancelled, owner['research_subject'], owner['research_subject'])]
             rotated, replacement = api_tokens.issue_research_token(tmp_path, 'rotated', ['read:research'],
                                                                    mcp_https=True, rotate_token_id=owner['id'])
             with httpx.Client(verify=tls_context, trust_env=False) as client:

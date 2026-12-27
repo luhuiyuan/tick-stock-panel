@@ -10,6 +10,7 @@ the DB row keeps only a relative result_path plus metadata and progress.
 from __future__ import annotations
 
 import json
+import logging
 from hashlib import sha256
 import sqlite3
 import uuid
@@ -17,6 +18,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
+
+logger = logging.getLogger(__name__)
 
 RESEARCH_KEY_PREFIX = "confirmed-research:"
 FORMAL_KEY_PREFIX = RESEARCH_KEY_PREFIX + "formal:"
@@ -133,17 +136,20 @@ class BacktestJobStore:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA busy_timeout=10000")
             conn.execute("BEGIN IMMEDIATE")
+            # 不做旧结构兼容：结构不匹配时直接重建空表（部署时另行清库）。
             job_cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
-            if job_cols and "dispatch" not in job_cols:
-                # 结构不兼容：直接清理旧任务数据重建，不做迁移。
-                conn.execute("DROP TABLE IF EXISTS worker_tasks")
+            if job_cols and "retry_count" not in job_cols:
                 conn.execute("DROP TABLE IF EXISTS jobs")
-                for table in ("research_factor_windows", "research_cancel_audit"):
-                    if conn.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-                    ).fetchone():
-                        conn.execute(f"DELETE FROM {table}")
-            conn.execute("DROP TABLE IF EXISTS worker_tasks")
+                conn.execute("DROP TABLE IF EXISTS agent_research_plans")
+            for table in (
+                "worker_tasks", "performance_current", "performance_strategy_checks",
+                "performance_formal_checks", "performance_signal_checks", "performance_signal_retries",
+                "performance_signal_baseline", "performance_candidates", "performance_approvals",
+                "performance_attempts", "strategy_locks", "strategy_research_leases",
+                "research_factor_windows", "research_cancel_audit", "expired_research_keys",
+                "research_batches",
+            ):
+                conn.execute(f"DROP TABLE IF EXISTS {table}")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS jobs ("
                 "id TEXT PRIMARY KEY, "
@@ -164,7 +170,10 @@ class BacktestJobStore:
                 "worker_id TEXT, "
                 "worker_lease_until TEXT, "
                 "worker_heartbeat_at TEXT, "
-                "worker_data_revision TEXT"
+                "worker_data_revision TEXT, "
+                "retry_count INTEGER NOT NULL DEFAULT 0, "
+                "research_window TEXT, "
+                "research_window_revealed INTEGER NOT NULL DEFAULT 0"
                 ")"
             )
             conn.execute(
@@ -181,49 +190,28 @@ class BacktestJobStore:
                 "CREATE TABLE IF NOT EXISTS agent_research_plans ("
                 "id TEXT PRIMARY KEY, subject TEXT NOT NULL, snapshot TEXT NOT NULL)"
             )
+            # 策略级研究：人工锁字段与当前租约字段合并为一行。
             conn.execute(
-                "CREATE TABLE IF NOT EXISTS research_cancel_audit ("
-                "job_id TEXT NOT NULL, actor TEXT NOT NULL, subject TEXT NOT NULL, "
-                "created_at TEXT NOT NULL)"
-            )
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS expired_research_keys (request_key TEXT PRIMARY KEY)"
-            )
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS research_factor_windows ("
-                "job_id TEXT PRIMARY KEY, subject TEXT NOT NULL, series TEXT NOT NULL, "
-                "start TEXT NOT NULL, end TEXT NOT NULL, holdout_start TEXT, holdout_end TEXT, "
-                "revealed INTEGER NOT NULL DEFAULT 0)"
-            )
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_factor_series ON research_factor_windows(subject, series)")
-            # 策略级研究锁: 手工锁（持久）与研究租约（持有者+租约到期）分开存。
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS strategy_research_leases ("
+                "CREATE TABLE IF NOT EXISTS strategy_research ("
                 "strategy_id TEXT PRIMARY KEY, "
-                "subject TEXT NOT NULL, "
-                "client TEXT NOT NULL, "
-                "state TEXT NOT NULL, "
-                "acquired_at TEXT NOT NULL, "
-                "last_active_at TEXT NOT NULL, "
-                "expires_at TEXT NOT NULL, "
+                "lock_reason TEXT NOT NULL DEFAULT '', "
+                "locked_by TEXT NOT NULL DEFAULT '', "
+                "locked_at TEXT, "
+                "lease_subject TEXT, "
+                "client TEXT, "
+                "lease_state TEXT, "
+                "acquired_at TEXT, "
+                "last_active_at TEXT, "
+                "expires_at TEXT, "
                 "last_job_id TEXT, "
                 "released_at TEXT, "
                 "release_reason TEXT"
                 ")"
             )
             conn.execute(
-                "CREATE TABLE IF NOT EXISTS strategy_locks ("
-                "strategy_id TEXT PRIMARY KEY, "
-                "reason TEXT NOT NULL DEFAULT '', "
-                "locked_by TEXT NOT NULL DEFAULT '', "
-                "created_at TEXT NOT NULL"
-                ")"
-            )
-            conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_strategy "
                 "ON jobs(json_extract(config,'$.strategy_id'), kind, state)"
             )
-            # v2: remote backtest workers.  Additive only; existing jobs rows stay unchanged.
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS worker_nodes ("
                 "id TEXT PRIMARY KEY, "
@@ -293,10 +281,10 @@ class BacktestJobStore:
             "result_path", "error", "metrics", "data_revisions",
             "created_at", "started_at", "finished_at", "duration_ms",
             "dispatch", "worker_id", "worker_lease_until", "worker_heartbeat_at",
-            "worker_data_revision",
+            "worker_data_revision", "retry_count", "research_window", "research_window_revealed",
         )
         d = dict(zip(keys, row))
-        for field in ("config", "progress", "metrics", "data_revisions"):
+        for field in ("config", "progress", "metrics", "data_revisions", "research_window"):
             raw = d.get(field)
             if isinstance(raw, (bytes, str)):
                 try:
@@ -307,8 +295,7 @@ class BacktestJobStore:
                 d[field] = raw
         return d
 
-    @staticmethod
-    def _update(conn: sqlite3.Connection, data: dict[str, Any]) -> None:
+    def _update(self, conn: sqlite3.Connection, data: dict[str, Any]) -> None:
         def blob(field: str):
             value = data.get(field)
             return None if value is None else json.dumps(value, ensure_ascii=False, default=str)
@@ -326,21 +313,62 @@ class BacktestJobStore:
 
         if data["kind"] == AGENT_RESEARCH_KIND:
             if data["state"] == "succeeded" and data.get("result_path"):
-                conn.execute("UPDATE research_factor_windows SET revealed=1 WHERE job_id=?", (data["id"],))
+                conn.execute("UPDATE jobs SET research_window_revealed=1 WHERE id=?", (data["id"],))
+                row = conn.execute(
+                    "SELECT json_extract(config,'$.subject'), research_window FROM jobs WHERE id=?", (data["id"],)
+                ).fetchone()
+                if row is not None:
+                    self._save_revealed_window(row[0], data["id"], row[1])
             elif data["state"] not in ACTIVE:
-                conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (data["id"],))
+                conn.execute(
+                    "UPDATE jobs SET research_window=NULL, research_window_revealed=0 "
+                    "WHERE id=? AND research_window_revealed=0",
+                    (data["id"],),
+                )
 
-    @staticmethod
-    def _check_factor_window(conn, subject, window):
-        # Any reported training or exploration can expose this holdout. While
-        # active, also prevent the reverse overlap (a new task exposing it).
-        blocked = conn.execute(
-            "SELECT 1 FROM research_factor_windows w LEFT JOIN jobs j ON w.job_id=j.id "
-            "WHERE w.subject=? AND w.series=? AND ("
-            "(w.start<=? AND w.end>=? AND (w.revealed=1 OR j.state IN ('queued','running','cancelling'))) "
-            "OR (w.holdout_start<=? AND w.holdout_end>=? AND j.state IN ('queued','running','cancelling'))) LIMIT 1",
+    def _revealed_windows_path(self) -> Path:
+        return self.root / "revealed_factor_windows.json"
+
+    def _load_revealed_windows(self) -> list[dict[str, Any]]:
+        try:
+            data = json.loads(self._revealed_windows_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return data if isinstance(data, list) else []
+
+    def _save_revealed_window(self, subject: str, job_id: str, window_json: str | None) -> None:
+        if not window_json:
+            return
+        try:
+            window = json.loads(window_json)
+        except ValueError:
+            return
+        items = self._load_revealed_windows()
+        if any(item.get("job_id") == job_id for item in items):
+            return
+        items.append({"job_id": job_id, "subject": subject, **{
+            k: window.get(k) for k in ("series", "start", "end", "holdout_start", "holdout_end")
+        }})
+        from app.services.fs_utils import atomic_write_text
+
+        atomic_write_text(self._revealed_windows_path(), json.dumps(items, ensure_ascii=False))
+
+    def _check_factor_window(self, conn, subject, window):
+        # 执行中的研究窗口同时拦截双向重叠；已揭示的窗口只拦截新的留出区间。
+        active = conn.execute(
+            "SELECT 1 FROM jobs WHERE json_extract(config,'$.subject')=? AND research_window IS NOT NULL "
+            "AND state IN ('queued','running','cancelling') "
+            "AND json_extract(research_window,'$.series')=? AND ("
+            "(json_extract(research_window,'$.start')<=? AND json_extract(research_window,'$.end')>=?) "
+            "OR (json_extract(research_window,'$.holdout_start')<=? AND json_extract(research_window,'$.holdout_end')>=?)) LIMIT 1",
             (subject, window["series"], window["holdout_end"], window["holdout_start"], window["end"], window["start"]),
         ).fetchone()
+        blocked = active is not None or any(
+            item.get("subject") == subject and item.get("series") == window["series"]
+            and str(item.get("start") or "") <= str(window["holdout_end"])
+            and str(item.get("end") or "") >= str(window["holdout_start"])
+            for item in self._load_revealed_windows()
+        )
         if blocked:
             raise BacktestJobError("RESEARCH_HOLDOUT_REUSE", "同系列留出与已揭示或执行中的研究区间重叠")
 
@@ -427,28 +455,25 @@ class BacktestJobStore:
                 ):
                     raise BacktestJobError("IDEMPOTENCY_CONFLICT", "幂等键已用于不同的研究计划")
                 return row
-            if strict_replay and self._research_key_expired(conn, request_key):
-                raise BacktestJobError("RESEARCH_TASK_EXPIRED", "该幂等键对应的研究任务已过保留期")
+            window_json = None
             if strict_replay:
                 window = (config["request"].get("execution_payload") or {}).get("factor_series_window")
                 if window:
                     self._check_factor_window(conn, config["subject"], window)
-                    conn.execute(
-                        "INSERT INTO research_factor_windows (job_id,subject,series,start,end,holdout_start,holdout_end) "
-                        "VALUES (?,?,?,?,?,?,?)",
-                        (job_id, config["subject"], *(window[k] for k in ("series", "start", "end", "holdout_start", "holdout_end"))),
-                    )
+                    window_json = json.dumps({
+                        k: window[k] for k in ("series", "start", "end", "holdout_start", "holdout_end")
+                    }, ensure_ascii=False)
             if lease is not None:
                 self._check_strategy_lease(conn, lease["strategy_id"], lease["subject"], lease["client"], created)
             conn.execute(
                 "INSERT INTO jobs (id, request_key, kind, state, config, progress, "
-                "data_revisions, created_at, dispatch) VALUES (?,?,?,?,?,?,?,?,?)",
+                "data_revisions, created_at, dispatch, research_window) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (
                     job_id, request_key, kind, "queued",
                     json.dumps(config, ensure_ascii=False, default=str),
                     "[]",
                     json.dumps(data_revisions or {}, ensure_ascii=False),
-                    created, dispatch,
+                    created, dispatch, window_json,
                 ),
             )
             if lease is not None:
@@ -467,21 +492,18 @@ class BacktestJobStore:
         self, conn: sqlite3.Connection, strategy_id: str, subject: str, client: str, at: str,
     ) -> None:
         conn.row_factory = sqlite3.Row
-        lock = conn.execute(
-            "SELECT reason FROM strategy_locks WHERE strategy_id=?", (strategy_id,),
+        row = conn.execute(
+            "SELECT * FROM strategy_research WHERE strategy_id=?", (strategy_id,),
         ).fetchone()
-        if lock is not None:
-            reason = str(lock["reason"] or "").strip()
+        if row is None:
+            return
+        if row["locked_at"] is not None:
+            reason = str(row["lock_reason"] or "").strip()
             raise BacktestJobError(
                 "STRATEGY_LOCKED",
                 f"策略已被人工锁定（原因：{reason or '未填写'}），禁止发起新的 MCP 研究；请联系管理员在面板解锁",
             )
-        row = conn.execute(
-            "SELECT * FROM strategy_research_leases WHERE strategy_id=?", (strategy_id,),
-        ).fetchone()
-        if row is None:
-            return
-        lease = dict(row)
+        lease = self._lease_view(row)
         if not self._lease_active(lease, at):
             return
         if lease["subject"] == subject and lease["client"] == client:
@@ -499,6 +521,21 @@ class BacktestJobStore:
         )
 
     @staticmethod
+    def _lease_view(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        data = dict(row)
+        return {
+            "state": data.get("lease_state"),
+            "subject": data.get("lease_subject"),
+            "client": data.get("client"),
+            "acquired_at": data.get("acquired_at"),
+            "last_active_at": data.get("last_active_at"),
+            "expires_at": data.get("expires_at"),
+            "last_job_id": data.get("last_job_id"),
+            "released_at": data.get("released_at"),
+            "release_reason": data.get("release_reason"),
+        }
+
+    @staticmethod
     def _write_strategy_lease(
         conn: sqlite3.Connection, strategy_id: str, subject: str, client: str,
         at: str, job_id: str,
@@ -506,29 +543,27 @@ class BacktestJobStore:
         conn.row_factory = sqlite3.Row
         expires = (datetime.fromisoformat(at) + timedelta(minutes=RESEARCH_LEASE_MINUTES)).isoformat()
         row = conn.execute(
-            "SELECT * FROM strategy_research_leases WHERE strategy_id=?", (strategy_id,),
+            "SELECT * FROM strategy_research WHERE strategy_id=?", (strategy_id,),
         ).fetchone()
         if row is not None:
-            lease = dict(row)
-        else:
-            lease = None
-        if (lease is not None and lease["state"] == "active" and lease["expires_at"] > at
-                and lease["subject"] == subject and lease["client"] == client):
-            conn.execute(
-                "UPDATE strategy_research_leases SET last_active_at=?, expires_at=?, last_job_id=? "
-                "WHERE strategy_id=?",
-                (at, expires, job_id, strategy_id),
-            )
-            return
+            lease = BacktestJobStore._lease_view(row)
+            if (lease["state"] == "active" and str(lease["expires_at"] or "") > at
+                    and lease["subject"] == subject and lease["client"] == client):
+                conn.execute(
+                    "UPDATE strategy_research SET last_active_at=?, expires_at=?, last_job_id=? "
+                    "WHERE strategy_id=?",
+                    (at, expires, job_id, strategy_id),
+                )
+                return
         conn.execute(
-            "INSERT INTO strategy_research_leases (strategy_id, subject, client, state, acquired_at, "
+            "INSERT INTO strategy_research (strategy_id, lease_subject, client, lease_state, acquired_at, "
             "last_active_at, expires_at, last_job_id, released_at, release_reason) "
-            "VALUES (?,?,?,?,?,?,?,?,NULL,NULL) "
-            "ON CONFLICT(strategy_id) DO UPDATE SET subject=excluded.subject, client=excluded.client, "
-            "state='active', acquired_at=excluded.acquired_at, last_active_at=excluded.last_active_at, "
-            "expires_at=excluded.expires_at, last_job_id=excluded.last_job_id, released_at=NULL, "
-            "release_reason=NULL",
-            (strategy_id, subject, client, "active", at, at, expires, job_id),
+            "VALUES (?,?,?,'active',?,?,?,?,NULL,NULL) "
+            "ON CONFLICT(strategy_id) DO UPDATE SET lease_subject=excluded.lease_subject, "
+            "client=excluded.client, lease_state='active', acquired_at=excluded.acquired_at, "
+            "last_active_at=excluded.last_active_at, expires_at=excluded.expires_at, "
+            "last_job_id=excluded.last_job_id, released_at=NULL, release_reason=NULL",
+            (strategy_id, subject, client, at, at, expires, job_id),
         )
 
     def touch_strategy_lease(self, strategy_id: str, subject: str, client: str) -> bool:
@@ -537,18 +572,16 @@ class BacktestJobStore:
         expires = (datetime.now(UTC) + timedelta(minutes=RESEARCH_LEASE_MINUTES)).isoformat()
         with self.connection() as conn:
             conn.row_factory = sqlite3.Row
-            conn.row_factory = sqlite3.Row
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT * FROM strategy_research_leases WHERE strategy_id=?", (strategy_id,),
+                "SELECT * FROM strategy_research WHERE strategy_id=?", (strategy_id,),
             ).fetchone()
             if row is not None:
-                lease = dict(row)
+                lease = self._lease_view(row)
                 if (self._lease_active(lease, at) and lease["subject"] == subject
                         and lease["client"] == client):
                     conn.execute(
-                        "UPDATE strategy_research_leases SET last_active_at=?, expires_at=? "
-                        "WHERE strategy_id=?",
+                        "UPDATE strategy_research SET last_active_at=?, expires_at=? WHERE strategy_id=?",
                         (at, expires, strategy_id),
                     )
                     conn.commit()
@@ -563,15 +596,15 @@ class BacktestJobStore:
             conn.row_factory = sqlite3.Row
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT * FROM strategy_research_leases WHERE strategy_id=?", (strategy_id,),
+                "SELECT * FROM strategy_research WHERE strategy_id=?", (strategy_id,),
             ).fetchone()
-            if row is None:
+            if row is None or row["lease_state"] is None:
                 conn.rollback()
                 return {"released": False, "holder_client": None, "holder_state": None, "expires_at": None}
-            lease = dict(row)
+            lease = self._lease_view(row)
             if self._lease_active(lease, at) and lease["subject"] == subject and lease["client"] == client:
                 conn.execute(
-                    "UPDATE strategy_research_leases SET state='released', released_at=?, "
+                    "UPDATE strategy_research SET lease_state='released', released_at=?, "
                     "release_reason='released' WHERE strategy_id=?",
                     (at, strategy_id),
                 )
@@ -591,12 +624,13 @@ class BacktestJobStore:
         with self.connection() as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
-                "SELECT * FROM strategy_locks WHERE strategy_id=?", (strategy_id,),
+                "SELECT * FROM strategy_research WHERE strategy_id=? AND locked_at IS NOT NULL",
+                (strategy_id,),
             ).fetchone()
         if row is None:
             return None
-        return {"strategy_id": row["strategy_id"], "reason": row["reason"],
-                "locked_by": row["locked_by"], "locked_at": row["created_at"]}
+        return {"strategy_id": row["strategy_id"], "reason": row["lock_reason"],
+                "locked_by": row["locked_by"], "locked_at": row["locked_at"]}
 
     def lock_strategy(self, strategy_id: str, *, reason: str, locked_by: str) -> dict[str, Any]:
         at = now()
@@ -604,22 +638,24 @@ class BacktestJobStore:
             conn.row_factory = sqlite3.Row
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
-                "SELECT * FROM strategy_locks WHERE strategy_id=?", (strategy_id,),
+                "SELECT * FROM strategy_research WHERE strategy_id=?", (strategy_id,),
             ).fetchone()
-            if existing is not None:
+            if existing is not None and existing["locked_at"] is not None:
                 conn.rollback()
                 raise BacktestJobError(
                     "ALREADY_LOCKED",
-                    f"策略已处于人工锁定状态（原因：{existing['reason'] or '未填写'}）",
+                    f"策略已处于人工锁定状态（原因：{existing['lock_reason'] or '未填写'}）",
                 )
             conn.execute(
-                "INSERT INTO strategy_locks (strategy_id, reason, locked_by, created_at) VALUES (?,?,?,?)",
+                "INSERT INTO strategy_research (strategy_id, lock_reason, locked_by, locked_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(strategy_id) DO UPDATE SET lock_reason=excluded.lock_reason, "
+                "locked_by=excluded.locked_by, locked_at=excluded.locked_at",
                 (strategy_id, reason, locked_by, at),
             )
             # 人工锁优先级最高：立即让当前研究租约失效，不取消已提交任务。
             conn.execute(
-                "UPDATE strategy_research_leases SET state='released', released_at=?, "
-                "release_reason='manual_lock' WHERE strategy_id=? AND state='active'",
+                "UPDATE strategy_research SET lease_state='released', released_at=?, "
+                "release_reason='manual_lock' WHERE strategy_id=? AND lease_state='active'",
                 (at, strategy_id),
             )
             conn.commit()
@@ -628,7 +664,15 @@ class BacktestJobStore:
     def unlock_strategy(self, strategy_id: str) -> bool:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            cursor = conn.execute("DELETE FROM strategy_locks WHERE strategy_id=?", (strategy_id,))
+            cursor = conn.execute(
+                "UPDATE strategy_research SET lock_reason='', locked_by='', locked_at=NULL "
+                "WHERE strategy_id=? AND locked_at IS NOT NULL",
+                (strategy_id,),
+            )
+            conn.execute(
+                "DELETE FROM strategy_research WHERE strategy_id=? AND lease_state IS NULL",
+                (strategy_id,),
+            )
             conn.commit()
         return cursor.rowcount > 0
 
@@ -661,11 +705,8 @@ class BacktestJobStore:
         at = now()
         with self.connection() as conn:
             conn.row_factory = sqlite3.Row
-            lock_row = conn.execute(
-                "SELECT * FROM strategy_locks WHERE strategy_id=?", (strategy_id,),
-            ).fetchone()
-            lease_row = conn.execute(
-                "SELECT * FROM strategy_research_leases WHERE strategy_id=?", (strategy_id,),
+            row = conn.execute(
+                "SELECT * FROM strategy_research WHERE strategy_id=?", (strategy_id,),
             ).fetchone()
             active_row = conn.execute(
                 "SELECT id, state, config, metrics, created_at, finished_at FROM jobs "
@@ -679,37 +720,38 @@ class BacktestJobStore:
                 "ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 (MCP_RESEARCH_KIND, strategy_id),
             ).fetchone()
-        lock = {"locked": lock_row is not None}
-        if lock_row is not None:
-            lock.update({"reason": lock_row["reason"], "locked_by": lock_row["locked_by"],
-                         "locked_at": lock_row["created_at"]})
+        locked = row is not None and row["locked_at"] is not None
+        lock = {"locked": locked}
+        if locked:
+            lock.update({"reason": row["lock_reason"], "locked_by": row["locked_by"],
+                         "locked_at": row["locked_at"]})
         lease: dict[str, Any] | None = None
         lease_state = "none"
-        if lease_row is not None:
-            row = dict(lease_row)
-            if row["state"] == "active":
-                lease_state = "active" if row["expires_at"] > at else "expired"
+        if row is not None and row["lease_state"] is not None:
+            view = self._lease_view(row)
+            if view["state"] == "active":
+                lease_state = "active" if view["expires_at"] > at else "expired"
             else:
                 lease_state = "released"
             remaining = 0
             if lease_state == "active":
-                remaining = max(0, int((datetime.fromisoformat(row["expires_at"])
+                remaining = max(0, int((datetime.fromisoformat(view["expires_at"])
                                         - datetime.fromisoformat(at)).total_seconds()))
             lease = {
                 "state": lease_state,
-                "subject": row["subject"],
-                "client": row["client"],
-                "acquired_at": row["acquired_at"],
-                "last_active_at": row["last_active_at"],
-                "expires_at": row["expires_at"],
+                "subject": view["subject"],
+                "client": view["client"],
+                "acquired_at": view["acquired_at"],
+                "last_active_at": view["last_active_at"],
+                "expires_at": view["expires_at"],
                 "remaining_seconds": remaining,
-                "last_job_id": row["last_job_id"],
-                "released_at": row["released_at"],
-                "release_reason": row["release_reason"],
+                "last_job_id": view["last_job_id"],
+                "released_at": view["released_at"],
+                "release_reason": view["release_reason"],
             }
         active_job = self._job_brief(active_row) if active_row is not None else None
         latest_job = self._job_brief(latest_row, with_metrics=True) if latest_row is not None else None
-        if lock_row is not None:
+        if locked:
             state = "locked"
         elif lease_state == "active":
             if active_job is not None:
@@ -742,23 +784,21 @@ class BacktestJobStore:
         with self.connection() as conn:
             conn.row_factory = sqlite3.Row
             for row in conn.execute(
-                f"SELECT strategy_id, reason FROM strategy_locks WHERE strategy_id IN ({marks})", ids,
+                f"SELECT * FROM strategy_research WHERE strategy_id IN ({marks})", ids,
             ):
                 entry = result.get(row["strategy_id"])
-                if entry is not None:
-                    entry.update({"state": "locked", "locked": True, "lock_reason": row["reason"]})
-            for row in conn.execute(
-                f"SELECT * FROM strategy_research_leases WHERE strategy_id IN ({marks})", ids,
-            ):
-                if not self._lease_active(dict(row), at):
+                if entry is None:
                     continue
-                entry = result[row["strategy_id"]]
-                if entry["locked"]:
+                if row["locked_at"] is not None:
+                    entry.update({"state": "locked", "locked": True, "lock_reason": row["lock_reason"]})
+                    continue
+                lease = self._lease_view(row)
+                if not self._lease_active(lease, at):
                     continue
                 entry.update({
-                    "client": row["client"],
-                    "expires_at": row["expires_at"],
-                    "last_active_at": row["last_active_at"],
+                    "client": lease["client"],
+                    "expires_at": lease["expires_at"],
+                    "last_active_at": lease["last_active_at"],
                     "state": "studying",
                 })
             for row in conn.execute(
@@ -870,16 +910,6 @@ class BacktestJobStore:
                 "SELECT * FROM jobs WHERE request_key=?", (request_key,)
             ).fetchone()
         return self._row_to_dict(row) if row else None
-
-    @staticmethod
-    def _research_key_expired(conn: sqlite3.Connection, request_key: str) -> bool:
-        return conn.execute(
-            "SELECT 1 FROM expired_research_keys WHERE request_key=?", (request_key,),
-        ).fetchone() is not None
-
-    def research_key_expired(self, request_key: str) -> bool:
-        with self.connection() as conn:
-            return self._research_key_expired(conn, request_key)
 
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self.connection() as conn:
@@ -1197,10 +1227,7 @@ class BacktestJobStore:
             if not self._request_cancel(data):
                 return False
             self._update(conn, data)
-            conn.execute(
-                "INSERT INTO research_cancel_audit (job_id, actor, subject, created_at) VALUES (?, ?, ?, ?)",
-                (job_id, actor, data["config"]["subject"], now()),
-            )
+            logger.info("research job %s cancelled by %s (subject=%s)", job_id, actor, data["config"]["subject"])
             conn.commit()
             return True
 
@@ -1220,7 +1247,11 @@ class BacktestJobStore:
                     "UPDATE jobs SET state='interrupted', error=?, finished_at=? WHERE id=?",
                     ("服务重启, 任务被中断, 可重新运行", now(), job_id),
                 )
-                conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (job_id,))
+                conn.execute(
+                    "UPDATE jobs SET research_window=NULL, research_window_revealed=0 "
+                    "WHERE id=? AND research_window_revealed=0",
+                    (job_id,),
+                )
                 count += 1
             conn.commit()
         return count
@@ -1260,7 +1291,6 @@ class BacktestJobStore:
     def delete(self, job_id: str) -> bool:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (job_id,))
             cur = conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
             deleted = cur.rowcount > 0
             conn.commit()
@@ -1289,11 +1319,6 @@ class BacktestJobStore:
             excess = [r[0] for r in rows[self.max_jobs:]]
             remove = set(old) | set(excess)
             for job_id in remove:
-                conn.execute(
-                    "INSERT OR IGNORE INTO expired_research_keys SELECT request_key FROM jobs WHERE id=? AND kind=?",
-                    (job_id, AGENT_RESEARCH_KIND),
-                )
-                conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (job_id,))
                 conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
             conn.commit()
         for job_id in remove:
@@ -1632,9 +1657,18 @@ class BacktestJobStore:
             )
             if job["kind"] == AGENT_RESEARCH_KIND:
                 if state == "succeeded" and result_path:
-                    conn.execute("UPDATE research_factor_windows SET revealed=1 WHERE job_id=?", (job_id,))
+                    conn.execute("UPDATE jobs SET research_window_revealed=1 WHERE id=?", (job_id,))
+                    row = conn.execute(
+                        "SELECT json_extract(config,'$.subject'), research_window FROM jobs WHERE id=?", (job_id,)
+                    ).fetchone()
+                    if row is not None:
+                        self._save_revealed_window(row[0], job_id, row[1])
                 elif state not in ACTIVE:
-                    conn.execute("DELETE FROM research_factor_windows WHERE job_id=? AND revealed=0", (job_id,))
+                    conn.execute(
+                        "UPDATE jobs SET research_window=NULL, research_window_revealed=0 "
+                        "WHERE id=? AND research_window_revealed=0",
+                        (job_id,),
+                    )
             conn.commit()
             updated = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return self._row_to_dict(updated)

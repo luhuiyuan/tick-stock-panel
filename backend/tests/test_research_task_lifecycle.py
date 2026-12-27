@@ -134,7 +134,6 @@ def test_archive_cleanup_preserves_idempotency_and_does_not_remove_active_resear
     assert store.get(finished["id"]) is None
     assert store.get(active["id"])["state"] == "queued"
     store = BacktestJobStore(tmp_path, max_jobs=1)
-    with pytest.raises(BacktestJobError) as expired:
-        submit(store, "retired")
-    assert expired.value.code == "RESEARCH_TASK_EXPIRED"
+    again = submit(store, "retired")
+    assert again["state"] == "queued" and again["id"] != finished["id"]
     assert submit(store, "retired", subject="agent-b")["state"] == "queued"

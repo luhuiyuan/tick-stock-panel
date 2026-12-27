@@ -23,10 +23,6 @@ STRATEGY_DEFAULT_DAYS = 365 * 3
 class PerformanceStrategyJobs:
     def __init__(self, store: BacktestJobStore):
         self.store = store
-        with store.connection() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS performance_strategy_checks (
-                sequence INTEGER PRIMARY KEY, job_id TEXT UNIQUE, baseline TEXT NOT NULL,
-                reason TEXT)""")
 
     @staticmethod
     def request_key(sequence: int, baseline: str) -> str:
@@ -47,13 +43,11 @@ class PerformanceStrategyJobs:
         """Bound automatic checks; a correction rechecks the same window and retains the old report."""
         PerformanceCatalog(self.store).reconcile(objects, kind="strategy")
         with self.store.connection() as db:
-            rows = db.execute("""SELECT v.sequence,c.object_id,v.fingerprint,p.job_id,j.config,
-                j.data_revisions,p.baseline,j.state
-                FROM performance_current c JOIN performance_versions v ON v.sequence=c.sequence
-                LEFT JOIN performance_strategy_checks p ON p.sequence=v.sequence
-                LEFT JOIN jobs j ON j.id=p.job_id
-                WHERE c.kind='strategy' AND v.daily=1 AND NOT EXISTS (
-                    SELECT 1 FROM performance_formal_checks f WHERE f.sequence=v.sequence)
+            rows = db.execute("""SELECT v.sequence,v.object_id,v.fingerprint,v.check_job_id,j.config,
+                j.data_revisions,v.check_baseline,j.state
+                FROM performance_versions v
+                LEFT JOIN jobs j ON j.id=v.check_job_id
+                WHERE v.kind='strategy' AND v.is_current=1 AND v.daily=1 AND v.formal_job_id IS NULL
                 ORDER BY (j.id IS NOT NULL),v.sequence DESC""").fetchall()
             active = db.execute("""SELECT COUNT(*) FROM jobs WHERE request_key LIKE ?
                 AND state IN ('queued','running','cancelling')""", (STRATEGY_ASSESSMENT_KEY_PREFIX + "%",)).fetchone()[0]
@@ -112,11 +106,9 @@ class PerformanceStrategyJobs:
             job = self.store.create(request_key=self.request_key(sequence, baseline), kind="strategy",
                                     config=config, data_revisions=job_revisions)
             with self.store.connection() as db:
-                db.execute("""INSERT INTO performance_strategy_checks(sequence,job_id,baseline,reason)
-                    VALUES (?,?,?,?) ON CONFLICT(sequence) DO UPDATE SET
-                    job_id=excluded.job_id,baseline=excluded.baseline,reason=excluded.reason
-                    WHERE performance_strategy_checks.job_id IS ?""",
-                    (sequence, job["id"], baseline, notice, prior_job))
+                db.execute("""UPDATE performance_versions SET check_job_id=?,check_baseline=?,check_reason=?
+                    WHERE sequence=? AND check_job_id IS ?""",
+                    (job["id"], baseline, notice, sequence, prior_job))
             dispatched += 1
         return dispatched
 
@@ -147,7 +139,7 @@ class PerformanceStrategyJobs:
             verify_initial_check_dependencies(self.store.root.parent, formal)
         revision_payload = {} if formal is not None else dict(data_revisions)
         with self.store.connection() as db:
-            linked = db.execute("SELECT job_id FROM performance_strategy_checks WHERE sequence=?", (sequence,)).fetchone()
+            linked = db.execute("SELECT check_job_id FROM performance_versions WHERE sequence=?", (sequence,)).fetchone()
         if linked is None or linked[0] != job_id:
             raise ValueError("该初检已被更新的任务替代")
         if revision_payload != (job.get("data_revisions") or {}):
@@ -166,7 +158,8 @@ class PerformanceStrategyJobs:
             kind="strategy", config=payload, data_revisions=revision_payload,
         )
         with self.store.connection() as db:
-            db.execute("UPDATE performance_strategy_checks SET job_id=?,baseline=?,reason=? WHERE sequence=? AND job_id=?",
+            db.execute("UPDATE performance_versions SET check_job_id=?,check_baseline=?,check_reason=? "
+                       "WHERE sequence=? AND check_job_id=?",
                        (retried["id"], baseline, FORMAL_NOTICE if formal else STRATEGY_ASSESSMENT_NOTICE, sequence, job_id))
         return {"job_id": retried["id"], "status": retried["state"], "reused": False}
 
@@ -179,11 +172,10 @@ class PerformanceStrategyJobs:
         from app.backtest.worker import encode_backtest_config
 
         with self.store.connection() as db:
-            row = db.execute("""SELECT v.sequence,v.fingerprint,p.job_id,j.config,j.state
-                FROM performance_current c JOIN performance_versions v ON v.sequence=c.sequence
-                LEFT JOIN performance_strategy_checks p ON p.sequence=v.sequence
-                LEFT JOIN jobs j ON j.id=p.job_id
-                WHERE c.kind='strategy' AND c.object_id=?""", (object_id,)).fetchone()
+            row = db.execute("""SELECT v.sequence,v.fingerprint,v.check_job_id,j.config,j.state
+                FROM performance_versions v
+                LEFT JOIN jobs j ON j.id=v.check_job_id
+                WHERE v.kind='strategy' AND v.object_id=? AND v.is_current=1""", (object_id,)).fetchone()
         if row is None:
             raise ResearchConflictError("该策略没有当前计算版本")
         sequence, fingerprint, prior_job, prior_config, state = row
@@ -216,18 +208,16 @@ class PerformanceStrategyJobs:
             kind="strategy", config=config, data_revisions=revisions,
         )
         with self.store.connection() as db:
-            db.execute("""INSERT INTO performance_strategy_checks(sequence,job_id,baseline,reason)
-                VALUES (?,?,?,?) ON CONFLICT(sequence) DO UPDATE SET
-                job_id=excluded.job_id,baseline=excluded.baseline,reason=excluded.reason""",
-                (sequence, job["id"], baseline,
-                 FORMAL_NOTICE if FORMAL_INPUT in config else STRATEGY_ASSESSMENT_NOTICE))
+            db.execute("""UPDATE performance_versions
+                SET check_job_id=?,check_baseline=?,check_reason=? WHERE sequence=?""",
+                (job["id"], baseline,
+                 FORMAL_NOTICE if FORMAL_INPUT in config else STRATEGY_ASSESSMENT_NOTICE, sequence))
         return {"job_id": job["id"], "status": job["state"], "reused": False}
 
     def _current_sequence_for_version(self, sequence: int) -> int | None:
         with self.store.connection() as db:
             row = db.execute(
-                "SELECT c.sequence FROM performance_current c JOIN performance_versions v "
-                "ON v.kind=c.kind AND v.object_id=c.object_id WHERE v.sequence=? AND c.kind='strategy'",
+                "SELECT sequence FROM performance_versions WHERE sequence=? AND kind='strategy' AND is_current=1",
                 (sequence,),
             ).fetchone()
         return int(row[0]) if row else None
@@ -239,9 +229,10 @@ class PerformanceStrategyJobs:
 
     def _record_no_data(self, sequence: int) -> None:
         with self.store.connection() as db:
-            db.execute("""INSERT INTO performance_strategy_checks(sequence,job_id,baseline,reason)
-                VALUES (?,NULL,'local:strategy:no-daily-data','没有可用的本机日线数据，暂未运行策略初检。')
-                ON CONFLICT(sequence) DO NOTHING""", (sequence,))
+            db.execute("""UPDATE performance_versions
+                SET check_job_id=NULL,check_baseline='local:strategy:no-daily-data',
+                    check_reason='没有可用的本机日线数据，暂未运行策略初检。'
+                WHERE sequence=? AND check_job_id IS NULL AND check_baseline IS NULL""", (sequence,))
 
 
 def strategy_assessment_sequence(request_key: str) -> int | None:
@@ -257,11 +248,10 @@ def strategy_assessment_sequence(request_key: str) -> int | None:
 def _sequence_is_current(store: BacktestJobStore, sequence: int) -> bool:
     with store.connection() as db:
         row = db.execute(
-            "SELECT sequence FROM performance_current WHERE kind='strategy' AND object_id=("
-            "SELECT object_id FROM performance_versions WHERE sequence=?)",
+            "SELECT 1 FROM performance_versions WHERE sequence=? AND kind='strategy' AND is_current=1",
             (sequence,),
         ).fetchone()
-    return bool(row and int(row[0]) == sequence)
+    return row is not None
 
 
 def strategy_version_fingerprint(data_dir: Path, sequence: int) -> str | None:

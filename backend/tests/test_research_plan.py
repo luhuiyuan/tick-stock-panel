@@ -97,11 +97,10 @@ def test_expired_submit_replay_does_not_resolve_again(tmp_path):
     store.create(request_key="legacy", kind="strategy", config={})
     assert store.cleanup() == 1
     before = len(calls)
-    with pytest.raises(BacktestJobError) as error:
-        admission.submit(subject="agent", plan_id=plan_id, idempotency_key="once")
-    assert error.value.code == "RESEARCH_TASK_EXPIRED"
-    assert len(calls) == before
-    assert store.pending_count() == 1
+    again = admission.submit(subject="agent", plan_id=plan_id, idempotency_key="once")
+    assert again["state"] == "queued" and again["id"] != job["id"]
+    assert len(calls) == before + 1
+    assert store.pending_count() == 2
 
 
 def test_execution_payload_is_private_persisted_and_checked(tmp_path):

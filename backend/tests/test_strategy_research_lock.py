@@ -76,7 +76,7 @@ def test_lease_requires_client_and_expires(tmp_path):
     expired = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
     with store.connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute("UPDATE strategy_research_leases SET expires_at=? WHERE strategy_id=?",
+        conn.execute("UPDATE strategy_research SET expires_at=? WHERE strategy_id=?",
                      (expired, "demo_strategy"))
         conn.commit()
     state = store.strategy_research_state("demo_strategy")

@@ -81,12 +81,12 @@ def prepare_local_strategy_plans(store: BacktestJobStore, baseline: FrozenSignal
     queue = PerformanceQueue(store)
     version, locked = baseline.snapshot()
     with store.connection() as db:
-        rows = db.execute('''SELECT c.sequence,j.config FROM performance_current c
-            JOIN jobs j ON j.request_key=? || c.sequence AND j.state='succeeded'
-            WHERE c.kind='signal' AND json_extract(j.config,'$.baseline_version')=?
+        rows = db.execute('''SELECT v.sequence,j.config FROM performance_versions v
+            JOIN jobs j ON j.request_key=? || v.sequence AND j.state='succeeded'
+            WHERE v.kind='signal' AND v.is_current=1 AND json_extract(j.config,'$.baseline_version')=?
             AND json_extract(j.metrics,'$.outcome')='ok'
             AND json_extract(j.metrics,'$.primary.mean')>0
-            ORDER BY c.object_id LIMIT 8''', (SIGNAL_KEY_PREFIX + 'signal_assessment:', version)).fetchall()
+            ORDER BY v.object_id LIMIT 8''', (SIGNAL_KEY_PREFIX + 'signal_assessment:', version)).fetchall()
     inputs, signals = [], {}
     for sequence, config_raw in rows:
         signal = json.loads(config_raw)['signal']

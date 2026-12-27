@@ -97,12 +97,17 @@ class SignalJobs:
         entries = [entry for entry in objects if entry[0] == "signal"]
         present = {entry[1] for entry in entries}
         PerformanceCatalog(self.store)
+        from app.services import preferences
+
+        preferences.set_performance_signal_baseline(version)
         with self.store.connection() as db:
             db.execute('BEGIN IMMEDIATE')
-            db.execute('INSERT OR REPLACE INTO performance_signal_baseline VALUES (1,?)', (version,))
-            obsolete = [(row[0],) for row in db.execute("SELECT object_id FROM performance_current WHERE kind='signal'")
-                        if row[0] not in present]
-            db.executemany("DELETE FROM performance_current WHERE kind='signal' AND object_id=?", obsolete)
+            obsolete = [row[0] for row in db.execute(
+                "SELECT object_id FROM performance_versions WHERE kind='signal' AND is_current=1")
+                if row[0] not in present]
+            for object_id in obsolete:
+                db.execute("UPDATE performance_versions SET is_current=0 "
+                           "WHERE kind='signal' AND object_id=? AND is_current=1", (object_id,))
             pending = []
             for entry in entries:
                 sequence = PerformanceCatalog._record(db, entry, None)
@@ -137,11 +142,13 @@ class SignalJobs:
             raise ResearchConflictError('该信号已停用，未运行初检')
         version, locked = baseline.snapshot()
         PerformanceCatalog(self.store)
+        from app.services import preferences
+
+        preferences.set_performance_signal_baseline(version)
         with self.store.connection() as db:
             db.execute('BEGIN IMMEDIATE')
-            db.execute('INSERT OR REPLACE INTO performance_signal_baseline VALUES (1,?)', (version,))
             sequence = PerformanceCatalog._record(db, entry, None)
-            prior = db.execute('SELECT job_id FROM performance_signal_checks WHERE sequence=?', (sequence,)).fetchone()
+            prior = db.execute('SELECT check_job_id FROM performance_versions WHERE sequence=?', (sequence,)).fetchone()
             if prior is not None:
                 state = db.execute('SELECT state FROM jobs WHERE id=?', (prior[0],)).fetchone()
                 if state is not None and state[0] in ('queued', 'running', 'cancelling'):
@@ -157,9 +164,8 @@ class SignalJobs:
                 (job_id, f"{signal_key('signal_assessment', sequence)}:manual:{uuid4().hex[:12]}",
                  'signal_assessment', json.dumps(config, allow_nan=False, ensure_ascii=False), now(),
                  dispatch_for_job('signal_assessment', config)))
-            db.execute('''INSERT INTO performance_signal_checks(sequence,job_id,baseline,reason)
-                VALUES (?,?,?,NULL) ON CONFLICT(sequence) DO UPDATE SET
-                job_id=excluded.job_id,baseline=excluded.baseline''', (sequence, job_id, version))
+            db.execute('UPDATE performance_versions SET check_job_id=?,check_baseline=?,check_reason=NULL '
+                       'WHERE sequence=?', (job_id, version, sequence))
             db.commit()
         return {'job_id': job_id, 'status': 'queued', 'reused': False}
 
@@ -179,23 +185,19 @@ class SignalJobs:
     def retry(self, job_id: str) -> dict:
         with self.store.connection() as db:
             db.execute('BEGIN IMMEDIATE')
-            db.execute("""CREATE TABLE IF NOT EXISTS performance_signal_retries (
-                job_id TEXT NOT NULL, attempt INTEGER NOT NULL, state TEXT NOT NULL,
-                error TEXT, PRIMARY KEY(job_id,attempt))""")
-            job = db.execute('SELECT kind,state,result_path,error FROM jobs WHERE id=?', (job_id,)).fetchone()
+            job = db.execute('SELECT kind,state,result_path,error,retry_count FROM jobs WHERE id=?', (job_id,)).fetchone()
             if (not job or job[0] not in SIGNAL_JOB_KINDS or job[1] not in {'failed', 'cancelled', 'interrupted'}
                     or job[2]):
                 raise ResearchConflictError('只有未发布结果的失败、取消或中断任务可以重跑')
-            attempt = db.execute('SELECT COUNT(*)+1 FROM performance_signal_retries WHERE job_id=?', (job_id,)).fetchone()[0]
+            attempt = int(job[4] or 0) + 1
             if attempt >= MAX_ATTEMPTS:
                 raise ResearchConflictError('已达到任务重跑上限')
-            db.execute('INSERT INTO performance_signal_retries VALUES (?,?,?,?)', (job_id, attempt, job[1], job[3]))
             from app.services.remote_dispatch import dispatch_for_job
 
             db.execute("""UPDATE jobs SET state='queued',progress='[]',started_at=NULL,finished_at=NULL,
                 error=NULL,duration_ms=NULL,dispatch=?,worker_id=NULL,worker_lease_until=NULL,
-                worker_heartbeat_at=NULL,worker_data_revision=NULL WHERE id=?""",
-                (dispatch_for_job(), job_id))
+                worker_heartbeat_at=NULL,worker_data_revision=NULL,retry_count=? WHERE id=?""",
+                (dispatch_for_job(), attempt, job_id))
             db.commit()
         return {'job_id': job_id, 'status': 'queued', 'reused': True}
 
@@ -218,8 +220,7 @@ class SignalJobs:
                     if live is None:
                         live = {entry[1]: entry for entry in collect_signals(self.store.root.parent)}
                     source = db.execute('''SELECT j.config,j.metrics,v.fingerprint FROM jobs j
-                        JOIN performance_current c ON c.sequence=? AND c.kind='signal'
-                        JOIN performance_versions v ON v.sequence=c.sequence
+                        JOIN performance_versions v ON v.sequence=? AND v.kind='signal' AND v.is_current=1
                         WHERE j.request_key=? AND j.state='succeeded' ''',
                                         (sequence, signal_key('signal_assessment', sequence))).fetchone()
                     if not source:

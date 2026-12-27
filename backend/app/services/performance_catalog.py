@@ -4,10 +4,13 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.services.backtest_job_store import SIGNAL_KEY_PREFIX, BacktestJobStore, now
+from app.services.backtest_job_store import (
+    SIGNAL_KEY_PREFIX, STRATEGY_METRIC_KEYS, BacktestJobStore, config_window, now,
+)
 from app.strategy import config, custom_signals
 
 BASELINE_GAP = "未接入可核验的历史股票资格与冻结基准，未运行标准初检。"
@@ -109,24 +112,15 @@ class PerformanceCatalog:
     def __init__(self, store: BacktestJobStore):
         self.store = store
         with store.connection() as db:
+            # 版本目录、当前版本指针、初检指针合为一张表。
             db.execute("""CREATE TABLE IF NOT EXISTS performance_versions (
                 sequence INTEGER PRIMARY KEY, kind TEXT NOT NULL, object_id TEXT NOT NULL,
-                fingerprint TEXT NOT NULL, created_at TEXT NOT NULL, daily INTEGER NOT NULL)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS performance_current (
-                kind TEXT NOT NULL, object_id TEXT NOT NULL, sequence INTEGER NOT NULL,
-                name TEXT NOT NULL, PRIMARY KEY(kind, object_id))""")
-            db.execute("""CREATE TABLE IF NOT EXISTS performance_formal_checks (
-                sequence INTEGER PRIMARY KEY, job_id TEXT NOT NULL UNIQUE, baseline TEXT NOT NULL)""")
-
-            db.execute("""CREATE TABLE IF NOT EXISTS performance_signal_baseline (
-                singleton INTEGER PRIMARY KEY CHECK(singleton=1), version TEXT NOT NULL)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS performance_strategy_checks (
-                sequence INTEGER PRIMARY KEY, job_id TEXT UNIQUE, baseline TEXT NOT NULL,
-                reason TEXT)""")
-            # 手动初检任务按版本记指针; 自动初检仍由标准 request_key 关联。
-            db.execute("""CREATE TABLE IF NOT EXISTS performance_signal_checks (
-                sequence INTEGER PRIMARY KEY, job_id TEXT UNIQUE, baseline TEXT NOT NULL,
-                reason TEXT)""")
+                name TEXT NOT NULL, fingerprint TEXT NOT NULL, created_at TEXT NOT NULL,
+                daily INTEGER NOT NULL, is_current INTEGER NOT NULL DEFAULT 0,
+                formal_job_id TEXT, formal_baseline TEXT,
+                check_job_id TEXT, check_baseline TEXT, check_reason TEXT)""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS idx_performance_current
+                ON performance_versions(kind, object_id) WHERE is_current=1""")
 
     @staticmethod
     def signal_fingerprint(entry, baseline: str) -> str:
@@ -135,18 +129,34 @@ class PerformanceCatalog:
     @staticmethod
     def _record(db, entry, stamp: str | None) -> int:
         kind, key, name, daily, payload = entry
-        active = db.execute('SELECT version FROM performance_signal_baseline WHERE singleton=1').fetchone() if kind == 'signal' and daily else None
+        from app.services import preferences
+
+        active = None
+        if kind == 'signal' and daily:
+            version = preferences.get_performance_signal_baseline()
+            active = (version,) if version else None
         digest = PerformanceCatalog.signal_fingerprint(entry, active[0]) if active else _digest([daily, payload])
-        current = db.execute("""SELECT c.sequence,v.fingerprint FROM performance_current c
-            JOIN performance_versions v ON v.sequence=c.sequence WHERE c.kind=? AND c.object_id=?""",
-                             (kind, key)).fetchone()
-        sequence = current[0] if current and current[1] == digest else db.execute(
-            """INSERT INTO performance_versions (kind,object_id,fingerprint,created_at,daily)
-               VALUES (?,?,?,?,?)""", (kind, key, digest, stamp or now(), int(daily)),
+        current = db.execute(
+            "SELECT sequence, fingerprint FROM performance_versions "
+            "WHERE kind=? AND object_id=? AND is_current=1", (kind, key),
+        ).fetchone()
+        if current is not None and current[1] == digest:
+            sequence = current[0]
+            db.execute(
+                "UPDATE performance_versions SET name=? WHERE sequence=? AND name<>?",
+                (name, sequence, name),
+            )
+            return sequence
+        if current is not None:
+            db.execute(
+                "UPDATE performance_versions SET is_current=0 WHERE kind=? AND object_id=? AND is_current=1",
+                (kind, key),
+            )
+        sequence = db.execute(
+            """INSERT INTO performance_versions
+               (kind,object_id,name,fingerprint,created_at,daily,is_current)
+               VALUES (?,?,?,?,?,?,1)""", (kind, key, name, digest, stamp or now(), int(daily)),
         ).lastrowid
-        db.execute("""INSERT INTO performance_current VALUES (?,?,?,?)
-            ON CONFLICT(kind,object_id) DO UPDATE SET sequence=excluded.sequence,name=excluded.name
-            WHERE sequence<>excluded.sequence OR name<>excluded.name""", (kind, key, sequence, name))
         return sequence
 
     def bind_formal(self, db, data_dir, engine, strategy_id, job_id, baseline, stamp):
@@ -155,20 +165,24 @@ class PerformanceCatalog:
         if entry is None:
             raise ValueError("无法登记正式策略计算版本")
         sequence = self._record(db, entry, stamp)
-        db.execute("INSERT INTO performance_formal_checks VALUES (?,?,?)", (sequence, job_id, baseline))
+        db.execute(
+            "UPDATE performance_versions SET formal_job_id=?, formal_baseline=? WHERE sequence=?",
+            (job_id, baseline, sequence),
+        )
 
     def reconcile(self, objects, *, kind: str | None = None) -> None:
         entries = [entry for entry in objects if kind is None or entry[0] == kind]
-        now = datetime.now(UTC).isoformat()
+        now_stamp = datetime.now(UTC).isoformat()
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            present = {(kind, key) for kind, key, *_ in entries}
-            query = "SELECT kind, object_id FROM performance_current"
-            current = db.execute(query) if kind is None else db.execute(query + " WHERE kind=?", (kind,))
-            obsolete = [tuple(row) for row in current if tuple(row) not in present]
-            db.executemany("DELETE FROM performance_current WHERE kind=? AND object_id=?", obsolete)
+            present = {(kind_, key) for kind_, key, *_ in entries}
+            query = "SELECT sequence, kind, object_id FROM performance_versions WHERE is_current=1"
+            current = db.execute(query) if kind is None else db.execute(query + " AND kind=?", (kind,))
+            obsolete = [sequence for sequence, kind_, key in current if (kind_, key) not in present]
+            for sequence in obsolete:
+                db.execute("UPDATE performance_versions SET is_current=0 WHERE sequence=?", (sequence,))
             for entry in entries:
-                self._record(db, entry, now)
+                self._record(db, entry, now_stamp)
             db.commit()
 
     @staticmethod
@@ -191,7 +205,7 @@ class PerformanceCatalog:
         if state == "succeeded" and not metrics:
             status = "insufficient_data"
         return {"kind": kind, "id": key, "name": name, "version": str(sequence),
-                "fingerprint": digest, "created_at": created, "current": sequence == current,
+                "fingerprint": digest, "created_at": created, "current": bool(current),
                 "timeframe": "daily" if daily else "minute", "baseline_version": baseline,
                 "research_only": bool(baseline and baseline.startswith("local:")),
                 "assessment_status": status, "assessment_job_id": job,
@@ -204,35 +218,93 @@ class PerformanceCatalog:
                 ) if job else (
                     strategy_reason or (BASELINE_GAP if daily else "分钟对象不自动初检。")),
                 "research_status": scan_state or "not_started", "scan_job_id": scan,
-                "can_scan": bool(sequence == current and not scan and summary.get('can_scan')),
+                "can_scan": bool(current and not scan and summary.get('can_scan')),
                 "horizons": summary.get("horizons") if kind == "signal" else None,
                 "segments": summary.get("segments") if kind == "signal" else None,
                 "metrics": summary.get('primary') if kind == 'signal' else (summary or None)}
 
-    _EVIDENCE_JOIN = f"""LEFT JOIN performance_formal_checks f ON f.sequence=v.sequence
-        LEFT JOIN performance_strategy_checks p ON p.sequence=v.sequence
-        LEFT JOIN jobs pj ON pj.id=p.job_id
-        LEFT JOIN performance_signal_checks ps ON ps.sequence=v.sequence
-        LEFT JOIN jobs sj ON sj.id=ps.job_id
-        LEFT JOIN jobs j ON j.id=coalesce(f.job_id,ps.job_id)
-            OR (f.job_id IS NULL AND ps.job_id IS NULL
-                AND j.request_key='{SIGNAL_KEY_PREFIX}signal_assessment:' || v.sequence)
+    _EVIDENCE_JOIN = f"""LEFT JOIN jobs pj ON pj.id=coalesce(v.formal_job_id,v.check_job_id)
+        LEFT JOIN jobs j ON v.kind='signal' AND v.formal_job_id IS NULL AND v.check_job_id IS NULL
+            AND j.request_key='{SIGNAL_KEY_PREFIX}signal_assessment:' || v.sequence
         LEFT JOIN jobs s ON s.request_key='{SIGNAL_KEY_PREFIX}signal_scan:' || v.sequence"""
-    _FIELDS = ("v.*, c.name,c.sequence,coalesce(f.job_id,p.job_id,ps.job_id,j.id),"
-               "coalesce(f.baseline,p.baseline,ps.baseline,json_extract(j.config,'$.baseline_version')),"
-               "coalesce(pj.state,sj.state,j.state),coalesce(pj.metrics,sj.metrics,j.metrics),"
-               "coalesce(pj.error,sj.error,j.error),s.id,s.state,p.reason")
+    _FIELDS = ("v.sequence,v.kind,v.object_id,v.fingerprint,v.created_at,v.daily,v.name,v.is_current,"
+               "coalesce(v.formal_job_id,v.check_job_id,j.id),"
+               "coalesce(v.formal_baseline,v.check_baseline,json_extract(j.config,'$.baseline_version')),"
+               "coalesce(pj.state,j.state),coalesce(pj.metrics,j.metrics),coalesce(pj.error,j.error),"
+               "s.id,s.state,v.check_reason")
+
+    def _attach_latest_backtests(self, rows: list[dict]) -> None:
+        """初检未成功时，指标列回退展示最近一次默认参数的手动回测结果。"""
+        strategy_ids = sorted({row["id"] for row in rows if row["kind"] == "strategy"})
+        fallback: dict[str, dict] = {}
+        if strategy_ids:
+            marks = ",".join("?" * len(strategy_ids))
+            with self.store.connection() as db:
+                db.row_factory = sqlite3.Row
+                candidates = db.execute(
+                    f"""SELECT id, config, metrics, finished_at, created_at,
+                        json_extract(config,'$.strategy_id') AS strategy_id
+                        FROM jobs
+                        WHERE kind='strategy' AND state='succeeded' AND metrics IS NOT NULL
+                          AND substr(request_key, 1, 3) = 'bt_'
+                          AND json_extract(config,'$.strategy_id') IN ({marks})
+                          AND (json_extract(config,'$.params') IS NULL OR json_extract(config,'$.params')='{{}}')
+                          AND (json_extract(config,'$.overrides') IS NULL OR json_extract(config,'$.overrides')='{{}}')
+                        ORDER BY coalesce(finished_at, created_at) DESC, rowid DESC""",
+                    strategy_ids,
+                ).fetchall()
+            for candidate in candidates:
+                strategy_id = candidate["strategy_id"]
+                if strategy_id in fallback:
+                    continue
+                raw = candidate["metrics"]
+                metrics = json.loads(raw) if isinstance(raw, (str, bytes)) else (raw or {})
+                clean = {
+                    key: metrics[key] for key in STRATEGY_METRIC_KEYS
+                    if isinstance(metrics, dict) and isinstance(metrics.get(key), (int, float))
+                    and not isinstance(metrics.get(key), bool)
+                }
+                if not clean:
+                    continue
+                start, end = config_window(json.loads(candidate["config"]))
+                fallback[strategy_id] = {
+                    "job_id": candidate["id"], "metrics": clean,
+                    "start": start or None, "end": end or None,
+                    "finished_at": candidate["finished_at"] or candidate["created_at"],
+                }
+        for row in rows:
+            row["metrics_source"] = None
+            row["metrics_job_id"] = None
+            row["metrics_window"] = None
+            row["metrics_finished_at"] = None
+            if row["kind"] != "strategy":
+                continue
+            if row["assessment_status"] == "succeeded":
+                row["metrics_source"] = "assessment"
+                continue
+            entry = fallback.get(row["id"])
+            if entry is None:
+                continue
+            row["metrics"] = entry["metrics"]
+            row["metrics_source"] = "latest_backtest"
+            row["metrics_job_id"] = entry["job_id"]
+            row["metrics_window"] = {"start": entry["start"], "end": entry["end"]}
+            row["metrics_finished_at"] = entry["finished_at"]
 
     def list_current(self) -> list[dict]:
         with self.store.connection() as db:
             rows = db.execute(f"""SELECT {self._FIELDS} FROM performance_versions v
-                JOIN performance_current c ON c.sequence=v.sequence {self._EVIDENCE_JOIN}
+                {self._EVIDENCE_JOIN} WHERE v.is_current=1
                 ORDER BY v.created_at DESC, v.sequence DESC""")
-            return [self._present(row) for row in rows]
+            result = [self._present(row) for row in rows]
+        self._attach_latest_backtests(result)
+        return result
 
     def versions(self, kind: str, key: str) -> list[dict]:
         with self.store.connection() as db:
             rows = db.execute(f"""SELECT {self._FIELDS} FROM performance_versions v
-                JOIN performance_current c USING (kind,object_id) {self._EVIDENCE_JOIN}
-                WHERE v.kind=? AND v.object_id=? ORDER BY v.sequence DESC""", (kind, key))
-            return [self._present(row) for row in rows]
+                {self._EVIDENCE_JOIN} WHERE v.kind=? AND v.object_id=?
+                ORDER BY v.sequence DESC""", (kind, key))
+            result = [self._present(row) for row in rows]
+        self._attach_latest_backtests(result)
+        return result

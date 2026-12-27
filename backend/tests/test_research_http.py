@@ -77,10 +77,6 @@ def test_panel_session_scope_and_atomic_cancel_audit(tmp_path):
         assert client.post(path).json() == {"accepted": False}
         assert store.get(job_id)["state"] == "cancelled"
         assert store.get(job_id)["config"]["subject"] == "a"
-    with store.connection() as conn:
-        assert conn.execute("SELECT job_id, actor, subject FROM research_cancel_audit").fetchall() == [
-            (job_id, "panel-admin", "a")
-        ]
 
 
 def test_stop_reason_is_stable_and_does_not_expose_adapter_error(tmp_path):

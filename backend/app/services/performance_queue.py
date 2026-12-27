@@ -52,18 +52,14 @@ class PerformanceQueue:
     def __init__(self, store: BacktestJobStore):
         self.store = store
         with store.connection() as db:
+            # 研究计划、候选复核、批准入库与重试次数合并为一行一计划。
             db.execute("""CREATE TABLE IF NOT EXISTS performance_plans (
-                id TEXT PRIMARY KEY, payload TEXT NOT NULL, job_id TEXT UNIQUE,
-                created_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS performance_candidates (
-                plan_id TEXT PRIMARY KEY, state TEXT NOT NULL, evidence TEXT NOT NULL,
-                reviewed_at TEXT, submitted_at TEXT NOT NULL, previous_state TEXT)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS performance_approvals (
-                plan_id TEXT PRIMARY KEY, strategy_id TEXT NOT NULL, job_id TEXT NOT NULL UNIQUE,
-                source_path TEXT NOT NULL, source_digest TEXT NOT NULL)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS performance_attempts (
-                plan_id TEXT NOT NULL, attempt INTEGER NOT NULL, event TEXT NOT NULL,
-                time TEXT NOT NULL, error TEXT, PRIMARY KEY(plan_id,attempt,event))""")
+                id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL,
+                job_id TEXT UNIQUE, attempts INTEGER NOT NULL DEFAULT 0,
+                state TEXT, evidence TEXT, reviewed_at TEXT, submitted_at TEXT, previous_state TEXT,
+                screening_error TEXT, screening_at TEXT,
+                approved_strategy_id TEXT, approved_job_id TEXT UNIQUE,
+                approved_source_path TEXT, approved_source_digest TEXT)""")
 
     def register(self, config: dict, *, baseline: str, versions: dict[str, str], template: str,
                  batch: str, dependencies: dict[str, str], rules: SelectionRules | None = None,
@@ -104,15 +100,8 @@ class PerformanceQueue:
     def list(self) -> list[dict]:
         with self.store.connection() as db:
             rows = db.execute("""SELECT p.id,p.payload,p.job_id,j.state,p.created_at,p.attempts,j.error,
-                    CASE WHEN (SELECT a.event FROM performance_attempts a WHERE a.plan_id=p.id
-                     AND a.event IN ('screened','screening_failed') ORDER BY a.attempt DESC,a.time DESC LIMIT 1)='screening_failed'
-                     THEN (SELECT a.error FROM performance_attempts a WHERE a.plan_id=p.id
-                     AND a.event='screening_failed' ORDER BY a.attempt DESC,a.time DESC LIMIT 1) END,
-                    (SELECT a.time FROM performance_attempts a WHERE a.plan_id=p.id
-                     AND a.event IN ('screened','screening_failed') ORDER BY a.attempt DESC,a.time DESC LIMIT 1),
-                    c.evidence
+                    p.screening_error,p.screening_at,p.evidence
                 FROM performance_plans p LEFT JOIN jobs j ON p.job_id=j.id
-                LEFT JOIN performance_candidates c ON c.plan_id=p.id
                 ORDER BY p.created_at DESC,p.id LIMIT 100""")
             plans = [self._summary(*row) for row in rows]
             self._attach_comparisons(db, plans)
@@ -149,17 +138,14 @@ class PerformanceQueue:
                     SUM(CASE WHEN j.state='failed' THEN 1 ELSE 0 END),
                     SUM(CASE WHEN j.state='interrupted' THEN 1 ELSE 0 END),
                     SUM(CASE WHEN j.state='cancelled' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN c.state='pending' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN c.state='research_only' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN c.state='not_retained' THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN c.state IN ('approved','rejected','archived') THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN (SELECT a.event FROM performance_attempts a WHERE a.plan_id=p.id
-                        AND a.event IN ('screened','screening_failed')
-                        ORDER BY a.attempt DESC,a.time DESC LIMIT 1)='screening_failed' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN p.state='pending' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN p.state='research_only' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN p.state='not_retained' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN p.state IN ('approved','rejected','archived') THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN p.screening_error IS NOT NULL THEN 1 ELSE 0 END),
                     MAX(CASE WHEN j.error IS NOT NULL THEN j.error END)
                 FROM performance_plans p
                 LEFT JOIN jobs j ON j.id=p.job_id
-                LEFT JOIN performance_candidates c ON c.plan_id=p.id
                 GROUP BY batch,baseline,template
                 ORDER BY MAX(p.created_at) DESC LIMIT ?""", (limit,)).fetchall()
         keys = ("batch", "baseline", "template", "created_at", "updated_at", "plans_total",
@@ -212,7 +198,6 @@ class PerformanceQueue:
                         json.dumps(plan_config, ensure_ascii=False), stamp,
                         dispatch_for_job("strategy", plan_config)))
                     db.execute("UPDATE performance_plans SET job_id=?, attempts=1 WHERE id=?", (job_id, key))
-                    db.execute("INSERT INTO performance_attempts VALUES (?,1,'queued',?,NULL)", (key, stamp))
                 jobs.append({"id": key, "job_id": job_id,
                              "status": db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()[0]})
             db.commit()
@@ -228,75 +213,50 @@ class PerformanceQueue:
     def retry(self, job_id: str) -> dict:
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("""SELECT p.id,p.attempts,j.state,j.error,j.finished_at,j.result_path FROM performance_plans p
-                JOIN jobs j ON p.job_id=j.id WHERE p.job_id=?""", (job_id,)).fetchone()
+            row = db.execute("""SELECT p.id,p.attempts,j.state,j.error,j.finished_at,j.result_path,j.retry_count
+                FROM performance_plans p JOIN jobs j ON p.job_id=j.id WHERE p.job_id=?""", (job_id,)).fetchone()
             formal = row is None
             if formal:
-                row = db.execute("""SELECT 'formal:' || a.plan_id,
-                    (SELECT COUNT(*) FROM performance_attempts
-                     WHERE plan_id='formal:' || a.plan_id AND event='queued'),
-                    j.state,j.error,j.finished_at,j.result_path FROM performance_approvals a
-                    JOIN jobs j ON j.id=a.job_id WHERE j.id=?""", (job_id,)).fetchone()
+                row = db.execute("""SELECT p.id,p.attempts,j.state,j.error,j.finished_at,j.result_path,j.retry_count
+                    FROM performance_plans p JOIN jobs j ON j.id=p.approved_job_id WHERE j.id=?""", (job_id,)).fetchone()
             if row is None or row[2] not in {"failed", "interrupted", "cancelled"} or row[5]:
                 raise ResearchConflictError("只有未发布结果的失败、取消或中断研究可以重跑")
-            key, attempt, state, error, finished, _ = row
+            key, attempts, state, error, finished, _, retries = row
+            attempt = int(retries or 0) + 1
             if attempt >= MAX_ATTEMPTS:
                 raise ResearchConflictError("已达到研究重跑上限")
-            stamp = now()
-            db.execute("INSERT OR REPLACE INTO performance_attempts VALUES (?,?,?,?,?)",
-                       (key, attempt, state, finished or stamp, error))
-            db.execute("INSERT INTO performance_attempts VALUES (?,?,'queued',?,NULL)", (key, attempt + 1, stamp))
             if not formal:
-                db.execute("UPDATE performance_plans SET attempts=? WHERE id=?", (attempt + 1, key))
+                db.execute("UPDATE performance_plans SET attempts=? WHERE id=?", (int(attempts or 1) + 1, key))
             from app.services.remote_dispatch import dispatch_for_job
 
             db.execute("""UPDATE jobs SET state='queued',progress='[]',started_at=NULL,
                 finished_at=NULL,error=NULL,duration_ms=NULL,dispatch=?,
                 worker_id=NULL,worker_lease_until=NULL,worker_heartbeat_at=NULL,
-                worker_data_revision=NULL WHERE id=?""",
-                (dispatch_for_job("strategy"), job_id))
+                worker_data_revision=NULL,retry_count=? WHERE id=?""",
+                (dispatch_for_job("strategy"), attempt, job_id))
             db.commit()
         return {"job_id": job_id, "status": "queued", "reused": True}
 
 
     def record_terminal_outcome(self, job_id: str) -> None:
-        """Persist the terminal state of a strategy research attempt."""
-        with self.store.connection() as db:
-            row = db.execute("""SELECT p.id,p.attempts,j.state,j.finished_at,j.error
-                FROM performance_plans p JOIN jobs j ON j.id=p.job_id WHERE j.id=?""", (job_id,)).fetchone()
-            if row is None or row[2] not in {"succeeded", "failed", "interrupted", "cancelled"}:
-                return
-            plan_id, attempt, state, finished_at, error = row
-            db.execute("INSERT OR REPLACE INTO performance_attempts VALUES (?,?,?,?,?)",
-                       (plan_id, attempt, state, finished_at or now(), error))
+        """终态直接由 jobs 呈现；这里保留调用入口，不再单独记尝试流水。"""
+        return None
 
     def record_screening_failure(self, job_id: str, error: Exception) -> None:
         with self.store.connection() as db:
-            row = db.execute("SELECT id,attempts FROM performance_plans WHERE job_id=?", (job_id,)).fetchone()
-            if row is None:
-                return
-            plan_id, attempt = row
-            db.execute("INSERT OR REPLACE INTO performance_attempts VALUES (?,?, 'screening_failed', ?,?)",
-                       (plan_id, max(1, int(attempt or 0)), now(), str(error)))
+            db.execute("UPDATE performance_plans SET screening_error=?, screening_at=? WHERE job_id=?",
+                       (str(error), now(), job_id))
 
     def reconcile_terminal_outcomes(self) -> int:
-        """Backfill attempt events for jobs marked terminal during startup recovery."""
-        with self.store.connection() as db:
-            rows = db.execute("""SELECT p.id,p.attempts,j.state,j.finished_at,j.error
-                FROM performance_plans p JOIN jobs j ON j.id=p.job_id
-                WHERE j.state IN ('succeeded','failed','interrupted','cancelled')""").fetchall()
-            for plan_id, attempt, state, finished_at, error in rows:
-                db.execute("INSERT OR REPLACE INTO performance_attempts VALUES (?,?,?,?,?)",
-                           (plan_id, attempt, state, finished_at or now(), error))
-        return len(rows)
+        """旧版尝试流水已合并为计划字段，无需回填。"""
+        return 0
 
     def reconcile_screening(self) -> int:
         """Retry idempotent candidate screening for completed research jobs after restart."""
         with self.store.connection() as db:
             job_ids = [row[0] for row in db.execute("""SELECT j.id FROM jobs j
                 JOIN performance_plans p ON p.job_id=j.id
-                LEFT JOIN performance_candidates c ON c.plan_id=p.id
-                WHERE j.state='succeeded' AND c.plan_id IS NULL
+                WHERE j.state='succeeded' AND p.state IS NULL
                 AND json_type(p.payload,'$.rules')='object'
                 ORDER BY j.finished_at,j.id""")]
         recovered = 0
@@ -317,8 +277,8 @@ class PerformanceQueue:
         locked = self.locked_for_job(job_id)
         with self.store.connection() as db:
             rows = db.execute("""SELECT p.id,p.payload,p.job_id FROM performance_plans p
-                JOIN jobs j ON j.id=p.job_id LEFT JOIN performance_candidates c ON c.plan_id=p.id
-                WHERE c.plan_id IS NULL AND j.state='succeeded'
+                JOIN jobs j ON j.id=p.job_id
+                WHERE p.state IS NULL AND j.state='succeeded'
                 AND json_extract(p.payload,'$.batch')=? AND json_extract(p.payload,'$.baseline')=?""",
                 (locked["batch"], locked["baseline"])).fetchall()
             for key, payload, report_job in rows:
@@ -354,14 +314,13 @@ class PerformanceQueue:
                                                 signal_count=len(signals), rules=SelectionRules(**plan["rules"]))
                     state = "research_only" if "local_inputs" in plan else ("pending" if result["status"] == "passed" else "not_retained")
                     stamp = now()
-                    db.execute("INSERT OR IGNORE INTO performance_candidates VALUES (?,?,?,NULL,?,NULL)",
-                               (key, state, json.dumps(result, ensure_ascii=False), stamp))
-                    if db.execute("SELECT 1 FROM performance_candidates WHERE plan_id=?", (key,)).fetchone():
-                        db.execute("INSERT OR REPLACE INTO performance_attempts VALUES (?,?, 'screened', ?,NULL)",
-                                   (key, self._plan_attempt(db, key), stamp))
+                    db.execute("""UPDATE performance_plans
+                        SET state=?, evidence=?, submitted_at=?, screening_error=NULL, screening_at=?
+                        WHERE id=? AND state IS NULL""",
+                        (state, json.dumps(result, ensure_ascii=False), stamp, stamp, key))
                 except Exception as exc:
-                    db.execute("INSERT OR REPLACE INTO performance_attempts VALUES (?,?, 'screening_failed', ?,?)",
-                               (key, self._plan_attempt(db, key), now(), str(exc)))
+                    db.execute("UPDATE performance_plans SET screening_error=?, screening_at=? WHERE id=?",
+                               (str(exc), now(), key))
                     raise
 
     @staticmethod
@@ -380,14 +339,12 @@ class PerformanceQueue:
         catalog = PerformanceCatalog(self.store)
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("""SELECT c.state,p.payload,p.job_id FROM performance_candidates c
-                JOIN performance_plans p ON p.id=c.plan_id WHERE c.plan_id=?""", (plan_id,)).fetchone()
+            row = db.execute("""SELECT p.state,p.payload,p.job_id,p.approved_strategy_id,p.approved_job_id
+                FROM performance_plans p WHERE p.id=? AND p.state IS NOT NULL""", (plan_id,)).fetchone()
             if row is None:
                 raise ResearchConflictError("候选不存在")
-            previous = db.execute("SELECT strategy_id,job_id FROM performance_approvals WHERE plan_id=?",
-                                  (plan_id,)).fetchone()
-            if previous:
-                return {"strategy_id": previous[0], "job_id": previous[1], "reused": True}
+            if row[3] is not None:
+                return {"strategy_id": row[3], "job_id": row[4], "reused": True}
             plan, research_job = json.loads(row[1]), row[2]
             if "local_inputs" in plan:
                 raise ResearchConflictError("现有数据研究结果不能批准入库")
@@ -442,22 +399,19 @@ class PerformanceQueue:
                        VALUES (?,?,'strategy','queued',?,?,?)""",
                        (job_id, FORMAL_KEY_PREFIX + plan_id, json.dumps(replay, ensure_ascii=False), stamp,
                         dispatch_for_job("strategy", replay)))
-            db.execute("INSERT INTO performance_attempts VALUES (?,1,'queued',?,NULL)",
-                       ("formal:" + plan_id, stamp))
-            db.execute("INSERT INTO performance_approvals VALUES (?,?,?,?,?)",
-                       (plan_id, strategy_id, job_id, path.relative_to(data_dir).as_posix(), dependency_digest(path)))
-            db.execute("UPDATE performance_candidates SET state='approved',reviewed_at=? WHERE plan_id=?",
-                       (stamp, plan_id))
+            db.execute("""UPDATE performance_plans SET approved_strategy_id=?,approved_job_id=?,
+                approved_source_path=?,approved_source_digest=?,state='approved',reviewed_at=? WHERE id=?""",
+                       (strategy_id, job_id, path.relative_to(data_dir).as_posix(), dependency_digest(path), stamp, plan_id))
             catalog.bind_formal(db, data_dir, engine, strategy_id, job_id, plan["baseline"], stamp)
             db.commit()
         return {"strategy_id": strategy_id, "job_id": job_id, "reused": False}
 
     def formal_for_job(self, job_id: str) -> dict:
         with self.store.connection() as db:
-            row = db.execute("""SELECT p.payload,a.strategy_id,a.source_path,a.source_digest,f.sequence
-                FROM performance_approvals a JOIN performance_plans p ON p.id=a.plan_id
-                JOIN performance_formal_checks f ON f.job_id=a.job_id WHERE a.job_id=?""",
-                             (job_id,)).fetchone()
+            row = db.execute("""SELECT p.payload,p.approved_strategy_id,p.approved_source_path,
+                p.approved_source_digest,v.sequence
+                FROM performance_plans p JOIN performance_versions v ON v.formal_job_id=p.approved_job_id
+                WHERE p.approved_job_id=?""", (job_id,)).fetchone()
         if row is None:
             raise ResearchConflictError("找不到锁定的正式策略初检输入")
         plan = json.loads(row[0])
@@ -467,10 +421,11 @@ class PerformanceQueue:
 
     def candidates(self) -> list[dict]:
         with self.store.connection() as db:
-            rows = db.execute("""SELECT c.plan_id,c.state,c.evidence,c.submitted_at,p.job_id,p.payload,a.strategy_id,a.job_id
-                FROM performance_candidates c JOIN performance_plans p ON p.id=c.plan_id
-                LEFT JOIN performance_approvals a ON a.plan_id=c.plan_id
-                WHERE c.state<>'not_retained' ORDER BY c.submitted_at ASC, c.plan_id LIMIT 100""")
+            rows = db.execute("""SELECT p.id,p.state,p.evidence,p.submitted_at,p.job_id,p.payload,
+                p.approved_strategy_id,p.approved_job_id
+                FROM performance_plans p
+                WHERE p.state IS NOT NULL AND p.state<>'not_retained'
+                ORDER BY p.submitted_at ASC, p.id LIMIT 100""")
             result = []
             for key, state, evidence, stamp, job, payload, strategy, formal_job in rows:
                 locked = json.loads(payload)
@@ -486,7 +441,7 @@ class PerformanceQueue:
     def review(self, plan_id: str, action: str) -> None:
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT state,previous_state FROM performance_candidates WHERE plan_id=?",
+            row = db.execute("SELECT state,previous_state FROM performance_plans WHERE id=? AND state IS NOT NULL",
                              (plan_id,)).fetchone()
             if row is None:
                 raise ResearchConflictError("候选不存在")
@@ -499,6 +454,6 @@ class PerformanceQueue:
                 next_state, previous = previous, None
             else:
                 raise ResearchConflictError("当前候选状态不允许该操作")
-            db.execute("UPDATE performance_candidates SET state=?,previous_state=?,reviewed_at=? WHERE plan_id=?",
+            db.execute("UPDATE performance_plans SET state=?,previous_state=?,reviewed_at=? WHERE id=?",
                        (next_state, previous, now(), plan_id))
             db.commit()

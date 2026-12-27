@@ -214,8 +214,6 @@ class ResearchPlanAdmission:
 
         def replay() -> dict[str, Any] | None:
             row = self.store.find_request(key)
-            if row is None and self.store.research_key_expired(key):
-                raise BacktestJobError("RESEARCH_TASK_EXPIRED", "该幂等键对应的研究任务已过保留期")
             if row is not None and (
                 row["kind"] != AGENT_RESEARCH_KIND or row["config"]["subject"] != subject
                 or row["config"]["request"].get("plan_id") != plan_id
