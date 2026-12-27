@@ -364,13 +364,81 @@ async def worker_upload_result(
 
 
 @worker_router.get("/tasks/mine")
-def worker_my_tasks(request: Request, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+def worker_my_tasks(
+    request: Request,
+    kind: str | None = None,
+    status: str | None = None,
+    strategy: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
     node = _worker(request)
     _require_ready(node, allow_disabled=True)
-    from app.api.backtest_jobs import _public_job
+    from app.api.backtest_jobs import JOB_STATUS_KEYS, _public_job, _strategy_names
+    from app.services.backtest_job_store import AGENT_RESEARCH_KIND
 
-    jobs, total = get_store().list_worker_tasks(node["id"], limit=limit, offset=offset)
-    return {"jobs": [_public_job(job, None) for job in jobs], "total": total}
+    store = get_store()
+    names = _strategy_names(request)
+    jobs, total = store.list_page(
+        kind=kind, status=status, strategy=strategy,
+        date_from=date_from, date_to=date_to,
+        limit=limit, offset=offset, names=names, worker_id=node["id"],
+    )
+    executors = store.worker_executors_for_jobs([j["id"] for j in jobs])
+    counts = store.job_status_counts(
+        kind=kind, strategy=strategy, date_from=date_from, date_to=date_to,
+        names=names, worker_id=node["id"],
+    )
+    stats = {state: int(counts.get(state, 0)) for state in JOB_STATUS_KEYS}
+    for state, count in counts.items():
+        if state not in stats:
+            stats[state] = int(count)
+    stats["total"] = sum(int(count) for count in counts.values())
+    from app.api.backtest_jobs import _executor_payload
+
+    return {
+        "jobs": [
+            _public_job(j, names, _executor_payload(j, executors.get(j["id"])))
+            for j in jobs
+            if j["kind"] != AGENT_RESEARCH_KIND
+        ],
+        "total": total,
+        "stats": stats,
+    }
+
+
+@worker_router.get("/tasks/{job_id}")
+def worker_task_detail(job_id: str, request: Request) -> dict[str, Any]:
+    node = _worker(request)
+    _require_ready(node, allow_disabled=True)
+    from app.api.backtest_jobs import _public_job, _strategy_names
+    from app.services.backtest_job_store import AGENT_RESEARCH_KIND
+
+    job = get_store().get(job_id)
+    if not job or job["kind"] == AGENT_RESEARCH_KIND or job.get("worker_id") != node["id"]:
+        raise HTTPException(404, "任务不存在")
+    return {**_public_job(job, _strategy_names(request)), "progress": job.get("progress") or []}
+
+
+@worker_router.get("/tasks/{job_id}/result")
+def worker_task_result(job_id: str, request: Request) -> Response:
+    node = _worker(request)
+    _require_ready(node, allow_disabled=True)
+    from app.services.backtest_job_store import AGENT_RESEARCH_KIND
+
+    store = get_store()
+    job = store.get(job_id)
+    if not job or job["kind"] == AGENT_RESEARCH_KIND or job.get("worker_id") != node["id"]:
+        raise HTTPException(404, "任务不存在")
+    if job["state"] != "succeeded":
+        raise HTTPException(409, f"任务尚未成功完成 (状态: {job['state']})")
+    result = store.read_result(job_id)
+    if result is None:
+        raise HTTPException(404, "结果存档不存在")
+    payload = json.dumps(result, ensure_ascii=False, default=str).encode("utf-8")
+    return Response(content=payload, media_type="application/json")
 
 
 # ── Cloud management API ───────────────────────────────────────────────
@@ -488,9 +556,8 @@ def put_runtime_state(body: RuntimeBody, request: Request) -> dict[str, Any]:
         raise HTTPException(400, str(exc)) from exc
 
 
-@local_tasks_router.get("/list")
-def local_worker_tasks(limit: int = 50, offset: int = 0) -> dict[str, Any]:
-    """Panel-authenticated proxy used by worker-mode backtest-tasks page."""
+def _worker_cloud_proxy(path: str, params: dict[str, Any] | None = None):
+    """Forward a read-only request to the cloud using this worker's credential."""
     import httpx
 
     cfg = get_runtime_config()
@@ -502,19 +569,44 @@ def local_worker_tasks(limit: int = 50, offset: int = 0) -> dict[str, Any]:
     except (OSError, json.JSONDecodeError):
         token = None
     if not token:
-        return {"jobs": [], "total": 0}
+        raise HTTPException(409, "worker 尚未注册到云端")
+    q = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
+    headers = {"Authorization": f"Bearer {token}", "X-Worker-Token": token}
+    if cfg.get("sharecode"):
+        q["sharecode"] = cfg["sharecode"]
+        q["worker_token"] = token
     try:
-        params: dict[str, Any] = {"limit": limit, "offset": offset}
-        headers = {"Authorization": f"Bearer {token}", "X-Worker-Token": token}
-        if cfg.get("sharecode"):
-            params["sharecode"] = cfg["sharecode"]
-            params["worker_token"] = token
         resp = httpx.get(
-            f"{cfg['cloud_url'].rstrip('/')}/api/workers/tasks/mine",
-            params=params,
-            headers=headers, timeout=15.0,
+            f"{cfg['cloud_url'].rstrip('/')}{path}",
+            params=q, headers=headers, timeout=30.0,
         )
-        resp.raise_for_status()
-        return resp.json()
     except Exception as exc:
         raise HTTPException(502, f"读取云端任务失败: {exc}") from exc
+    if resp.status_code >= 400:
+        try:
+            detail = resp.json().get("detail") or f"云端返回 {resp.status_code}"
+        except Exception:
+            detail = resp.text or f"云端返回 {resp.status_code}"
+        raise HTTPException(resp.status_code, str(detail))
+    content_type = resp.headers.get("content-type", "")
+    if path.startswith("/api/") and "json" not in content_type.lower():
+        raise HTTPException(
+            502,
+            "云端尚未升级或接口不可用，请先将云端 TSP 升级到同一版本并重启后重试（云端返回了非 JSON 响应）",
+        )
+    return resp
+
+
+def proxy_worker_cloud_get(path: str, params: dict[str, Any] | None = None) -> Response:
+    resp = _worker_cloud_proxy(path, params)
+    return Response(
+        content=resp.content,
+        media_type=resp.headers.get("content-type", "application/json"),
+    )
+
+
+@local_tasks_router.get("/list")
+def local_worker_tasks(limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    """Panel-authenticated proxy used by worker-mode backtest-tasks page."""
+    resp = _worker_cloud_proxy("/api/workers/tasks/mine", {"limit": limit, "offset": offset})
+    return resp.json()

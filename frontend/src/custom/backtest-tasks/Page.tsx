@@ -130,12 +130,6 @@ function parameterSummary(job: BacktestJobSummary): { text: string; title: strin
   return { text: parts.join(' · '), title: titleParts.join('\n') }
 }
 
-function fmtTime(value?: string | null): string {
-  if (!value) return '—'
-  const d = new Date(value)
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleString()
-}
-
 function fmtDuration(ms: number | null): string {
   if (ms == null) return '—'
   if (ms < 1000) return `${ms}ms`
@@ -145,88 +139,17 @@ function fmtDuration(ms: number | null): string {
 
 export function BacktestTasks() {
   const [params] = useSearchParams()
-  const [runtime, setRuntime] = useState<{ mode: 'cloud' | 'worker'; cloud_url: string; sharecode: string } | null>(null)
+  const [runtime, setRuntime] = useState<{ mode: 'cloud' | 'worker' } | null>(null)
   useEffect(() => {
     let alive = true
-    workerApi.runtime().then((r) => { if (alive) setRuntime({ mode: r.mode, cloud_url: r.cloud_url, sharecode: r.sharecode || '' }) }).catch(() => {
-      if (alive) setRuntime({ mode: 'cloud', cloud_url: '', sharecode: '' })
+    workerApi.runtime().then((r) => { if (alive) setRuntime({ mode: r.mode }) }).catch(() => {
+      if (alive) setRuntime({ mode: 'cloud' })
     })
     return () => { alive = false }
   }, [])
   if (params.get('view') === 'research') return <ResearchTasksView />
   if (!runtime) return <div className="py-12 text-center text-xs text-muted">加载中…</div>
-  if (runtime.mode === 'worker') return <WorkerTasksView cloudUrl={runtime.cloud_url} sharecode={runtime.sharecode} />
-  return <><Link className="inline-block px-3 pt-2 text-sm text-accent" to="/backtest-tasks?view=research">研究任务</Link><LegacyBacktestTasks /></>
-}
-
-function WorkerTasksView({ cloudUrl, sharecode }: { cloudUrl: string; sharecode: string }) {
-  const [status, setStatus] = useState('')
-  const [jobs, setJobs] = useState<BacktestJobSummary[]>([])
-  const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const data = await workerApi.localTasks(200, 0)
-      setJobs(data.jobs as BacktestJobSummary[])
-      setTotal(data.total)
-    } catch (err) {
-      setError(String(err))
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void load()
-    const timer = window.setInterval(() => { void load() }, 5000)
-    return () => window.clearInterval(timer)
-  }, [load])
-
-  const shown = status ? jobs.filter((j) => j.status === status) : jobs
-  return (
-    <>
-      <PageHeader title="本机领取的任务" subtitle="worker 模式只读视图；任务来自云端队列，结果与操作请到云端查看。" className="pl-14 md:pl-5" />
-      <div className="px-4 py-4 sm:px-8">
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <span className="rounded-full border border-accent/30 bg-accent/10 px-2 py-0.5 text-xs text-accent">仅策略回测</span>
-          <select aria-label="任务状态" value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-input border border-border bg-surface px-2 py-1.5 text-xs">
-            <option value="">全部状态</option>
-            {STATUS_ORDER.map((s) => <option key={s} value={s}>{JOB_STATUS_LABEL[s] ?? s}</option>)}
-          </select>
-          <button onClick={() => void load()} className="inline-flex items-center gap-1 rounded-btn border border-border px-2 py-1.5 text-xs text-secondary"><RefreshCw className={cn('size-3', loading && 'animate-spin')} />刷新</button>
-          <span className="text-xs text-muted">共 {total} 条</span>
-        </div>
-        {error && <div className="mb-3 rounded-btn border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{error}</div>}
-        <div className="overflow-x-auto rounded-card border border-border bg-surface">
-          <table className="w-full min-w-[900px] text-left text-xs">
-            <thead className="text-muted">
-              <tr className="border-b border-border">
-                <th className="px-3 py-2">任务</th><th className="px-3 py-2">状态</th><th className="px-3 py-2">策略 / 区间</th><th className="px-3 py-2">指标</th><th className="px-3 py-2">开始 / 结束</th><th className="px-3 py-2">错误</th><th className="px-3 py-2">结果</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((job) => (
-                <tr key={job.job_id} className="border-b border-border/50 align-top">
-                  <td className="px-3 py-2"><div className="font-medium text-foreground">{job.name || job.strategy_id || '策略回测'}</div><div className="font-mono text-muted">{job.job_id}</div></td>
-                  <td className="px-3 py-2"><StatusBadge status={job.status} />{job.progress_count > 0 && <div className="mt-1 text-muted">进度 {job.progress_count} 条</div>}</td>
-                  <td className="px-3 py-2"><div>{job.strategy_id || '—'}</div><div className="text-muted">{job.start || '—'} ~ {job.end || '—'}</div></td>
-                  <td className="max-w-[260px] px-3 py-2">{fmtMetric(job)}</td>
-                  <td className="px-3 py-2 text-muted"><div>{fmtTime(job.started_at)}</div><div>{fmtTime(job.finished_at)}</div></td>
-                  <td className="max-w-[220px] px-3 py-2 text-danger">{job.error || '—'}</td>
-                  <td className="px-3 py-2">{job.status === 'succeeded' && cloudUrl ? <a className="text-accent hover:underline" href={`${cloudUrl}/backtest?tab=strategy&job_id=${encodeURIComponent(job.job_id)}${sharecode ? `&sharecode=${encodeURIComponent(sharecode)}` : ''}`} target="_blank" rel="noreferrer">云端查看</a> : '—'}</td>
-                </tr>
-              ))}
-              {!shown.length && !loading && <tr><td colSpan={7} className="px-3 py-10 text-center text-muted">暂无本机领取的任务</td></tr>}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </>
-  )
+  return <><Link className="inline-block px-3 pt-2 text-sm text-accent" to="/backtest-tasks?view=research">研究任务</Link><LegacyBacktestTasks readOnly={runtime.mode === 'worker'} /></>
 }
 
 function statTone(status: string, active: boolean): string {
@@ -266,7 +189,7 @@ function ExecutorCell({ executor }: { executor?: BacktestExecutor | null }) {
   )
 }
 
-function LegacyBacktestTasks() {
+function LegacyBacktestTasks({ readOnly = false }: { readOnly?: boolean }) {
   const [kind, setKind] = useState<BacktestJobKind>('strategy')
   const [status, setStatus] = useState('')
   // 每个 tab 各自记住搜索词，切换 tab 只显示该 tab 的内容，不串味。
@@ -333,6 +256,7 @@ function LegacyBacktestTasks() {
   }, [total, pageSize, page])
 
   const act = async (jobId: string, action: 'cancel' | 'retry' | 'delete') => {
+    if (readOnly) return
     setBusy(jobId + action)
     setNotice(null)
     try {
@@ -350,7 +274,7 @@ function LegacyBacktestTasks() {
   const isActive = (j: BacktestJobSummary) => ['queued', 'running', 'cancelling'].includes(j.status)
   const canCancel = (j: BacktestJobSummary) => j.status === 'queued' || j.status === 'running'
   const canDelete = (j: BacktestJobSummary) => !isActive(j) && (!j.research || j.kind === 'mcp_research')
-  const selectableJobs = jobs.filter(j => canCancel(j) || canDelete(j))
+  const selectableJobs = readOnly ? [] : jobs.filter(j => canCancel(j) || canDelete(j))
   const selectedJobs = jobs.filter(j => selected.has(j.job_id))
   const cancelableCount = selectedJobs.filter(canCancel).length
   const deletableCount = selectedJobs.filter(canDelete).length
@@ -411,7 +335,7 @@ function LegacyBacktestTasks() {
     <div className="flex h-full min-h-0 flex-col bg-base">
       <PageHeader
         title="回测任务池"
-        subtitle="提交即返回，后台排队执行；结果落盘可随时回放"
+        subtitle={readOnly ? 'worker 模式只读视图；任务来自云端队列，结果可在本机查看；提交、取消、重跑、删除请在云端操作' : '提交即返回，后台排队执行；结果落盘可随时回放'}
         className="flex-wrap gap-y-2 px-3 lg:px-5"
         right={
           <button
@@ -496,7 +420,7 @@ function LegacyBacktestTasks() {
           })}
         </div>
 
-        {selected.size > 0 && (
+        {!readOnly && selected.size > 0 && (
           <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-btn border border-accent/30 bg-accent/5 px-3 py-2 text-xs">
             <span className="text-secondary">已选 <span className="font-semibold text-foreground">{selected.size}</span> 项</span>
             <button
@@ -551,15 +475,17 @@ function LegacyBacktestTasks() {
             <thead className="sticky top-0 z-10 border-b border-border bg-elevated text-left text-xs text-muted">
               <tr>
                 <th className="px-3 py-2 font-medium">
-                  <input
-                    ref={selectAllRef}
-                    type="checkbox"
-                    aria-label="选择当前页可选任务"
-                    checked={allSelected}
-                    disabled={!selectableJobs.length}
-                    onChange={toggleAll}
-                    className="size-3.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
-                  />
+                  {!readOnly && (
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      aria-label="选择当前页可选任务"
+                      checked={allSelected}
+                      disabled={!selectableJobs.length}
+                      onChange={toggleAll}
+                      className="size-3.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
+                    />
+                  )}
                 </th>
                 <th className="px-3 py-2 font-medium">任务</th>
                 <th className="px-3 py-2 font-medium">{isSignalKind ? '信号 / 区间' : '策略 / 区间'}</th>
@@ -583,14 +509,16 @@ function LegacyBacktestTasks() {
               {jobs.map(job => (
                 <tr key={job.job_id} className="border-b border-border/60 last:border-0 hover:bg-elevated/40">
                   <td className="px-3 py-2.5">
-                    <input
-                      type="checkbox"
-                      aria-label={`选择任务 ${job.job_id}`}
-                      checked={selected.has(job.job_id)}
-                      disabled={!canCancel(job) && !canDelete(job)}
-                      onChange={() => toggleOne(job.job_id)}
-                      className="size-3.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
-                    />
+                    {!readOnly && (
+                      <input
+                        type="checkbox"
+                        aria-label={`选择任务 ${job.job_id}`}
+                        checked={selected.has(job.job_id)}
+                        disabled={!canCancel(job) && !canDelete(job)}
+                        onChange={() => toggleOne(job.job_id)}
+                        className="size-3.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
+                      />
+                    )}
                   </td>
                   <td className="px-3 py-2.5">
                     <div className="font-mono text-xs text-accent">{job.job_id.slice(0, 10)}{job.formal_assessment ? " · 正式初检" : job.kind === 'mcp_research' ? " · MCP 发起" : job.research && " · 研究"}</div>
@@ -639,19 +567,19 @@ function LegacyBacktestTasks() {
                           查看结果 <ArrowUpRight className="size-3" />
                         </Link>
                       )}
-                      {isActive(job) && (
+                      {!readOnly && isActive(job) && (
                         <button disabled={busy === job.job_id + 'cancel'} onClick={() => void act(job.job_id, 'cancel')}
                           title="取消" className="inline-flex items-center gap-1 rounded-btn border border-border px-2 py-1 text-xs text-secondary hover:text-danger disabled:opacity-50">
                           <XCircle className="size-3" /> 取消
                         </button>
                       )}
-                      {!isActive(job) && (job.kind === 'mcp_research' || !job.research || !job.has_result) && (
+                      {!readOnly && !isActive(job) && (job.kind === 'mcp_research' || !job.research || !job.has_result) && (
                         <button disabled={busy === job.job_id + 'retry'} onClick={() => void act(job.job_id, 'retry')}
                           title="重跑" className="inline-flex items-center gap-1 rounded-btn border border-border px-2 py-1 text-xs text-secondary hover:text-accent disabled:opacity-50">
                           <RotateCcw className="size-3" /> 重跑
                         </button>
                       )}
-                      {(!job.research || job.kind === 'mcp_research') && <button disabled={busy === job.job_id + 'delete'} onClick={() => void act(job.job_id, 'delete')}
+                      {!readOnly && (!job.research || job.kind === 'mcp_research') && <button disabled={busy === job.job_id + 'delete'} onClick={() => void act(job.job_id, 'delete')}
                         title="删除" className="inline-flex items-center rounded-btn border border-border p-1 text-muted hover:text-danger disabled:opacity-50">
                         <Trash2 className="size-3" />
                       </button>}
@@ -694,7 +622,9 @@ function LegacyBacktestTasks() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 text-xs text-muted">
-          <Play className="size-3" /> 提示：点击「查看结果」会在回测页回放当时的完整结果快照；「重跑」用相同配置生成新任务。
+          <Play className="size-3" /> {readOnly
+            ? '提示：worker 模式只读；点击「查看结果」会在本机回放云端回传的结果快照。'
+            : '提示：点击「查看结果」会在回测页回放当时的完整结果快照；「重跑」用相同配置生成新任务。'}
         </div>
       </main>
     </div>

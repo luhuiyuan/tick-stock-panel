@@ -910,6 +910,12 @@ def list_jobs(
 ):
     if kind and kind not in (*KINDS, *SIGNAL_JOB_KINDS, MCP_RESEARCH_KIND):
         raise HTTPException(400, f"未知任务类型: {kind}")
+    from app.services.worker_runtime import is_worker_mode
+
+    if is_worker_mode():
+        from app.api.workers import proxy_worker_cloud_get
+
+        return proxy_worker_cloud_get("/api/workers/tasks/mine", dict(request.query_params))
     store = get_store()
     names = _strategy_names(request)
     jobs, total = store.list_page(kind=kind, status=status, strategy=strategy,
@@ -999,6 +1005,12 @@ def batch_delete_jobs(body: BatchJobActionRequest, request: Request):
 
 @router.get("/{job_id}")
 def get_job(job_id: str, request: Request):
+    from app.services.worker_runtime import is_worker_mode
+
+    if is_worker_mode():
+        from app.api.workers import proxy_worker_cloud_get
+
+        return proxy_worker_cloud_get(f"/api/workers/tasks/{job_id}")
     job = get_store().get(job_id)
     if not job or job["kind"] == AGENT_RESEARCH_KIND:
         raise HTTPException(404, "任务不存在")
@@ -1007,6 +1019,12 @@ def get_job(job_id: str, request: Request):
 
 @router.get("/{job_id}/result")
 def get_result(job_id: str, request: Request):
+    from app.services.worker_runtime import is_worker_mode
+
+    if is_worker_mode():
+        from app.api.workers import proxy_worker_cloud_get
+
+        return proxy_worker_cloud_get(f"/api/workers/tasks/{job_id}/result")
     store = get_store()
     job = store.get(job_id)
     if not job or job["kind"] == AGENT_RESEARCH_KIND:

@@ -978,10 +978,14 @@ class BacktestJobStore:
         research_subject: str | None = None,
         research_source: str | None = None,
         research_category: str | None = None,
+        worker_id: str | None = None,
     ) -> tuple[list[str], list[Any]]:
         """列表页与状态统计共用的 WHERE 条件（日期区间仍需按 config 在 Python 侧过滤）。"""
         clauses: list[str] = []
         params: list[Any] = []
+        if worker_id is not None:
+            clauses.append("worker_id=?")
+            params.append(worker_id)
         # 页面「策略回测」tab 与 MCP 研究回测同表展示（标注来源），其余场景默认隐藏
         # 研究任务；显式 kind=mcp_research 也允许查看。
         mcp_listed = kind in ("strategy", MCP_RESEARCH_KIND)
@@ -1023,10 +1027,11 @@ class BacktestJobStore:
         date_from: str | None = None,
         date_to: str | None = None,
         names: dict[str, str] | None = None,
+        worker_id: str | None = None,
     ) -> dict[str, int]:
         """按当前列表筛选范围（不含状态筛选）统计各状态任务数。"""
         clauses, params = self._build_job_filters(
-            kind=kind, strategy=strategy, names=names,
+            kind=kind, strategy=strategy, names=names, worker_id=worker_id,
         )
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         with self.connection() as conn:
@@ -1098,6 +1103,7 @@ class BacktestJobStore:
         research_subject: str | None = None,
         research_source: str | None = None,
         research_category: str | None = None,
+        worker_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """分页查询，返回 (当前页任务, 过滤后总数)。
 
@@ -1110,7 +1116,7 @@ class BacktestJobStore:
             kind=kind, status=status, strategy=strategy, names=names,
             include_agent_research=include_agent_research,
             research_subject=research_subject, research_source=research_source,
-            research_category=research_category,
+            research_category=research_category, worker_id=worker_id,
         )
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         with self.connection() as conn:

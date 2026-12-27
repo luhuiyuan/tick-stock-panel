@@ -184,6 +184,61 @@ def test_runtime_api_saves_sharecode(client, tmp_path):
     assert state["sharecode"] == "25GWSCIAGJ"
 
 
+def test_worker_local_proxy_forwards_filters(client, tmp_path, monkeypatch):
+    import httpx
+
+    worker_runtime.save_runtime_config(
+        mode="worker", cloud_url="https://a.app", sharecode="abc", data_dir=tmp_path,
+    )
+    creds = tmp_path / "worker" / "credentials.json"
+    creds.parent.mkdir(parents=True, exist_ok=True)
+    creds.write_text(json.dumps({"token": "tok"}), encoding="utf-8")
+    captured = {}
+
+    class FakeResp:
+        status_code = 200
+        content = b'{"jobs":[],"total":0}'
+        headers = {"content-type": "application/json"}
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        captured.update(url=url, params=params, headers=headers)
+        return FakeResp()
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    resp = workers_api.proxy_worker_cloud_get(
+        "/api/workers/tasks/mine",
+        {"limit": 20, "status": "succeeded", "empty": ""},
+    )
+    assert resp.status_code == 200
+    assert captured["url"] == "https://a.app/api/workers/tasks/mine"
+    assert captured["params"] == {
+        "limit": 20, "status": "succeeded", "sharecode": "abc", "worker_token": "tok",
+    }
+    assert captured["headers"]["Authorization"] == "Bearer tok"
+
+
+def test_worker_local_proxy_rejects_html_upstream(client, tmp_path, monkeypatch):
+    import httpx
+    from fastapi import HTTPException
+
+    worker_runtime.save_runtime_config(
+        mode="worker", cloud_url="https://a.app", sharecode="abc", data_dir=tmp_path,
+    )
+    creds = tmp_path / "worker" / "credentials.json"
+    creds.parent.mkdir(parents=True, exist_ok=True)
+    creds.write_text(json.dumps({"token": "tok"}), encoding="utf-8")
+    monkeypatch.setattr(
+        httpx, "get",
+        lambda *args, **kwargs: httpx.Response(
+            200, text="<html>old cloud</html>", headers={"content-type": "text/html"},
+        ),
+    )
+    with pytest.raises(HTTPException) as exc:
+        workers_api.proxy_worker_cloud_get("/api/workers/tasks/abc")
+    assert exc.value.status_code == 502
+    assert "云端尚未升级" in exc.value.detail
+
+
 def test_worker_http_flow(client, tmp_path):
     r = client.post("/api/workers/register", json={
         "name": "desktop", "app_version": "1", "protocol_version": "1", "platform": "linux",
@@ -230,6 +285,22 @@ def test_worker_http_flow(client, tmp_path):
     assert claim.json()["task"]["kind"] == "backtest"
     mine = client.get("/api/workers/tasks/mine", headers=headers).json()
     assert mine["total"] == 1 and mine["jobs"][0]["status"] == "succeeded"
+    assert mine["stats"]["succeeded"] == 1
+    filtered = client.get("/api/workers/tasks/mine?status=failed", headers=headers).json()
+    assert filtered["total"] == 0
+    detail = client.get(f"/api/workers/tasks/{job['id']}", headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["job_id"] == job["id"]
+    result = client.get(f"/api/workers/tasks/{job['id']}/result", headers=headers)
+    assert result.status_code == 200
+    assert result.json()["stats"]["sharpe"] == 1.1
+
+    # worker 只能读取自己领取过的任务
+    other = client.post("/api/workers/register", json={"name": "other"}).json()
+    client.post(f"/api/backtest-workers/nodes/{other['node_id']}/approve")
+    other_headers = {"Authorization": f"Bearer {other['token']}"}
+    assert client.get(f"/api/workers/tasks/{job['id']}", headers=other_headers).status_code == 404
+    assert client.get(f"/api/workers/tasks/{job['id']}/result", headers=other_headers).status_code == 404
 
 
 def test_worker_incremental_sync(client, tmp_path, monkeypatch):
