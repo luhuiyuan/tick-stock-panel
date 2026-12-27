@@ -154,9 +154,10 @@ def _bootstrap_storage_and_seeds(
 
     # Polars 缓存预热 — enriched 的重计算 (107万行 compute_indicators) 推后台,
     # instruments/index/ETF 仍同步 (毫秒级)。应用立即 ready, 指标算完后自动替换。
+    # worker 模式同样走后台预热：同步计算会超过桌面端 60 秒启动等待并误报启动超时。
     repo.refresh_cache(
-        background=not worker_mode,
-        warm_enriched=(not worker_mode) and settings.startup_heavy_warmup,
+        background=True,
+        warm_enriched=settings.startup_heavy_warmup,
     )
     return store, repo, seeded_signals
 
