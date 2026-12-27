@@ -271,7 +271,45 @@ def test_worker_definition_check_distinguishes_missing_and_changed(tmp_path, mon
     )
     assert verify_strategy_definition(tmp_path, _Engine({"demo"}), "demo", "fp-current") is None
     assert "缺少策略定义" in verify_strategy_definition(tmp_path, _Engine(set()), "demo", "fp-current")
-    assert "策略版本已变化" in verify_strategy_definition(tmp_path, _Engine({"demo"}), "demo", "fp-other")
+    changed = verify_strategy_definition(tmp_path, _Engine({"demo"}), "demo", "fp-other")
+    assert "策略版本已变化" in changed
+    assert "云端期望指纹 fp-other" in changed and "本机实际 fp-current" in changed
+
+
+def test_strategy_source_digest_is_stable_across_python_ast_versions(tmp_path):
+    """3.12+ 的 FunctionDef/ClassDef 多了 type_params，不能改变策略源码指纹。"""
+    import ast
+
+    from app.services.performance_catalog import _ast_dump, _source
+
+    path = tmp_path / "demo.py"
+    path.write_text(
+        "META = {'id': 'demo', 'name': 'Demo', 'description': 'x', 'tags': ['t']}\n\n"
+        "class Runner:\n"
+        "    def run(self, x):\n"
+        "        return x + 1\n\n"
+        "def helper(value):\n"
+        "    return value * 2\n",
+        encoding="utf-8",
+    )
+    # 与 CPython 3.11 的 ast.dump 口径锁定的固定值；3.12+ 也必须算出同一值。
+    assert _source(path) == "7ebc3b5b85971dd51d50e268abe8f301a0e331d83baeda818cc6c4bd2fa3fc25"
+
+    baseline = _ast_dump(ast.parse(path.read_bytes()))
+    bases = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    saved = {cls: cls._fields for cls in bases}
+    try:
+        # 模拟 Python 3.12：节点字段表新增 type_params，实例上默认空列表。
+        for cls in bases:
+            cls._fields = (*cls._fields, "type_params")
+        tree = ast.parse(path.read_bytes())
+        for node in ast.walk(tree):
+            if isinstance(node, bases):
+                node.type_params = []
+        assert _ast_dump(tree) == baseline
+    finally:
+        for cls, fields in saved.items():
+            cls._fields = fields
 
 
 def test_strategy_version_current_tracks_catalog_changes(tmp_path):

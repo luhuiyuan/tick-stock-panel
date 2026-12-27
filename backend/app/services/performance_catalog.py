@@ -22,6 +22,33 @@ def _digest(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
 
+def _ast_dump(node) -> str:
+    """跨 Python 版本稳定的 AST 序列化（与 3.11 的 ``ast.dump`` 输出一致）。
+
+    ``ast.dump`` 的输出随解释器版本变化：3.12 起 ``FunctionDef``/``AsyncFunctionDef``/
+    ``ClassDef`` 多了 ``type_params`` 字段（默认 ``[]``），同一份策略源码在云端(3.11)
+    与 worker(3.12+) 会算出不同指纹。这里手写与 3.11 等价的序列化并跳过 ``type_params``，
+    让指纹只取决于策略定义本身，而不取决于运行它的 Python 版本。
+    """
+    if isinstance(node, ast.AST):
+        cls = type(node)
+        parts = []
+        for name in node._fields:
+            if name == "type_params":  # 3.12+ 的语法字段，不参与定义指纹
+                continue
+            try:
+                value = getattr(node, name)
+            except AttributeError:
+                continue
+            if value is None and getattr(cls, name, ...) is None:
+                continue
+            parts.append(f"{name}={_ast_dump(value)}")
+        return f"{cls.__name__}({', '.join(parts)})"
+    if isinstance(node, list):
+        return "[" + ", ".join(_ast_dump(item) for item in node) + "]"
+    return repr(node)
+
+
 def _source(path: Path | None) -> str | None:
     if path is None:
         return None
@@ -33,7 +60,7 @@ def _source(path: Path | None) -> str | None:
                      if not (isinstance(k, ast.Constant) and k.value in _METADATA)]
             node.value.keys = [k for k, _ in pairs]
             node.value.values = [v for _, v in pairs]
-    return _digest(ast.dump(tree))
+    return _digest(_ast_dump(tree))
 
 
 def _collect_signals(data_dir):

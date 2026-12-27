@@ -283,7 +283,10 @@ def verify_strategy_definition(data_dir: Path, engine: Any, strategy_id: str, ex
     except ValueError as exc:
         return str(exc)
     if current != expected:
-        return "策略版本已变化，本次自动初检结果未绑定到当前版本。"
+        return (
+            "策略版本已变化，本次自动初检结果未绑定到当前版本。"
+            f"（云端期望指纹 {expected[:12]}，本机实际 {current[:12]}）"
+        )
     return None
 
 
