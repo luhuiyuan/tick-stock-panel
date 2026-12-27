@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from app.api.auth import require_management
@@ -211,6 +211,31 @@ def worker_data_file(rel: str, request: Request) -> FileResponse:
     if not target.is_relative_to(root) or not target.is_file():
         raise HTTPException(404, "文件不存在")
     return FileResponse(target, media_type="application/octet-stream", filename=target.name)
+
+
+@worker_router.get("/definitions/manifest")
+def worker_definition_manifest(request: Request) -> dict[str, Any]:
+    node = _worker(request)
+    _require_ready(node)
+    from app.services.worker_definition_sync import build_definition_manifest
+
+    return build_definition_manifest(settings.data_dir)
+
+
+@worker_router.get("/definitions/archive")
+def worker_definition_archive(request: Request) -> Response:
+    node = _worker(request)
+    _require_ready(node)
+    from app.services import config_backup
+    from app.services.worker_definition_sync import DEFINITION_CATEGORIES
+
+    try:
+        data, _ = config_backup.build_backup(
+            categories=DEFINITION_CATEGORIES, data_dir=Path(settings.data_dir),
+        )
+    except config_backup.ConfigBackupError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return Response(content=data, media_type="application/zip")
 
 
 @worker_router.post("/tasks/claim")

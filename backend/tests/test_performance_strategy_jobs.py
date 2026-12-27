@@ -254,6 +254,38 @@ def test_published_strategy_uses_original_rules_and_keeps_previous_report(tmp_pa
     assert store.read_result(local['id']) == {'stats': {}}
 
 
+def test_worker_definition_check_distinguishes_missing_and_changed(tmp_path, monkeypatch):
+    from app.services import performance_catalog
+    from app.services.performance_strategy_jobs import verify_strategy_definition
+
+    class _Engine:
+        def __init__(self, ids):
+            self.ids = ids
+
+        def has(self, strategy_id):
+            return strategy_id in self.ids
+
+    monkeypatch.setattr(
+        performance_catalog, "strategy_definition_version",
+        lambda data_dir, engine, strategy_id: "fp-current",
+    )
+    assert verify_strategy_definition(tmp_path, _Engine({"demo"}), "demo", "fp-current") is None
+    assert "缺少策略定义" in verify_strategy_definition(tmp_path, _Engine(set()), "demo", "fp-current")
+    assert "策略版本已变化" in verify_strategy_definition(tmp_path, _Engine({"demo"}), "demo", "fp-other")
+
+
+def test_strategy_version_current_tracks_catalog_changes(tmp_path):
+    from app.services.performance_strategy_jobs import strategy_version_is_current
+
+    store = BacktestJobStore(tmp_path)
+    catalog = PerformanceCatalog(store)
+    catalog.reconcile([_strategy(source="v1")], kind="strategy")
+    first = catalog.list_current()[0]
+    assert strategy_version_is_current(tmp_path, int(first["version"]))
+    catalog.reconcile([_strategy(source="v2")], kind="strategy")
+    assert not strategy_version_is_current(tmp_path, int(first["version"]))
+
+
 def test_formal_initial_check_rejects_changed_dependencies_before_worker(tmp_path, monkeypatch):
     from app.api import backtest_jobs
     from app.services.backtest_job_store import STRATEGY_ASSESSMENT_KEY_PREFIX

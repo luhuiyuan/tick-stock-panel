@@ -294,6 +294,96 @@ def test_worker_incremental_sync(client, tmp_path, monkeypatch):
     assert (worker_data / "worker" / "sync_state.json").exists()
 
 
+def test_worker_definitions_auto_sync(client, tmp_path, monkeypatch):
+    import contextlib
+
+    import httpx
+
+    from app.services.worker_definition_sync import sync_worker_definitions
+
+    cloud = tmp_path / "cloud"
+    monkeypatch.setattr(settings, "data_dir", cloud)
+    strat = cloud / "strategies" / "custom" / "custom_demo.py"
+    strat.parent.mkdir(parents=True)
+    strat.write_text(
+        'META = {"id": "custom_demo", "name": "demo", "description": "", "tags": []}\n\n'
+        "def compute(df):\n    return df\n",
+        encoding="utf-8",
+    )
+    sig = cloud / "user_data" / "custom_signals" / "sig_demo.json"
+    sig.parent.mkdir(parents=True)
+    sig.write_text(json.dumps({"id": "sig_demo", "name": "demo", "expression": "close > open"}), encoding="utf-8")
+
+    reg = client.post("/api/workers/register", json={
+        "name": "desktop", "app_version": "1", "protocol_version": "1", "platform": "linux",
+    }).json()
+    token = reg["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    client.post(f"/api/backtest-workers/nodes/{reg['node_id']}/approve")
+    client.post("/api/workers/heartbeat", headers=headers, json={
+        "app_version": "1", "protocol_version": "1", "platform": "linux", "data_revision": "",
+    })
+    manifest = client.get("/api/workers/definitions/manifest", headers=headers).json()
+    assert {item["path"] for item in manifest["files"]} == {
+        "strategies/custom/custom_demo.py",
+        "user_data/custom_signals/sig_demo.json",
+    }
+    archive = client.get("/api/workers/definitions/archive", headers=headers)
+    assert archive.status_code == 200 and archive.content[:2] == b"PK"
+
+    class FakeResp:
+        def __init__(self, resp):
+            self._resp = resp
+            self.content = resp.content
+
+        def raise_for_status(self):
+            return self._resp.raise_for_status()
+
+        def json(self):
+            return self._resp.json()
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get(self, url, headers=None, **kwargs):
+            return FakeResp(client.get(url.replace("http://testserver", ""), headers=headers))
+
+        @contextlib.contextmanager
+        def stream(self, method, url, headers=None, **kwargs):
+            yield FakeResp(client.get(url.replace("http://testserver", ""), headers=headers))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    worker_data = tmp_path / "worker-data"
+    first = sync_worker_definitions(cloud_url="http://testserver", token=token, data_dir=worker_data)
+    assert first["downloaded"] == 2 and first["removed"] == 0
+    worker_strat = worker_data / "strategies" / "custom" / "custom_demo.py"
+    assert worker_strat.read_text(encoding="utf-8") == strat.read_text(encoding="utf-8")
+    assert (worker_data / "user_data" / "custom_signals" / "sig_demo.json").is_file()
+    assert (worker_data / "worker" / "definitions_state.json").is_file()
+
+    second = sync_worker_definitions(cloud_url="http://testserver", token=token, data_dir=worker_data)
+    assert second["downloaded"] == 0 and second["removed"] == 0
+
+    # 云端修改策略并删除信号；worker 本地多出的定义也会被移除
+    strat.write_text(
+        'META = {"id": "custom_demo", "name": "demo2", "description": "", "tags": []}\n\n'
+        "def compute(df):\n    return df\n",
+        encoding="utf-8",
+    )
+    sig.unlink()
+    stale = worker_data / "strategies" / "custom" / "custom_stale.py"
+    stale.write_text("stale", encoding="utf-8")
+    third = sync_worker_definitions(cloud_url="http://testserver", token=token, data_dir=worker_data)
+    assert third["downloaded"] == 1 and third["removed"] == 2
+    assert "demo2" in worker_strat.read_text(encoding="utf-8")
+    assert not (worker_data / "user_data" / "custom_signals" / "sig_demo.json").exists()
+    assert not stale.exists()
+
+
 def test_worker_sync_fast_path_skips_when_revision_and_files_match(tmp_path, monkeypatch):
     from app.services import worker_data_sync
 
@@ -456,6 +546,13 @@ def test_initial_assessment_dispatches_to_remote_worker_when_local_disabled(tmp_
     store.approve_worker_node(node["id"])
     claimed = store.claim_worker_task(node_id=node["id"])
     assert claimed["id"] == outcome["job_id"]
+
+    # 远程任务包下发策略定义指纹，worker 不依赖云端数据库的版本序号
+    from app.services.remote_jobs import build_claim_task
+    task = build_claim_task(store, claimed)
+    row = PerformanceCatalog(store).list_current()[0]
+    assert task["performance_strategy_version"] == int(row["version"])
+    assert task["performance_strategy_fingerprint"] == row["fingerprint"]
 
     # retry 同样走远程派发
     with store.connection() as conn:

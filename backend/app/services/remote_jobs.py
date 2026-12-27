@@ -103,10 +103,18 @@ def build_claim_task(store: BacktestJobStore, job: dict[str, Any]) -> dict[str, 
         data_dir,
         worker_config if kind in SIGNAL_JOB_KINDS else _rebuild_config(source_kind, worker_config),
     )
-    if ctx["assessment_sequence"] is not None:
-        task["performance_strategy_version"] = ctx["assessment_sequence"]
-    elif ctx["formal"]:
-        task["performance_strategy_version"] = ctx["locked"]["sequence"]
+    if ctx["assessment_sequence"] is not None or ctx["formal"]:
+        sequence = (
+            ctx["assessment_sequence"] if ctx["assessment_sequence"] is not None
+            else ctx["locked"]["sequence"]
+        )
+        task["performance_strategy_version"] = sequence
+        from app.services.performance_strategy_jobs import strategy_version_fingerprint
+
+        fingerprint = strategy_version_fingerprint(data_dir, int(sequence))
+        if fingerprint:
+            # 跨机器时 worker 的本地版本序号与云端数据库不同，按定义指纹校验。
+            task["performance_strategy_fingerprint"] = fingerprint
     if ctx["locked"] is not None and "local_inputs" in ctx["locked"]:
         task["local_research"] = ctx["locked"]
     return task
@@ -171,6 +179,15 @@ def finalize_remote_job(
         ) == ("full", "candidate_execution")
         if not valid_full_report:
             error_message = "策略初检未返回全量独立执行报告"
+    guarded = (
+        ctx["assessment_sequence"] if ctx["assessment_sequence"] is not None
+        else (ctx["locked"]["sequence"] if ctx["formal"] else None)
+    )
+    if not error_message and guarded is not None:
+        from app.services.performance_strategy_jobs import strategy_version_is_current
+
+        if not strategy_version_is_current(Path(store.root.parent), int(guarded)):
+            error_message = "策略在回测期间发生变化，本次初检结果已作废。"
     if error_message:
         return _finish_failed(store, job, str(error_message), data_revision)
     if kind == AGENT_RESEARCH_KIND and "result_id" not in result:

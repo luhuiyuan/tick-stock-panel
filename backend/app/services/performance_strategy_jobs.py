@@ -254,11 +254,7 @@ def strategy_assessment_sequence(request_key: str) -> int | None:
         return None
 
 
-def ensure_strategy_version_current(data_dir: Path, engine: Any, sequence: int) -> bool:
-    """Refresh strategy catalog state and reject work against a superseded version."""
-    store = BacktestJobStore(data_dir)
-    catalog = PerformanceCatalog(store)
-    catalog.reconcile(collect_objects(data_dir, engine), kind="strategy")
+def _sequence_is_current(store: BacktestJobStore, sequence: int) -> bool:
     with store.connection() as db:
         row = db.execute(
             "SELECT sequence FROM performance_current WHERE kind='strategy' AND object_id=("
@@ -266,3 +262,44 @@ def ensure_strategy_version_current(data_dir: Path, engine: Any, sequence: int) 
             (sequence,),
         ).fetchone()
     return bool(row and int(row[0]) == sequence)
+
+
+def strategy_version_fingerprint(data_dir: Path, sequence: int) -> str | None:
+    """Return the catalog fingerprint for a strategy version, for cross-machine checks."""
+    store = BacktestJobStore(data_dir)
+    with store.connection() as db:
+        row = db.execute(
+            "SELECT fingerprint FROM performance_versions WHERE kind='strategy' AND sequence=?",
+            (sequence,),
+        ).fetchone()
+    return str(row[0]) if row else None
+
+
+def strategy_version_is_current(data_dir: Path, sequence: int) -> bool:
+    return _sequence_is_current(BacktestJobStore(data_dir), sequence)
+
+
+def verify_strategy_definition(data_dir: Path, engine: Any, strategy_id: str, expected: str) -> str | None:
+    """Compare a worker's local definition with the cloud fingerprint before/after a remote run."""
+    if not engine.has(strategy_id):
+        return (
+            f"本机缺少策略定义「{strategy_id}」，无法执行策略任务；"
+            "请先同步云端策略、自定义信号和因子定义后重试。"
+        )
+    from app.services.performance_catalog import strategy_definition_version
+
+    try:
+        current = strategy_definition_version(data_dir, engine, strategy_id)
+    except ValueError as exc:
+        return str(exc)
+    if current != expected:
+        return "策略版本已变化，本次自动初检结果未绑定到当前版本。"
+    return None
+
+
+def ensure_strategy_version_current(data_dir: Path, engine: Any, sequence: int) -> bool:
+    """Refresh strategy catalog state and reject work against a superseded version."""
+    store = BacktestJobStore(data_dir)
+    catalog = PerformanceCatalog(store)
+    catalog.reconcile(collect_objects(data_dir, engine), kind="strategy")
+    return _sequence_is_current(store, sequence)

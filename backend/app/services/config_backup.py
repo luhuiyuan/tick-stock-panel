@@ -26,8 +26,6 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-from app.services.fs_utils import atomic_write_text
-
 logger = logging.getLogger(__name__)
 
 BACKUP_FORMAT = "tick-config-backup"
@@ -82,6 +80,10 @@ _CATEGORY_LABELS: dict[str, str] = {
 CATEGORY_KEYS = frozenset(_CATEGORY_LABELS)
 # 敏感类别: 默认不导出 (UI 单独警示)。
 SENSITIVE_CATEGORIES = frozenset({"secrets", "auth"})
+# 远程 worker 自动同步的定义类配置: 只含策略执行需要的定义, 不含偏好/自选/密钥。
+WORKER_DEFINITION_CATEGORIES = frozenset({
+    "strategies", "strategy_overrides", "custom_signals", "custom_factors", "position_policies",
+})
 # 与 api/settings.py 的 _SOUND_PACK_EXTS 保持一致 (service 不反向依赖 api 层)。
 _SOUND_PACK_EXTS = frozenset({".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".opus", ".webm"})
 # 结果输出顺序 = 重要性顺序 (策略 → 监控 → …, 敏感类别放末尾)。
@@ -398,14 +400,28 @@ def _backup_secrets(data_dir: Path) -> dict[str, Any]:
     return payload
 
 
-def build_backup(*, categories: Iterable[str] | None = None) -> tuple[bytes, str]:
+def definition_file_paths(data_dir: Path | str | None = None) -> list[Path]:
+    """定义类配置文件 (worker 自动同步用), 与配置备份导入使用同一路径白名单。"""
+    root = Path(data_dir or _data_dir()).resolve()
+    out: list[Path] = []
+    for path in _collect_backup_files(root):
+        rel = path.relative_to(root).as_posix()
+        match = _classify(PurePosixPath(rel), root)
+        if match is not None and match[0] in WORKER_DEFINITION_CATEGORIES:
+            out.append(path)
+    return out
+
+
+def build_backup(
+    *, categories: Iterable[str] | None = None, data_dir: Path | str | None = None,
+) -> tuple[bytes, str]:
     """打包用户配置, 返回 (zip 字节, 建议文件名)。
 
     categories=None 导出全部 (不含密钥); 显式包含 "secrets" 才打包当前生效密钥。
     """
     selected = _normalize_selection(categories)
     include_secrets = selected is not None and "secrets" in selected
-    data_dir = _data_dir()
+    data_dir = Path(data_dir or _data_dir()).resolve()
     counts: dict[str, int] = {}
     buf = io.BytesIO()
     now = datetime.now(ZoneInfo("Asia/Shanghai"))
@@ -481,7 +497,7 @@ class _ParsedArchive:
     out_of_scope: list[str]  # 结构安全但不在备份范围内的条目 (忽略, 计数上报)
 
 
-def _parse_archive(data: bytes) -> _ParsedArchive:
+def _parse_archive(data: bytes, *, data_dir: Path | str | None = None) -> _ParsedArchive:
     if not data:
         raise ConfigBackupError("空文件")
     if len(data) > MAX_ARCHIVE_BYTES:
@@ -503,7 +519,7 @@ def _parse_archive(data: bytes) -> _ParsedArchive:
         if version != BACKUP_VERSION:
             raise ConfigBackupError(f"不支持的备份版本 {version!r} (当前支持 {BACKUP_VERSION})")
 
-        data_dir = _data_dir()
+        data_dir = Path(data_dir or _data_dir()).resolve()
         entries: list[_Entry] = []
         out_of_scope: list[str] = []
         limits = _ArchiveLimits()
@@ -690,23 +706,21 @@ def _write_bytes_atomic(target: Path, payload: bytes) -> None:
     replace_with_retry(tmp, target)
 
 
-# 文本类后缀走 atomic_write_text; 其余 (parquet/音频等二进制) 走字节原子写。
-_TEXT_SUFFIXES = frozenset({".py", ".json", ".jsonl", ".yaml", ".yml", ".js"})
-
-
 def _write_payload(target: Path, payload: bytes) -> None:
+    # 统一按原始字节落盘, 避免 Windows 文本模式把 \n 改成 \r\n 破坏备份往返一致性。
     target.parent.mkdir(parents=True, exist_ok=True)
-    if target.suffix.lower() in _TEXT_SUFFIXES:
-        atomic_write_text(target, payload.decode("utf-8"))
-    else:
-        _write_bytes_atomic(target, payload)
+    _write_bytes_atomic(target, payload)
 
 
-def apply_archive(data: bytes, *, allow_overwrite: bool = False, categories: Iterable[str] | None = None) -> dict[str, Any]:
+def apply_archive(
+    data: bytes, *, allow_overwrite: bool = False, categories: Iterable[str] | None = None,
+    data_dir: Path | str | None = None,
+) -> dict[str, Any]:
     """把备份写入本机。categories 只导入勾选的类别 (None=全部); 文件类默认冲突
     跳过; 偏好/密钥 merge。逐条容错, 单条失败不影响其余条目, 结果按类别汇总。
     返回 reload_hints 供 API 层刷新引擎。"""
-    parsed = _parse_archive(data)
+    root = Path(data_dir or _data_dir()).resolve()
+    parsed = _parse_archive(data, data_dir=root)
     selected = _normalize_selection(categories)
     if selected is None:
         entries = parsed.entries
@@ -874,7 +888,7 @@ def apply_archive(data: bytes, *, allow_overwrite: bool = False, categories: Ite
     ui_prefs = prefs_payload.get("ui_prefs") if prefs_payload else None
     has_legacy_pool = isinstance(ui_prefs, dict) and "strategy_pool" in ui_prefs
     legacy_only = not any(entry.category == "strategy_pool" for entry in parsed.entries)
-    has_pool_file = (_data_dir() / "user_data" / "strategy_pool.json").is_file()
+    has_pool_file = (root / "user_data" / "strategy_pool.json").is_file()
     if (has_pool_file and (results.get("strategy_pool") or has_legacy_pool)) or (legacy_only and has_legacy_pool):
         from app.services import strategy_pool
 

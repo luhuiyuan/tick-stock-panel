@@ -358,15 +358,27 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
             elif kind == "backtest":
                 config = _decode_backtest_config(task["config"])
                 assessment_version = task.get("performance_strategy_version")
-                assessment_valid = True
-                if assessment_version is not None:
+                assessment_fingerprint = task.get("performance_strategy_fingerprint")
+                assessment_error = None
+                if assessment_fingerprint is not None:
+                    from app.services.performance_strategy_jobs import verify_strategy_definition
+
+                    if not config.strategy_id:
+                        assessment_error = "策略初检任务缺少策略标识"
+                    else:
+                        assessment_error = verify_strategy_definition(
+                            data_dir, strategy_engine, config.strategy_id,
+                            str(assessment_fingerprint),
+                        )
+                elif assessment_version is not None:
                     from app.services.performance_strategy_jobs import ensure_strategy_version_current
 
-                    assessment_valid = ensure_strategy_version_current(
+                    if not ensure_strategy_version_current(
                         data_dir, strategy_engine, int(assessment_version),
-                    )
-                if not assessment_valid:
-                    result = {"error": "策略版本已变化，本次自动初检结果未绑定到当前版本。"}
+                    ):
+                        assessment_error = "策略版本已变化，本次自动初检结果未绑定到当前版本。"
+                if assessment_error is not None:
+                    result = {"error": assessment_error}
                 else:
                     if config.snapshot is not None:
                         from app.backtest.snapshot import SnapshotDailySource
@@ -385,11 +397,20 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
                         )
                     else:
                         result = asdict(service.run_with_evidence(config, _progress, cancel_event))
-                    if (assessment_version is not None and not result.get("error")
-                            and not ensure_strategy_version_current(
-                                data_dir, strategy_engine, int(assessment_version),
-                            )):
-                        result = {"error": "策略在回测期间发生变化，本次初检结果已作废。"}
+                    if not result.get("error"):
+                        if assessment_fingerprint is not None and config.strategy_id:
+                            from app.services.performance_strategy_jobs import verify_strategy_definition
+
+                            if verify_strategy_definition(
+                                data_dir, strategy_engine, config.strategy_id,
+                                str(assessment_fingerprint),
+                            ) is not None:
+                                result = {"error": "策略在回测期间发生变化，本次初检结果已作废。"}
+                        elif (assessment_version is not None
+                              and not ensure_strategy_version_current(
+                                  data_dir, strategy_engine, int(assessment_version),
+                              )):
+                            result = {"error": "策略在回测期间发生变化，本次初检结果已作废。"}
             elif kind == "robust_optimize":
                 from app.backtest.robust_optimizer import RobustOptimizeService
 

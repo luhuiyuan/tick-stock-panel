@@ -27,6 +27,7 @@ from app.services.worker_data_sync import (
     local_data_revision,
     sync_worker_data,
 )
+from app.services.worker_definition_sync import sync_worker_definitions
 
 logger = logging.getLogger(__name__)
 
@@ -639,6 +640,20 @@ def _worker_loop(data_dir: Path) -> None:
                             continue
                 if _STOP.is_set():
                     break
+                # 任务依赖本机策略/信号/因子定义: 每次领取前先与云端对齐定义。
+                try:
+                    sync_worker_definitions(
+                        cloud_url=cloud_url, token=token, data_dir=data_dir, sharecode=sharecode,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _set_status(
+                        data_dir, state="sync_failed",
+                        last_error=f"策略定义同步失败: {exc}",
+                        activity="error",
+                        activity_progress={"phase": "error", "detail": f"策略定义同步失败: {exc}"[:300]},
+                    )
+                    _STOP.wait(POLL_SECONDS)
+                    continue
                 job = client.post("/api/workers/tasks/claim", {})
                 if job and job.get("id"):
                     _run_claimed_job(client, data_dir, job, token)
