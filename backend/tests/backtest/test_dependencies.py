@@ -164,6 +164,37 @@ def test_resolver_expands_virtual_scoring_dependencies():
     assert "ma20_bias" not in plan.indicator_columns
 
 
+def test_resolver_expands_custom_factor_signal_dependencies(monkeypatch):
+    """回归: 自定义信号引用的 uf_* 因子输入必须展开到指标依赖列。"""
+    from app.factors import registry
+    from app.indicators import pipeline
+
+    factor = types.SimpleNamespace(id="uf_test_gap", inputs=frozenset({"open", "prev_close"}))
+    original_get_factor = registry.get_factor
+
+    def get_factor(fid):
+        return factor if str(fid) == "uf_test_gap" else original_get_factor(fid)
+
+    monkeypatch.setattr(registry, "get_factor", get_factor)
+    original_exprs = pipeline._get_custom_signal_exprs()
+    monkeypatch.setattr(
+        pipeline,
+        "_get_custom_signal_exprs",
+        lambda: {**original_exprs, "csg_test_gap": pl.col("uf_test_gap") > 0},
+    )
+    plan = StrategyDependencyResolver().resolve(
+        _strategy(meta={"id": "deps", "scoring": {}}, filter_fn=None),
+        params={},
+        basic_filter={"enabled": False},
+        entry_signals=["csg_test_gap"],
+        exit_signals=[],
+    )
+
+    assert "csg_test_gap" in plan.signal_columns
+    assert "prev_close" in plan.indicator_columns
+    assert "open" in plan.base_columns
+
+
 def test_resolver_honors_full_scoring_replacement():
     plan = StrategyDependencyResolver().resolve(
         _strategy(),

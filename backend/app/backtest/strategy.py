@@ -318,6 +318,9 @@ class StrategyDependencyResolver:
             raise ValueError(f"策略引用了不存在的信号: {sorted(unknown_signals)}")
         for signal in required_signals:
             required_features.update(signal_dependencies.get(signal, ()))
+        # 信号引用的注册表因子 (uf_*/复合/虚拟) 需递归展开到基础行情与指标列,
+        # 否则 compute_indicators 不会按需产出因子输入 (例如自定义因子依赖 prev_close)。
+        required_features.update(factor_dependencies(required_features))
 
         indicator_columns = frozenset(required_features & set(INDICATOR_COLUMNS))
         base_columns = _resolve_base_columns(required_features | set(_EXECUTION_COLUMNS))
