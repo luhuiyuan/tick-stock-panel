@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlsplit
@@ -424,6 +425,117 @@ def _register_if_needed(client: WorkerCloudClient, data_dir: Path, cloud_url: st
     _set_status(data_dir, registered=True, node_id=node_id)
 
 
+def _worker_result_path(data_dir: Path | str, job_id: str) -> Path:
+    return Path(data_dir) / "backtest_jobs" / "results" / f"{job_id}.json.gz"
+
+
+def _worker_job_meta_path(data_dir: Path | str, job_id: str) -> Path:
+    return Path(data_dir) / "backtest_jobs" / "results" / f"{job_id}.job.json"
+
+
+def save_local_worker_result(
+    data_dir: Path | str, job_id: str, result: Any, *, job: dict[str, Any] | None = None,
+) -> Path:
+    """Persist a worker-executed result snapshot locally for offline result replay."""
+    path = _worker_result_path(data_dir, job_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(result, ensure_ascii=False, default=str).encode("utf-8")
+    tmp = path.with_name(f".{path.name}.tmp")
+    with gzip.open(tmp, "wb") as fh:
+        fh.write(payload)
+    tmp.replace(path)
+    config = (job or {}).get("config") or {}
+    task = (job or {}).get("task") or {}
+    strategy_id = config.get("strategy_id") or task.get("strategy_id")
+    metrics: dict[str, Any] = {}
+    try:
+        from app.api.backtest_jobs import _extract_metrics
+
+        metrics = _extract_metrics(result if isinstance(result, dict) else {})
+    except Exception:  # noqa: BLE001 — 详情摘要在本地结果回放中仅作辅助
+        logger.debug("extract local worker result metrics failed", exc_info=True)
+    meta = {
+        "job_id": job_id,
+        "kind": (job or {}).get("kind") or "strategy",
+        "status": "succeeded",
+        "name": strategy_id,
+        "strategy_id": strategy_id,
+        "start": config.get("start"),
+        "end": config.get("end"),
+        "mode": config.get("mode"),
+        "objective": config.get("objective"),
+        "created_at": (job or {}).get("created_at"),
+        "started_at": (job or {}).get("started_at"),
+        "finished_at": datetime.now(UTC).isoformat(),
+        "duration_ms": None,
+        "error": None,
+        "metrics": metrics,
+        "progress_count": 0,
+        "has_result": True,
+        "research": False,
+        "formal_assessment": False,
+        "progress": [],
+        "local_snapshot": True,
+    }
+    atomic_write_text(
+        _worker_job_meta_path(data_dir, job_id),
+        json.dumps(meta, ensure_ascii=False, default=str),
+    )
+    return path
+
+
+def has_local_worker_result(data_dir: Path | str, job_id: str) -> bool:
+    return _worker_result_path(data_dir, job_id).is_file()
+
+
+def local_worker_result_bytes(data_dir: Path | str, job_id: str) -> bytes | None:
+    path = _worker_result_path(data_dir, job_id)
+    if not path.is_file():
+        return None
+    try:
+        with gzip.open(path, "rb") as fh:
+            return fh.read()
+    except (OSError, EOFError):
+        logger.warning("读取本机 worker 结果失败: %s", path, exc_info=True)
+        return None
+
+
+def local_worker_job_detail(data_dir: Path | str, job_id: str) -> dict[str, Any] | None:
+    if not has_local_worker_result(data_dir, job_id):
+        return None
+    meta_path = _worker_job_meta_path(data_dir, job_id)
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        meta = {}
+    if not isinstance(meta, dict) or not meta:
+        meta = {
+            "job_id": job_id,
+            "kind": "strategy",
+            "status": "succeeded",
+            "name": None,
+            "strategy_id": None,
+            "start": None,
+            "end": None,
+            "created_at": None,
+            "started_at": None,
+            "finished_at": None,
+            "duration_ms": None,
+            "error": None,
+            "metrics": {},
+            "progress_count": 0,
+            "has_result": True,
+            "research": False,
+            "formal_assessment": False,
+            "progress": [],
+        }
+    meta["job_id"] = job_id
+    meta["status"] = "succeeded"
+    meta["has_result"] = True
+    meta.setdefault("progress", [])
+    return meta
+
+
 def _prepare_remote_task(job: dict[str, Any], data_dir: Path) -> dict[str, Any]:
     task = dict(job.get("task") or {})
     if not task:
@@ -526,6 +638,10 @@ def _run_claimed_job(
         detail_path = Path(task["signal_detail_path"]) if task.get("signal_detail_path") else None
         if detail_path is not None and detail_path.is_file():
             _upload_signal_detail(client, job_id, detail_path)
+        try:
+            save_local_worker_result(data_dir, job_id, result, job=job)
+        except Exception:  # noqa: BLE001 — 本机快照失败不阻断云端回传
+            logger.warning("保存本机 worker 结果快照失败: %s", job_id, exc_info=True)
         payload = json.dumps(result, ensure_ascii=False, default=str).encode("utf-8")
         body = gzip.compress(payload)
         resp = client.http.post(

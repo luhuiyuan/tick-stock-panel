@@ -7,7 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.api import workers as workers_api
+from app.api import backtest_jobs, workers as workers_api
 from app.config import settings
 from app.services import worker_runtime
 from app.services.backtest_job_store import BacktestJobStore
@@ -161,6 +161,7 @@ def client(tmp_path, monkeypatch):
     app.include_router(workers_api.worker_router)
     app.include_router(workers_api.manage_router)
     app.include_router(workers_api.local_tasks_router)
+    app.include_router(backtest_jobs.router)
     return TestClient(app)
 
 
@@ -215,6 +216,52 @@ def test_worker_local_proxy_forwards_filters(client, tmp_path, monkeypatch):
         "limit": 20, "status": "succeeded", "sharecode": "abc", "worker_token": "tok",
     }
     assert captured["headers"]["Authorization"] == "Bearer tok"
+
+
+def test_worker_local_result_snapshot_replay(client, tmp_path, monkeypatch):
+    import httpx
+
+    worker_runtime.save_runtime_config(
+        mode="worker", cloud_url="https://a.app", sharecode="abc", data_dir=tmp_path,
+    )
+    creds = tmp_path / "worker" / "credentials.json"
+    creds.parent.mkdir(parents=True, exist_ok=True)
+    creds.write_text(json.dumps({"token": "tok"}), encoding="utf-8")
+    job = {
+        "id": "job123", "kind": "strategy", "created_at": "2026-12-27T12:00:00Z",
+        "started_at": "2026-12-27T12:00:01Z",
+        "config": {"strategy_id": "first_limit_up", "start": "2026-01-01", "end": "2026-12-07"},
+    }
+    result = {"stats": {"sharpe": 1.1, "total_return": 0.2}}
+    saved = worker_runtime.save_local_worker_result(tmp_path, "job123", result, job=job)
+    assert saved.is_file() and worker_runtime.has_local_worker_result(tmp_path, "job123")
+
+    def fail_cloud(*args, **kwargs):
+        raise AssertionError("本机已有结果快照时不应访问云端")
+
+    monkeypatch.setattr(httpx, "get", fail_cloud)
+    detail = client.get("/api/backtest-jobs/job123")
+    assert detail.status_code == 200
+    assert detail.json()["job_id"] == "job123"
+    assert detail.json()["status"] == "succeeded"
+    assert detail.json()["has_result"] is True
+    assert detail.json()["strategy_id"] == "first_limit_up"
+    replay = client.get("/api/backtest-jobs/job123/result")
+    assert replay.status_code == 200
+    assert replay.json()["stats"]["sharpe"] == 1.1
+
+    class FakeResp:
+        status_code = 200
+        content = json.dumps({
+            "jobs": [{"job_id": "job123", "status": "succeeded", "has_result": False}],
+            "total": 1,
+        }).encode()
+        headers = {"content-type": "application/json"}
+
+    monkeypatch.setattr(httpx, "get", lambda *args, **kwargs: FakeResp())
+    listed = client.get("/api/backtest-jobs/list?kind=strategy")
+    assert listed.status_code == 200
+    assert listed.json()["jobs"][0]["has_result"] is True
 
 
 def test_worker_local_proxy_rejects_html_upstream(client, tmp_path, monkeypatch):

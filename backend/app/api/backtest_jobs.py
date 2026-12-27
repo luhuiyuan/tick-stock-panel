@@ -914,8 +914,23 @@ def list_jobs(
 
     if is_worker_mode():
         from app.api.workers import proxy_worker_cloud_get
+        from app.services.worker_runtime import has_local_worker_result
 
-        return proxy_worker_cloud_get("/api/workers/tasks/mine", dict(request.query_params))
+        resp = proxy_worker_cloud_get("/api/workers/tasks/mine", dict(request.query_params))
+        try:
+            payload = json.loads(resp.body)
+        except (TypeError, json.JSONDecodeError):
+            return resp
+        items = payload.get("jobs") if isinstance(payload, dict) else None
+        if isinstance(items, list):
+            for item in items:
+                if (isinstance(item, dict) and item.get("job_id")
+                        and has_local_worker_result(settings.data_dir, str(item["job_id"]))):
+                    item["has_result"] = True
+        return Response(
+            content=json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8"),
+            media_type="application/json",
+        )
     store = get_store()
     names = _strategy_names(request)
     jobs, total = store.list_page(kind=kind, status=status, strategy=strategy,
@@ -1008,6 +1023,11 @@ def get_job(job_id: str, request: Request):
     from app.services.worker_runtime import is_worker_mode
 
     if is_worker_mode():
+        from app.services.worker_runtime import local_worker_job_detail
+
+        local_detail = local_worker_job_detail(settings.data_dir, job_id)
+        if local_detail is not None:
+            return local_detail
         from app.api.workers import proxy_worker_cloud_get
 
         return proxy_worker_cloud_get(f"/api/workers/tasks/{job_id}")
@@ -1022,6 +1042,11 @@ def get_result(job_id: str, request: Request):
     from app.services.worker_runtime import is_worker_mode
 
     if is_worker_mode():
+        from app.services.worker_runtime import local_worker_result_bytes
+
+        local_result = local_worker_result_bytes(settings.data_dir, job_id)
+        if local_result is not None:
+            return Response(content=local_result, media_type="application/json")
         from app.api.workers import proxy_worker_cloud_get
 
         return proxy_worker_cloud_get(f"/api/workers/tasks/{job_id}/result")
