@@ -1,11 +1,13 @@
-"""行情数据备份与恢复：把 7 类 parquet 数据打包成 ZIP，并能安全导回。
+"""行情数据备份与恢复：把行情 parquet 数据打包成 ZIP，并能安全导回。
 
 只处理「数据」页存储卡列出的行情本体：
 
     instruments / kline_daily / adj_factor / kline_daily_enriched /
-    kline_minute / financials / ext_data
+    kline_index_daily / kline_minute / financials / ext_data
 
 不含 cache、回测任务与结果、日志、研究产出；配置类数据走 config_backup。
+备份包同时携带 worker 同步元信息（sync），恢复完整同步表后可直接续用
+worker 同步状态，避免恢复完又完整同步一遍。
 
 安全边界：ZIP 条目只允许 manifest.json 与上述目录前缀，拒绝绝对路径、`..`、
 符号链接与未知目录；单条目 / 总解压量 / 条目数均有上限；写盘先落 `.tmp`
@@ -28,6 +30,13 @@ from zoneinfo import ZoneInfo
 
 import polars as pl
 
+from app.services.worker_data_sync import (
+    SYNC_TABLE_ROOTS,
+    invalidate_sync_state,
+    revision_from_files,
+    write_sync_state,
+)
+
 logger = logging.getLogger(__name__)
 
 FORMAT = "tick-stock-panel/data-backup"
@@ -39,6 +48,7 @@ MAX_UPLOAD_BYTES = 4 * 1024**3
 MAX_ENTRY_BYTES = 1024**3
 MAX_TOTAL_BYTES = 4 * 1024**3
 MAX_ENTRIES = 30000
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MIN_FREE_BYTES = 512 * 1024**2
 
 Progress = Callable[[str, int, int, int], None]
@@ -67,12 +77,15 @@ TABLES: tuple[TableSpec, ...] = (
     TableSpec("daily", "日 K", "kline_daily", "partition", ("symbol", "date")),
     TableSpec("adj_factor", "除权因子", "adj_factor", "single", ("symbol", "trade_date")),
     TableSpec("enriched", "Enriched", "kline_daily_enriched", "partition", ("symbol", "date")),
+    TableSpec("index_daily", "指数日 K", "kline_index_daily", "partition", ("symbol", "date")),
     TableSpec("minute", "分钟 K", "kline_minute", "partition", ("symbol", "datetime")),
     TableSpec("financials", "财务数据", "financials", "tree"),
     TableSpec("ext_data", "扩展数据", "ext_data", "tree"),
 )
 TABLE_BY_KEY = {spec.key: spec for spec in TABLES}
 ROOT_TO_KEY = {spec.root: spec.key for spec in TABLES}
+SYNC_ROOT_SET = frozenset(SYNC_TABLE_ROOTS)
+SYNC_KEYS = frozenset(spec.key for spec in TABLES if spec.root in SYNC_ROOT_SET)
 
 
 def selected_specs(keys: Iterable[str] | None) -> list[TableSpec]:
@@ -155,6 +168,13 @@ def _iter_files(data_dir: Path, spec: TableSpec) -> list[Path]:
 
 def _rel(path: Path, data_dir: Path) -> str:
     return path.relative_to(data_dir).as_posix()
+
+
+def _root_has_parquet(data_dir: Path, root: str) -> bool:
+    base = Path(data_dir) / root
+    if not base.is_dir():
+        return False
+    return next((p for p in base.rglob("*.parquet") if p.is_file() and not p.is_symlink()), None) is not None
 
 
 def _partition_day(rel: str) -> str | None:
@@ -289,21 +309,48 @@ def build_archive(
         "total_bytes": sum(item["bytes"] for item in manifest_tables.values()),
     }
 
+    selected_roots = {spec.root for spec in specs}
+    sync_complete = all(
+        root in selected_roots or not _root_has_parquet(data_dir, root)
+        for root in SYNC_TABLE_ROOTS
+    )
+    sync_files: dict[str, dict] = {}
+
     out.parent.mkdir(parents=True, exist_ok=True)
     written = 0
     try:
         # parquet 本身已压缩，deflate 只能再省几个点，却要多花一倍时间。
         with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, allowZip64=True) as archive:
-            archive.writestr(MANIFEST, json.dumps(manifest, ensure_ascii=False, indent=2))
             for index, (_spec, path, rel) in enumerate(entries, start=1):
                 _check_cancel(should_cancel)
-                archive.write(path, arcname=rel)
-                try:
-                    written += path.stat().st_size
-                except OSError:
-                    pass
+                root = rel.split("/", 1)[0]
+                if sync_complete and root in SYNC_ROOT_SET and rel.endswith(".parquet"):
+                    info = zipfile.ZipInfo.from_file(path, arcname=rel)
+                    info.compress_type = zipfile.ZIP_STORED
+                    digest = hashlib.sha256()
+                    file_size = 0
+                    with path.open("rb") as source, archive.open(info, "w", force_zip64=True) as sink:
+                        while chunk := source.read(1 << 20):
+                            digest.update(chunk)
+                            file_size += len(chunk)
+                            sink.write(chunk)
+                    sync_files[rel] = {"size": file_size, "sha256": digest.hexdigest()}
+                    written += file_size
+                else:
+                    archive.write(path, arcname=rel)
+                    try:
+                        written += path.stat().st_size
+                    except OSError:
+                        pass
                 if index % 20 == 0 or index == total:
                     _report(progress, "packing", index, total, written)
+            if sync_complete:
+                manifest["sync"] = {
+                    "version": 1,
+                    "revision": revision_from_files(sync_files),
+                    "files": sync_files,
+                }
+            archive.writestr(MANIFEST, json.dumps(manifest, ensure_ascii=False, indent=2))
     except BaseException:
         out.unlink(missing_ok=True)
         raise
@@ -354,7 +401,7 @@ def read_manifest(archive: zipfile.ZipFile) -> dict:
         info = archive.getinfo(MANIFEST)
     except KeyError as exc:
         raise BackupError("备份缺少 manifest.json，不是行情数据备份包") from exc
-    if info.file_size > 4 * 1024 * 1024:
+    if info.file_size > MAX_MANIFEST_BYTES:
         raise BackupError("manifest.json 异常过大")
     try:
         manifest = json.loads(archive.read(info))
@@ -540,6 +587,29 @@ def apply_archive(
             shutil.rmtree(rollback_root, ignore_errors=True)
 
     result["rollback_dir"] = str(rollback_root) if rollback_root.exists() else ""
+    if not cancelled and (set(result["tables"]) & SYNC_KEYS):
+        invalidate_sync_state(data_dir)
+        sync_meta = manifest.get("sync") if isinstance(manifest, dict) else None
+        sync_files = sync_meta.get("files") if isinstance(sync_meta, dict) else None
+        revision = sync_meta.get("revision") if isinstance(sync_meta, dict) else None
+        if (
+            mode == "replace"
+            and not result["failed"]
+            and not result["skipped_tables"]
+            and isinstance(sync_meta, dict)
+            and sync_meta.get("version") == 1
+            and isinstance(revision, str) and revision
+            and isinstance(sync_files, dict)
+            and all(
+                rel.split("/", 1)[0] in {spec.root for spec in specs.values()}
+                for rel in sync_files if isinstance(rel, str) and "/" in rel
+            )
+            and revision_from_files(sync_files) == revision
+        ):
+            write_sync_state(data_dir, revision=revision, files=sync_files)
+            result["sync_state"] = "restored"
+        else:
+            result["sync_state"] = "invalidated"
     return result
 
 

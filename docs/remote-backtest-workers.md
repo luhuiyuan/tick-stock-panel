@@ -28,6 +28,7 @@
 - 第一版固定同步普通日线回测所需标准表：`instruments`、`kline_daily`、`kline_daily_enriched`、`adj_factor`、`financials`、`kline_index_daily`。
 - 不同步分钟 K、`ext_data`、`backtest_filter_data`、任务结果、日志和偏好。
 - 第一版不支持依赖分钟成交（`minute_fill`）或扩展过滤（`entry_filters`）的远程策略回测。
+- 使用「数据备份」导出的完整备份包含上述同步表的 worker 同步元信息。在 worker 上以 `replace` 模式恢复完整同步表后会自动重建 `worker/sync_state.json`；worker 启动时若云端 manifest revision 与本地一致，会直接跳过同步。仅恢复部分同步表或使用 `merge` 模式时不写入同步状态，下次启动会重新校验。
 - **不自动同步策略/因子/信号定义**。worker 使用本地已有定义；缺少定义时任务失败并给出明确错误。请保证两端程序版本一致，并通过现有配置备份/导入或部署流程同步自定义定义。
 
 ## worker 查看任务

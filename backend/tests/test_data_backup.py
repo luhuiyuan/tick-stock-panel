@@ -164,3 +164,45 @@ def test_sweep_orphans_keeps_alive_and_upload_dirs(data_dir: Path) -> None:
     assert alive_dir.is_dir()
     assert uploads.is_file()
     assert fresh.is_dir(), "刚建的目录可能正在写入，不能被清掉"
+
+
+def test_restore_seeds_worker_sync_state(data_dir: Path, tmp_path: Path) -> None:
+    out, manifest = _export(data_dir)
+    sync = manifest["sync"]
+    assert sync["version"] == 1 and sync["revision"]
+    assert "instruments/instruments.parquet" in sync["files"]
+
+    restored = tmp_path / "restored"
+    result = data_backup.apply_archive(restored, out, None, mode="replace")
+
+    assert result["sync_state"] == "restored"
+    state = json.loads((restored / "worker" / "sync_state.json").read_text())
+    assert state["revision"] == sync["revision"]
+    assert set(state["files"]) == set(sync["files"])
+
+    from app.services.worker_data_sync import build_manifest
+    assert build_manifest(restored)["revision"] == sync["revision"]
+
+
+def test_partial_restore_invalidates_stale_worker_sync_state(data_dir: Path) -> None:
+    out, _ = _export(data_dir)
+    state_path = data_dir / "worker" / "sync_state.json"
+    cache_path = data_dir / "cache" / "worker_data_manifest.json"
+    state_path.parent.mkdir(parents=True)
+    cache_path.parent.mkdir(parents=True)
+    state_path.write_text('{"revision":"stale","files":{}}')
+    cache_path.write_text('{"revision":"stale"}')
+
+    result = data_backup.apply_archive(data_dir, out, ["daily"], mode="replace")
+
+    assert result["sync_state"] == "invalidated"
+    assert not state_path.exists()
+    assert not cache_path.exists()
+
+
+def test_merge_restore_never_seeds_sync_state(data_dir: Path, tmp_path: Path) -> None:
+    out, _ = _export(data_dir)
+    restored = tmp_path / "merged"
+    result = data_backup.apply_archive(restored, out, None, mode="merge")
+    assert result["sync_state"] == "invalidated"
+    assert not (restored / "worker" / "sync_state.json").exists()

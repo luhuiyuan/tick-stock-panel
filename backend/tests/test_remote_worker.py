@@ -294,6 +294,31 @@ def test_worker_incremental_sync(client, tmp_path, monkeypatch):
     assert (worker_data / "worker" / "sync_state.json").exists()
 
 
+def test_worker_sync_fast_path_skips_when_revision_and_files_match(tmp_path, monkeypatch):
+    from app.services import worker_data_sync
+
+    f = tmp_path / "kline_daily" / "date=2024-01-02" / "part.parquet"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"restored-data")
+    manifest = worker_data_sync.build_manifest(tmp_path)
+    files = {
+        entry["path"]: {"size": entry["size"], "sha256": entry["sha256"]}
+        for table in manifest["tables"].values()
+        for entry in table["files"]
+    }
+    worker_data_sync.write_sync_state(tmp_path, revision=manifest["revision"], files=files)
+
+    def unexpected_hash(*args, **kwargs):
+        raise AssertionError("revision 与文件清单一致时不应重新计算哈希")
+
+    monkeypatch.setattr(worker_data_sync, "_sha256_file", unexpected_hash)
+    result = worker_data_sync.sync_worker_data(
+        cloud_url="http://unused", token="token", data_dir=tmp_path, manifest=manifest,
+    )
+    assert result["downloaded"] == 0
+    assert result["skipped"] == 1 and result["files"] == 1
+
+
 def test_register_reuses_machine_identity_and_keeps_approval(client):
     body = {
         "name": "desktop", "app_version": "1", "protocol_version": "1",

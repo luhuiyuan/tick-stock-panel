@@ -120,6 +120,45 @@ def _compute_revision(tables: dict[str, Any]) -> str:
     return digest.hexdigest()
 
 
+def revision_from_files(files: dict[str, Any]) -> str:
+    """Compute a manifest revision from {relpath: {size, sha256}} entries."""
+    tables: dict[str, list[dict[str, Any]]] = {table: [] for table in SYNC_TABLE_ROOTS}
+    for rel, entry in files.items():
+        if not isinstance(rel, str) or not isinstance(entry, dict):
+            continue
+        table = rel.split("/", 1)[0]
+        if table not in tables:
+            continue
+        size = entry.get("size")
+        sha = entry.get("sha256")
+        if not isinstance(size, int) or not isinstance(sha, str):
+            continue
+        tables[table].append({"path": rel, "size": size, "sha256": sha})
+    payload = {
+        table: {"files": sorted(items, key=lambda item: item["path"])}
+        for table, items in tables.items()
+    }
+    return _compute_revision(payload)
+
+
+def write_sync_state(data_dir: Path | str, *, revision: str, files: dict[str, Any]) -> None:
+    """Seed worker sync state, e.g. after restoring a complete data backup."""
+    if not isinstance(revision, str) or not revision:
+        raise WorkerSyncError("同步状态缺少 revision")
+    _save_sync_state(Path(data_dir).resolve(), {
+        "revision": revision,
+        "files": files,
+        "updated_at": time.time(),
+    })
+
+
+def invalidate_sync_state(data_dir: Path | str) -> None:
+    """Drop local sync state and manifest hash cache after changing data files."""
+    root = Path(data_dir).resolve()
+    _sync_state_path(root).unlink(missing_ok=True)
+    _cache_path(root).unlink(missing_ok=True)
+
+
 def build_manifest(data_dir: Path | str | None = None) -> dict[str, Any]:
     """Scan fixed table roots, reusing cached sha256 for unchanged files."""
     root = Path(data_dir or settings.data_dir).resolve()
@@ -276,6 +315,21 @@ def sync_worker_data(
                 })
             except Exception:  # progress must never break sync
                 logger.debug("worker sync progress callback failed", exc_info=True)
+
+        if (
+            state.get("revision") == revision
+            and isinstance(state_files, dict)
+            and len(state_files) == total
+            and all(
+                isinstance(state_files.get(rel), dict)
+                and state_files[rel].get("size") == size
+                and state_files[rel].get("sha256") == sha
+                for rel, size, sha in entries
+            )
+        ):
+            processed = total
+            report("数据已是最新，跳过同步")
+            return {"revision": revision, "downloaded": 0, "skipped": total, "files": total}
 
         report("准备同步数据")
         downloaded = 0
