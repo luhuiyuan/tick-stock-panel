@@ -344,7 +344,7 @@ def test_custom_provider_increment_round_via_latest(tmp_path, monkeypatch):
     )
     _patch_write(monkeypatch)
     svc._run_round()
-    assert provider.calls == {"latest": 3}
+    assert provider.calls == {"latest": 5}
     st = svc.status()
     assert st["last_mode"] == "increment"
     assert st["last_requests"] == 1
@@ -722,3 +722,56 @@ def test_observer_repair_only_confirms_rows_in_current_fetch(tmp_path, monkeypat
     assert update["mode"] == "full" and update["partition"] is not None
     assert update["pending"] is None and update["increment"].equals(fresh)
     assert svc._repo._pending_stock_minutes is None
+
+
+# ── 增量局部缺数自愈 / 单飞 ─────────────────────────────────────────
+
+
+class _StaleCustomProvider:
+    """增量回包里 000001.SZ 落后于全市场最新分钟, 用于验证局部补拉。"""
+
+    def __init__(self):
+        self.calls: dict = {"batch": [], "latest": 0}
+
+    def get_intraday_latest(self, symbols=None, count=5):
+        self.calls["latest"] = count
+        return pl.DataFrame({
+            "symbol": ["600000.SH", "000001.SZ"],
+            "datetime": [datetime(2026, 8, 25, 10, 0), datetime(2026, 8, 25, 9, 50)],
+            "open": [10.0, 8.0], "high": [10.5, 8.5], "low": [9.9, 7.9],
+            "close": [10.2, 8.1], "volume": [1000.0, 800.0], "amount": [10200.0, 6480.0],
+        })
+
+    def get_intraday_batch(self, symbols, count=240, asset_type="stock"):
+        self.calls["batch"].append(list(symbols))
+        n = len(symbols)
+        return pl.DataFrame({
+            "symbol": list(symbols),
+            "datetime": [datetime(2026, 8, 25, 10, 0)] * n,
+            "open": [8.0] * n, "high": [8.5] * n, "low": [7.9] * n,
+            "close": [8.1] * n, "volume": [800.0] * n, "amount": [6480.0] * n,
+        })
+
+
+def test_increment_repairs_locally_stale_symbols(tmp_path, monkeypatch):
+    provider = _StaleCustomProvider()
+    svc = _svc(tmp_path, monkeypatch, full_minute_provider="myfm", custom=provider)
+    monkeypatch.setattr(
+        minute_refresh.MinuteRefreshService, "_today_coverage_lag_minutes",
+        lambda self: 0.2,
+    )
+    _patch_write(monkeypatch)
+    svc._run_round()
+    assert provider.calls["latest"] == 5
+    assert provider.calls["batch"] == [["000001.SZ"]]
+    assert svc.status()["last_mode"] == "increment"
+
+
+def test_manual_trigger_is_single_flight(tmp_path, monkeypatch):
+    provider = _StaleCustomProvider()
+    svc = _svc(tmp_path, monkeypatch, full_minute_provider="myfm", custom=provider)
+    assert svc._round_guard.acquire(blocking=False)
+    try:
+        assert svc.trigger_manual_round() == {"ok": False, "reason": "busy"}
+    finally:
+        svc._round_guard.release()

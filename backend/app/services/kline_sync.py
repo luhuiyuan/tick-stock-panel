@@ -1499,12 +1499,13 @@ def fetch_intraday_custom_latest(
     provider: object,
     provider_name: str,
     *,
-    count: int = 3,
+    count: int = 5,
 ) -> tuple[pl.DataFrame, int] | None:
     """自定义源全量分钟稳态增量轮 (不落盘)。
 
     provider 可选实现 get_intraday_latest(symbols=None, count) → 每只标的最新
     count 根分钟K, 尽量单请求/低请求量 (TickFlow 的 intraday.universe 同义)。
+    默认 5 根: 120s 一轮正常覆盖 2 根, 5 根窗口可容忍连续 1~2 轮失败仍能补回。
     未实现返回 None — 调用方降级为仅修复轮模式。失败返回 (空 df, 0) 按空轮处理。
     """
     method = getattr(provider, "get_intraday_latest", None)

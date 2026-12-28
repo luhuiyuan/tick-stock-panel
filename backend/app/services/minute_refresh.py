@@ -46,7 +46,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +72,10 @@ _EMPTY_ROUNDS_TO_REPAIR = 2
 # 仅修复轮的自定义源 (无 get_intraday_latest 廉价增量): 全天批量节奏下限,
 # 6s 一轮全市场拉取会把绝大多数源打爆。
 _REPAIR_ONLY_MIN_INTERVAL_S = 60
+# 增量轮里个别标的比全市场最新分钟落后超过该容差 → 视为局部缺数, 走局部补拉;
+# 滞后只数超过上限则升级为全天修复。
+_STALE_TOLERANCE = timedelta(minutes=3)
+_STALE_LOCAL_REPAIR_MAX = 200
 _DISK_FLUSH_INTERVAL_S = 60.0
 
 
@@ -109,6 +113,10 @@ class MinuteRefreshService:
         self._stop = threading.Event()
         self._state = _RefreshState()
         self._round_lock = threading.Lock()  # 同时只允许一轮 (手动触发与定时轮互斥)
+        # 整轮(含取数/落盘)互斥守卫: 定时循环与手动触发共用, 保证同时只有一次同步在执行
+        self._round_guard = threading.Lock()
+        self._force_full = False            # 增量发现大面积滞后时, 下一轮强制全天修复
+        self._full_failures = 0             # 连续修复轮失败计数 (退避用)
         self._empty_rounds = 0               # 连续空轮计数 (escalate 到全天修复)
         self._last_disk_flush_at: float | None = None
         self._last_increment: tuple[date, bool, tuple[int, int, int, int] | None, pl.DataFrame] | None = None
@@ -271,10 +279,22 @@ class MinuteRefreshService:
                     drain_on_gate_close = True
                     interval = self._effective_interval()
                     started = time.time()
-                    self._run_round(stop=stop)
-                    # 固定节奏: 下一轮 = max(本轮起点+间隔, 本轮完成), 不补跑
+                    self._run_round(stop=stop, wait=False)
                     finish = time.time()
-                    self._state.next_round_at = max(started + interval, finish)
+                    # 固定节奏: 下一轮 = max(本轮起点+间隔, 本轮完成), 不补跑。
+                    # 修复轮(全市场全量)耗时长: 完成后必须再等一个间隔, 否则
+                    # 单轮耗时 > 间隔时会变成一轮接一轮连轴转; 失败时指数退避。
+                    if self._state.last_mode == "full":
+                        if self._state.last_error:
+                            self._full_failures = min(self._full_failures + 1, 3)
+                        else:
+                            self._full_failures = 0
+                        gap = min(interval * (2 ** self._full_failures), 600.0)
+                        next_at = max(started + interval, finish + gap)
+                    else:
+                        self._full_failures = 0
+                        next_at = max(started + interval, finish)
+                    self._state.next_round_at = next_at
                     # 等到下一轮 (小步睡眠保持可停/偏好热切换)
                     while not stop.is_set():
                         now = time.time()
@@ -334,6 +354,8 @@ class MinuteRefreshService:
         当日已有数据且覆盖滞后 ≤ _REPAIR_LAG_MINUTES (≈ 3 根余量) → 增量;
         冷启动 / 断档超阈值 / 连续空轮 → 全天修复。
         """
+        if self._force_full:
+            return "full"
         if self._empty_rounds >= _EMPTY_ROUNDS_TO_REPAIR:
             return "full"
         lag = self._today_coverage_lag_minutes()
@@ -341,7 +363,20 @@ class MinuteRefreshService:
             return "full"
         return "increment"
 
-    def _run_round(self, *, force_flush: bool = False, stop: threading.Event | None = None) -> None:
+    def _run_round(
+        self, *, force_flush: bool = False, stop: threading.Event | None = None,
+        wait: bool = True,
+    ) -> None:
+        """执行一轮同步。``wait=False`` 时若已有轮次在执行直接跳过(单飞)。"""
+        if not self._round_guard.acquire(blocking=wait):
+            logger.info("全量分钟轮次跳过: 上一轮仍在执行")
+            return
+        try:
+            self._run_round_body(force_flush=force_flush, stop=stop)
+        finally:
+            self._round_guard.release()
+
+    def _run_round_body(self, *, force_flush: bool = False, stop: threading.Event | None = None) -> None:
         from app.services import kline_sync
 
         stop = stop if stop is not None else self._stop
@@ -371,6 +406,11 @@ class MinuteRefreshService:
                     df, requests = latest if latest is not None else (pl.DataFrame(), 0)
                 else:
                     df, requests = kline_sync.fetch_intraday_universe_increment()
+                if custom is not None and not df.is_empty():
+                    df, repair_requests = self._repair_stale_increment(
+                        df, custom, provider_name, mode_label,
+                    )
+                    requests += repair_requests
                 self._state.last_symbols = (
                     df["symbol"].n_unique() if not df.is_empty() else 0
                 )
@@ -429,6 +469,7 @@ class MinuteRefreshService:
                     self._repo._pending_stock_minutes = None
                     self._last_increment = None
                     self._last_disk_flush_at = time.monotonic()
+                    self._force_full = False
                 else:
                     written = self._apply_increment(df, today_day, minute_dir, basis_raw, force_flush)
                 observer = self._observer
@@ -531,6 +572,47 @@ class MinuteRefreshService:
         return written
 
     @staticmethod
+    def _stale_increment_symbols(df: pl.DataFrame) -> list[str]:
+        """找出增量回包中明显落后于全市场最新分钟的标的 (相对口径)。
+
+        全局断档由 ``_today_coverage_lag_minutes`` 触发全天修复; 这里只抓
+        「别人都到 14:30 了, 某只票还停在 14:25」这类局部缺数。
+        """
+        if df.is_empty() or "symbol" not in df.columns or "datetime" not in df.columns:
+            return []
+        latest = df.group_by("symbol").agg(pl.col("datetime").max().alias("_mx"))
+        top = latest["_mx"].max()
+        if top is None:
+            return []
+        cutoff = top - _STALE_TOLERANCE
+        return latest.filter(pl.col("_mx") < cutoff)["symbol"].cast(pl.Utf8).to_list()
+
+    def _repair_stale_increment(
+        self, df: pl.DataFrame, custom: object, provider_name: str, mode_label: str,
+    ) -> tuple[pl.DataFrame, int]:
+        """增量轮局部缺数自愈: 少量滞后标的用当日全量局部补拉, 大面积滞后升级全量。"""
+        from app.services import kline_sync
+
+        stale = self._stale_increment_symbols(df)
+        if not stale:
+            return df, 0
+        if len(stale) > _STALE_LOCAL_REPAIR_MAX:
+            self._force_full = True
+            logger.warning(
+                "全量分钟[%s] %d 只标的滞后, 下一轮升级为全天修复", mode_label, len(stale),
+            )
+            return df, 0
+        repair_df, repair_requests = kline_sync.fetch_intraday_custom_batch(
+            custom, provider_name, stale,
+        )
+        if repair_df.is_empty():
+            logger.warning("全量分钟[%s] 滞后标的 %d 只局部补拉仍为空", mode_label, len(stale))
+            return df, repair_requests
+        logger.info("全量分钟[%s] 局部补拉滞后标的 %d 只", mode_label, len(stale))
+        merged = pl.concat([df, repair_df], how="diagonal_relaxed")
+        return merged, repair_requests
+
+    @staticmethod
     def _filter_increment_df(df: pl.DataFrame, minute_dir: Path, today_day: date) -> pl.DataFrame:
         """增量拉取会因停牌股带回前几日旧 K 线；已落盘的往日分区直接跳过，避免反复重写历史百万行。"""
         if df.is_empty() or "datetime" not in df.columns:
@@ -623,8 +705,17 @@ class MinuteRefreshService:
         }
 
     def trigger_manual_round(self) -> dict[str, Any]:
-        """手动触发一轮 (无视时段门控, 但仍受能力门控); 供状态页「立即刷新」。"""
+        """手动触发一轮 (无视时段门控, 但仍受能力门控); 供状态页「立即刷新」。
+
+        单飞: 已有轮次在执行时直接返回 busy, 不再排队/并发。
+        """
         if not self.capability_ok():
             return {"ok": False, "reason": self._gate_reason() or "capability"}
-        threading.Thread(target=self._run_round, kwargs={"force_flush": True}, daemon=True, name="minute-refresh-manual").start()
+        if self._round_guard.locked():
+            return {"ok": False, "reason": "busy"}
+        threading.Thread(
+            target=self._run_round, kwargs={"force_flush": True, "wait": False},
+            daemon=True, name="minute-refresh-manual",
+        ).start()
+        return {"ok": True}
         return {"ok": True}

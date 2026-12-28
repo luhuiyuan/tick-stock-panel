@@ -1017,3 +1017,128 @@ def test_select_server_skips_cached_ip_in_exclude(monkeypatch):
     picked = client._select_server(exclude_ips=frozenset({"1.1.1.1"}))
     assert picked == ("2.2.2.2", 7709)
     client.reset_server_cache()
+
+
+# ── 全量分钟批量取数 (分片 + 长连接复用 + 增量) ──────────────────────
+
+
+def test_fetch_bars_batch_reuses_connections_per_worker(monkeypatch):
+    """250 只按 100 分 3 片、2 个 worker: 连接只开 2 条(复用), 每片回调 5 根。"""
+    connects = []
+
+    class _FakeApi:
+        def __init__(self, raise_exception=False):
+            self._connected = False
+
+        def connect(self, ip, port, time_out=2.0):
+            connects.append((ip, port))
+            self._connected = True
+            return self
+
+        def disconnect(self):
+            self._connected = False
+
+        def get_security_bars(self, category, market, code, start, count):
+            return [{
+                "year": 2026, "month": 12, "day": 28, "hour": 10, "minute": i,
+                "open": 1.0, "high": 1.1, "low": 0.9, "close": 1.05,
+                "vol": 100.0, "amount": 105.0,
+            } for i in range(min(count, 5))]
+
+    monkeypatch.setattr(client, "_batch_servers", lambda limit: [("1.1.1.1", 7709), ("2.2.2.2", 7709)][:limit])
+    monkeypatch.setattr(client, "_import_api", lambda: _FakeApi)
+    received: list[tuple[list[str], dict]] = []
+    symbols = [f"{i:06d}.SZ" for i in range(1, 251)]
+    client.fetch_bars_batch(
+        symbols, 8, 5, workers=2, chunk_size=100,
+        on_chunk=lambda chunk, rows: received.append((chunk, rows)),
+    )
+    assert len(received) == 3
+    assert sum(len(chunk) for chunk, _ in received) == 250
+    assert all(len(rows) == len(chunk) for chunk, rows in received)
+    assert all(len(bars) == 5 for _, rows in received for bars in rows.values())
+    assert 1 <= len(connects) <= 2  # 每个 worker 一条长连接, 跨片复用
+
+
+def test_get_intraday_latest_keeps_only_today_and_converts_volume(monkeypatch):
+    captured: dict = {}
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+
+    def fake_batch(symbols, category, count, *, index=False, workers=6, chunk_size=100,
+                   on_chunk=None, on_chunk_done=None):
+        captured.update(symbols=list(symbols), category=category, count=count,
+                        workers=workers, chunk_size=chunk_size)
+        rows = {
+            "000001.SZ": [
+                {"datetime": f"{yesterday.isoformat()} 14:59:00", "open": 9, "high": 9,
+                 "low": 9, "close": 9, "vol": 100, "amount": 900},
+                {"datetime": f"{today.isoformat()} 09:31:00", "open": 10, "high": 10.2,
+                 "low": 9.9, "close": 10.1, "vol": 8800, "amount": 8800},
+                {"datetime": f"{today.isoformat()} 09:32:00", "open": 10.1, "high": 10.3,
+                 "low": 10.0, "close": 10.2, "vol": 4400, "amount": 4400},
+            ]
+        }
+        if on_chunk is not None:
+            on_chunk(["000001.SZ"], rows)
+        if on_chunk_done is not None:
+            on_chunk_done(1, 1)
+
+    monkeypatch.setattr(client, "fetch_bars_batch", fake_batch)
+    frame = QatdxProvider().get_intraday_latest(["000001.SZ"], count=5)
+    assert captured["count"] == 5
+    assert captured["chunk_size"] == 100
+    assert captured["workers"] == 6
+    assert captured["category"] == 8
+    assert frame.height == 2  # 昨日的旧 K 被当日窗口滤掉
+    assert frame["datetime"].to_list() == [
+        datetime.combine(today, time(9, 31)), datetime.combine(today, time(9, 32)),
+    ]
+    assert frame["volume"].to_list() == [88.0, 44.0]  # 股 → 手
+    assert frame["datetime"].dtype.time_zone is None
+
+
+def test_get_intraday_batch_requests_full_day_and_filters_window(monkeypatch):
+    captured: dict = {}
+    today = date.today()
+
+    def fake_batch(symbols, category, count, *, index=False, workers=6, chunk_size=100,
+                   on_chunk=None, on_chunk_done=None):
+        captured.update(symbols=list(symbols), count=count)
+        rows = {
+            "000001.SZ": [
+                {"datetime": f"{today.isoformat()} 08:59:00", "open": 1, "high": 1,
+                 "low": 1, "close": 1, "vol": 100, "amount": 100},
+                {"datetime": f"{today.isoformat()} 09:31:00", "open": 10, "high": 10,
+                 "low": 10, "close": 10, "vol": 200, "amount": 2000},
+                {"datetime": f"{today.isoformat()} 15:10:00", "open": 11, "high": 11,
+                 "low": 11, "close": 11, "vol": 300, "amount": 3300},
+            ]
+        }
+        if on_chunk is not None:
+            on_chunk(["000001.SZ"], rows)
+
+    monkeypatch.setattr(client, "fetch_bars_batch", fake_batch)
+    frame = QatdxProvider().get_intraday_batch(["000001.SZ"])
+    assert captured["count"] == 240
+    assert frame.height == 2  # 09:00 之前的不收
+    assert frame["volume"].to_list() == [2.0, 3.0]
+
+
+def test_get_intraday_latest_default_universe_reads_instruments(monkeypatch):
+    import app.plugins.qatdx.provider as provider_module
+
+    monkeypatch.setattr(provider_module, "_universe_cache", {"at": 0.0, "symbols": []})
+    monkeypatch.setattr(
+        QatdxProvider, "get_instruments",
+        lambda self, asset_type="stock": [{"symbol": "600000.SH"}, {"symbol": "000001.SZ"}],
+    )
+    captured: dict = {}
+
+    def fake_batch(symbols, category, count, **kwargs):
+        captured["symbols"] = list(symbols)
+
+    monkeypatch.setattr(client, "fetch_bars_batch", fake_batch)
+    frame = QatdxProvider().get_intraday_latest()
+    assert captured["symbols"] == ["000001.SZ", "600000.SH"]  # 排序去重后的全市场
+    assert frame.is_empty()

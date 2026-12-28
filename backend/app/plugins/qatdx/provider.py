@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
+import time as _time
 from collections.abc import Callable, Iterator
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
@@ -156,6 +158,48 @@ def _as_date(value: Any) -> date | None:
         except ValueError:
             return None
     return None
+
+
+# 全量分钟批量取数: 每片 100 只、最多 6 台主站并行长连接复用。
+# 实测 6 主站并行约 7.7ms/只 (全市场 5228 只约 40s), 远快于逐只建连的 40~60ms。
+_INTRADAY_CHUNK = 100
+_INTRADAY_WORKERS = 6
+# 全市场标的缓存: get_instruments 要拉 3 个市场的证券列表(market=2 还常失败重试),
+# 每轮都拉会白等十几秒; 证券列表一天内几乎不变, 缓存一小时。
+_UNIVERSE_TTL_S = 3600
+_universe_cache: dict[str, Any] = {"at": 0.0, "symbols": []}
+_universe_lock = threading.Lock()
+
+
+def _minute_chunk_frame(rows_by_symbol: dict[str, list[dict]], start: datetime, end: datetime) -> pl.DataFrame:
+    """把一片标的的原始分钟回包转成 canonical 8 列帧(成交量股→手)。"""
+    rows: list[dict] = []
+    for symbol, bars in rows_by_symbol.items():
+        for item in bars:
+            stamp = _bar_datetime(item)
+            if stamp is None or stamp < start or stamp > end:
+                continue
+            rows.append({
+                "symbol": symbol,
+                "datetime": stamp,
+                "open": item.get("open"),
+                "high": item.get("high"),
+                "low": item.get("low"),
+                "close": item.get("close"),
+                "volume": _shares_to_lots(item.get("vol", item.get("volume"))),
+                "amount": item.get("amount"),
+            })
+    if not rows:
+        return pl.DataFrame()
+    return pl.DataFrame(rows).with_columns(
+        pl.col("datetime").cast(pl.Datetime("us")),
+        pl.col("open").cast(pl.Float64),
+        pl.col("high").cast(pl.Float64),
+        pl.col("low").cast(pl.Float64),
+        pl.col("close").cast(pl.Float64),
+        pl.col("volume").cast(pl.Float64),
+        pl.col("amount").cast(pl.Float64),
+    )
 
 
 def _bar_datetime(row: dict) -> datetime | None:
@@ -795,11 +839,89 @@ class QatdxProvider:
             pl.col("volume").cast(pl.Float64),
         )
 
-    def get_intraday_batch(self, symbols: list[str], count: int = 240, asset_type: str = "stock") -> pl.DataFrame:
+    def _fetch_intraday_chunks(
+        self,
+        symbols: list[str],
+        *,
+        start: datetime,
+        end: datetime,
+        count: int,
+        asset_type: str = "stock",
+        on_chunk_done: Callable[[int, int], None] | None = None,
+    ) -> pl.DataFrame:
+        """按 100 只一片拉当日分钟K, 每片归一化成紧凑帧后再汇总(不攒全市场原始行)。"""
+        if not symbols:
+            return pl.DataFrame()
+        frames: list[pl.DataFrame] = []
+        lock = threading.Lock()
+
+        def _on_chunk(_chunk_symbols: list[str], rows_by_symbol: dict[str, list[dict]]) -> None:
+            frame = _minute_chunk_frame(rows_by_symbol, start, end)
+            if not frame.is_empty():
+                with lock:
+                    frames.append(frame)
+
+        client.fetch_bars_batch(
+            symbols,
+            client.bar_category("1m") or 8,
+            int(count),
+            index=(asset_type == "index"),
+            workers=_INTRADAY_WORKERS,
+            chunk_size=_INTRADAY_CHUNK,
+            on_chunk=_on_chunk,
+            on_chunk_done=on_chunk_done,
+        )
+        if not frames:
+            return pl.DataFrame()
+        return pl.concat(frames, how="diagonal_relaxed")
+
+    def _stock_universe(self) -> list[str]:
+        """全市场 A 股代码表(缓存 1 小时, 失败回退上次缓存)。"""
+        now = _time.time()
+        with _universe_lock:
+            if _universe_cache["symbols"] and now - float(_universe_cache["at"]) < _UNIVERSE_TTL_S:
+                return list(_universe_cache["symbols"])
+        try:
+            rows = self.get_instruments("stock")
+            syms = sorted({str(row["symbol"]) for row in rows if row.get("symbol")})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("qatdx 全市场标的列表失败: %s", exc)
+            syms = []
+        if syms:
+            with _universe_lock:
+                _universe_cache.update(at=now, symbols=syms)
+            return list(syms)
+        with _universe_lock:
+            return list(_universe_cache["symbols"])
+
+    def get_intraday_batch(
+        self, symbols: list[str], count: int = 240, asset_type: str = "stock",
+    ) -> pl.DataFrame:
+        """全量分钟修复轮: 当日窗口每只取最近 ``count`` 根 1m(分片并行, 不逐票建连)。"""
         today = date.today()
         start = datetime.combine(today, time(9, 0))
         end = datetime.combine(today, time(15, 10))
-        return self.get_minute(symbols, start, end, asset_type=asset_type, freq="1m")
+        return self._fetch_intraday_chunks(
+            list(symbols or []), start=start, end=end, count=max(1, int(count)),
+            asset_type=asset_type,
+        )
+
+    def get_intraday_latest(self, symbols: list[str] | None = None, count: int = 5) -> pl.DataFrame:
+        """全量分钟稳态增量轮: 每只返回当日最新 ``count`` 根 1m。
+
+        只保留当日(当日窗口过滤), 停牌股回包里的往日旧 K 会被滤掉, 不污染历史分区。
+        ``symbols=None`` 时用全市场标的表(缓存 1 小时)。
+        """
+        syms = list(symbols) if symbols else self._stock_universe()
+        if not syms:
+            logger.warning("qatdx get_intraday_latest: 标的列表为空")
+            return pl.DataFrame()
+        today = date.today()
+        start = datetime.combine(today, time(0, 0))
+        end = datetime.combine(today, time(15, 10))
+        return self._fetch_intraday_chunks(
+            syms, start=start, end=end, count=max(1, int(count)),
+        )
 
     def get_realtime(self, universes: list[str] | None = None, symbols: list[str] | None = None) -> list[dict]:
         del universes
