@@ -82,8 +82,9 @@ EXECUTION_BACKEND = "python_history_legacy"
 
 LOOKBACK_DAYS = 15
 
-# filter_history 动态依赖的公开字段 (high/close/amount/change_pct 为基础行情列)
-REQUIRED_FEATURES = {"ma20"}
+# filter_history 动态依赖的公开字段; amount / change_pct 不在默认 OHLCV 内,
+# 必须显式声明, 否则回测按依赖裁剪的窄面板缺列。
+REQUIRED_FEATURES = {"ma20", "amount", "change_pct"}
 
 BASIC_FILTER = {
     "price_min": 3,
@@ -105,10 +106,15 @@ ALERTS = []
 
 
 def filter_history(df: pl.DataFrame, params: dict) -> pl.DataFrame:
-    """历史窗口过滤: 返回满足条件的股票 (含所有历史行, 引擎再按 as_of 裁剪)。
+    """历史窗口过滤: 返回全区间内所有命中行 (含 symbol/date), 引擎按 as_of 裁剪。
 
-    条件 1-8 在此检查; BASIC_FILTER (价格/ST/新股/板块) 由引擎在 as_of 日检查。
+    条件 1-8 必须在每个交易日分别判定。旧实现按 symbol 取整个传入面板末尾
+    15 行聚合再 join 回全部日期, 回测整段传入时会把区间末日条件套到所有日期。
+    这里改为按 symbol 向量化滚动窗口, 逐日输出命中行。
+    BASIC_FILTER (价格/ST/新股/板块) 由引擎在 as_of 日检查。
     """
+    if df.is_empty():
+        return df
     df = df.sort(["symbol", "date"])
 
     # 从参数提取阈值 (用户输入为百分比/亿元, 转为小数/元)
@@ -117,54 +123,43 @@ def filter_history(df: pl.DataFrame, params: dict) -> pl.DataFrame:
     shrink_ratio = float(params.get("shrink_ratio", 0.5))
     drawdown_min = float(params.get("drawdown_min", 8.0)) / 100.0
 
-    # 按 symbol 分组, 取近 N 个交易日的统计量
-    stats = (
-        df.group_by("symbol", maintain_order=True)
-        .agg(
-            # 条件 1: 近15日平均成交额
-            pl.col("amount").tail(15).mean().alias("_avg_amount_15"),
-            # 条件 2: 量峰/价峰位置 (近10日最大值 == 近15日最大值 = 双峰在近10日内)
-            pl.col("amount").tail(15).max().alias("_peak_amount"),
-            pl.col("amount").tail(10).max().alias("_peak_amount_10d"),
-            pl.col("high").tail(15).max().alias("_peak_high"),
-            pl.col("high").tail(10).max().alias("_peak_high_10d"),
-            # 条件 6/7/8: 最新收盘、最新成交额、MA20
-            pl.col("close").last().alias("_last_close"),
-            pl.col("amount").last().alias("_last_amount"),
-            pl.col("ma20").last().alias("_last_ma20"),
-            # 条件 5: 近5日累计涨幅
-            pl.col("change_pct").tail(5).sum().alias("_sum_change_5d"),
-            # 条件 8: 企稳 = 最近一日涨幅 > 前一日涨幅 (跌幅收窄或翻红)
-            pl.col("change_pct").last().alias("_last_change"),
-            pl.col("change_pct").tail(2).first().alias("_prev_change"),
-            # 数据完整性: 确保有足够交易日
-            pl.col("date").count().alias("_day_count"),
-        )
-        .with_columns(
-            # 评分用: 回撤深度与缩量程度 (越大越充分)
-            (1 - pl.col("_last_close") / pl.col("_peak_high")).alias("_drawdown_pct"),
-            (1 - pl.col("_last_amount") / pl.col("_peak_amount")).alias("_shrink_pct"),
-        )
-        .filter(
-            (pl.col("_day_count") >= 15)
-            & (pl.col("_avg_amount_15") > avg_amt_min)
-            # 条件 2: 量峰与价峰均出现在近10个交易日内
-            & (pl.col("_peak_amount_10d") == pl.col("_peak_amount"))
-            & (pl.col("_peak_high_10d") == pl.col("_peak_high"))
-            # 条件 3: 显著放量
-            & (pl.col("_peak_amount") >= pl.col("_avg_amount_15") * peak_vol_ratio)
-            # 条件 4: 高点回撤充分
-            & (pl.col("_drawdown_pct") >= drawdown_min)
-            # 条件 5: 近5日累计下跌
-            & (pl.col("_sum_change_5d") < 0)
-            # 条件 6: 回落中明显缩量
-            & (pl.col("_last_amount") <= pl.col("_peak_amount") * shrink_ratio)
-            # 条件 7: 收盘跌破 MA20
-            & (pl.col("_last_close") < pl.col("_last_ma20"))
-            # 条件 8: 末日止跌企稳 (跌幅收窄或翻红)
-            & (pl.col("_last_change") > pl.col("_prev_change"))
-        )
+    # 按 symbol 计算"截至当日"的滚动窗口 (含当日), 逐日判定而非只看末日
+    df = df.with_columns(
+        # 条件 1: 近15日平均成交额
+        pl.col("amount").rolling_mean(window_size=15).over("symbol").alias("_avg_amount_15"),
+        # 条件 2: 量峰/价峰位置 (近10日最大值 == 近15日最大值 = 双峰在近10日内)
+        pl.col("amount").rolling_max(window_size=15).over("symbol").alias("_peak_amount"),
+        pl.col("amount").rolling_max(window_size=10).over("symbol").alias("_peak_amount_10d"),
+        pl.col("high").rolling_max(window_size=15).over("symbol").alias("_peak_high"),
+        pl.col("high").rolling_max(window_size=10).over("symbol").alias("_peak_high_10d"),
+        # 条件 5: 近5日累计涨幅
+        pl.col("change_pct").rolling_sum(window_size=5).over("symbol").alias("_sum_change_5d"),
+        # 条件 8: 企稳 = 当日涨幅 > 前一日涨幅 (跌幅收窄或翻红)
+        pl.col("change_pct").shift(1).over("symbol").alias("_prev_change"),
+        # 数据完整性: 确保有足够交易日
+        pl.col("date").cum_count().over("symbol").alias("_day_count"),
+    ).with_columns(
+        # 评分用: 回撤深度与缩量程度 (越大越充分)
+        (1 - pl.col("close") / pl.col("_peak_high")).alias("_drawdown_pct"),
+        (1 - pl.col("amount") / pl.col("_peak_amount")).alias("_shrink_pct"),
     )
 
-    # 返回通过筛选的股票的全部历史行 (引擎会按 as_of 裁剪到目标日)
-    return df.join(stats, on="symbol", how="inner")
+    return df.filter(
+        (pl.col("_day_count") >= 15)
+        & (pl.col("_avg_amount_15") > avg_amt_min)
+        # 条件 2: 量峰与价峰均出现在近10个交易日内
+        & (pl.col("_peak_amount_10d") == pl.col("_peak_amount"))
+        & (pl.col("_peak_high_10d") == pl.col("_peak_high"))
+        # 条件 3: 显著放量
+        & (pl.col("_peak_amount") >= pl.col("_avg_amount_15") * peak_vol_ratio)
+        # 条件 4: 高点回撤充分
+        & (pl.col("_drawdown_pct") >= drawdown_min)
+        # 条件 5: 近5日累计下跌
+        & (pl.col("_sum_change_5d") < 0)
+        # 条件 6: 回落中明显缩量
+        & (pl.col("amount") <= pl.col("_peak_amount") * shrink_ratio)
+        # 条件 7: 收盘跌破 MA20
+        & (pl.col("close") < pl.col("ma20"))
+        # 条件 8: 当日止跌企稳 (跌幅收窄或翻红)
+        & (pl.col("change_pct") > pl.col("_prev_change"))
+    )

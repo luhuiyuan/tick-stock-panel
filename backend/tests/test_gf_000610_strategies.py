@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from pathlib import Path
+import shutil
 
 import polars as pl
+import pytest
 
+from app.backtest.strategy import StrategyBacktestService, StrategyDependencyResolver
 from app.strategy.engine import StrategyEngine
 
 
@@ -19,6 +22,7 @@ STRATEGY_IDS = {
 }
 
 CUSTOM_DIR = Path(__file__).resolve().parents[2] / "data" / "strategies" / "custom"
+SEED_DIR = Path(__file__).resolve().parents[1] / "app" / "strategy" / "seeds"
 
 
 def test_gf_000610_strategies_load_through_existing_engine():
@@ -110,3 +114,89 @@ def test_crash_day_dip_detects_each_crash_day_in_full_range():
     # 只有跌幅深于中位数 2pp 的那只 (-14%) 命中
     assert result.height == 1
     assert result["symbol"][0] == "000002.SZ"
+
+
+def _volume_peak_panel() -> tuple[pl.DataFrame, date]:
+    """构造一个在区间中段命中「放量双峰缩量企稳」的 30 日面板。
+
+    命中条件只在中段某一天成立, 后续交易日已反弹/放量; 用于验证 filter_history
+    按逐日滚动窗口判定, 而不是把整段区间末日条件套到所有日期。
+    """
+    start = date(2026, 1, 1)
+    # 前 12 日横盘, 第 12 日放量冲高 (量峰/价峰), 随后缩量回调,
+    # 第 20 日跌幅收窄企稳 (命中), 之后反弹使条件失效。
+    closes = [100.0] * 12 + [109, 106, 103, 100, 97, 94, 91, 88] + [90, 92, 94, 96, 98, 99, 100, 99, 98, 97]
+    rows = []
+    for symbol, peak_amount, peak_high, momentum in (
+        ("000001.SZ", 100e6, 110.0, 0.1),
+        ("000002.SZ", 120e6, 120.0, 0.2),
+    ):
+        base_amount = 20e6 if symbol == "000001.SZ" else 25e6
+        for i, close in enumerate(closes):
+            prev = closes[i - 1] if i > 0 else close
+            rows.append({
+                "symbol": symbol,
+                "name": symbol,
+                "date": start + timedelta(days=i),
+                "open": close,
+                "high": peak_high if i == 12 else 100.0,
+                "low": close,
+                "close": close,
+                "volume": 1_000_000.0,
+                "amount": peak_amount if i == 12 else base_amount,
+                "change_pct": close / prev - 1,
+                "ma20": 99.0,
+                "momentum_20d": momentum,
+            })
+    return pl.DataFrame(rows), start + timedelta(days=20)
+
+
+def test_volume_peak_pullback_detects_midrange_day_not_range_tail():
+    engine = StrategyEngine(strategy_dirs=[CUSTOM_DIR])
+    strategy = engine.get("lab_volume_peak_pullback")
+    panel, target = _volume_peak_panel()
+
+    result = strategy.filter_history_fn(panel, {})
+
+    assert sorted(result["date"].unique().to_list()) == [target]
+    assert sorted(result["symbol"].unique().to_list()) == ["000001.SZ", "000002.SZ"]
+    assert {"_shrink_pct", "_drawdown_pct", "_avg_amount_15"} <= set(result.columns)
+
+
+@pytest.mark.parametrize("strategy_dir", [SEED_DIR, CUSTOM_DIR], ids=["seed", "runtime"])
+def test_volume_peak_pullback_scores_narrow_backtest_panel_from_resolved_dependencies(strategy_dir, tmp_path):
+    # 只拷贝目标策略, 避免加载整个 seeds 目录引入无关策略。
+    shutil.copy(strategy_dir / "volume_peak_pullback.py", tmp_path / "volume_peak_pullback.py")
+    engine = StrategyEngine(strategy_dirs=[tmp_path])
+    strategy = engine.get("lab_volume_peak_pullback")
+    panel, target = _volume_peak_panel()
+
+    plan = StrategyDependencyResolver().resolve(
+        strategy,
+        params={},
+        basic_filter=strategy.basic_filter,
+        entry_signals=strategy.entry_signals,
+        exit_signals=strategy.exit_signals,
+    )
+    available = (
+        set(plan.base_columns) | set(plan.indicator_columns)
+        | set(plan.instrument_columns)
+    )
+    assert {"amount", "change_pct", "ma20"} <= available
+    # 模拟回测按依赖计划装配出的窄面板: 只保留解析计划声明的列。
+    narrow = panel.select(sorted(available & set(panel.columns)))
+    service = StrategyBacktestService(engine=None, strategy_engine=None)  # type: ignore[arg-type]
+
+    scored, candidate, _, _ = service._evaluate_panel_decisions(
+        narrow, strategy, {}, {}, strategy.basic_filter, [], [],
+    )
+
+    hits = scored.filter(candidate)
+    assert set(hits["date"].to_list()) == {target}
+    scores = dict(zip(hits["symbol"].to_list(), hits["score"].to_list(), strict=True))
+    # 四个评分项均参与截面归一化 (若 _shrink/_drawdown/_avg_amount 被丢弃,
+    # 只剩 momentum_20d 时分数会是 A=0, B=100)。A: shrink=0.8, drawdown=9/110,
+    # avg=25.333M, momentum=0.1; B: shrink=0.7917, drawdown=0.25, avg=31.333M,
+    # momentum=0.2, 按 0.3/0.3/0.2/0.2 权重得到 30 / 70。
+    assert scores == pytest.approx({"000001.SZ": 30.0, "000002.SZ": 70.0})
+    assert "_shrink_pct" not in scored.columns

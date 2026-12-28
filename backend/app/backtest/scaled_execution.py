@@ -18,7 +18,7 @@ from app.backtest.engine import (
     TradeRecord,
 )
 from app.backtest.matrix import MarketMatrix
-from app.backtest.swing_rules import replay_grid, replay_turtle
+from app.backtest.swing_rules import ReplayCancelled, replay_grid, replay_turtle
 
 
 def _as_date(label: str) -> date:
@@ -55,6 +55,17 @@ def simulate_scaled(
     if rows == 0 or cols == 0:
         return BacktestEngine._empty_result()
     fill = "open_t+1" if config.entry_fill == "open_t+1" else "close_t"
+    labels = [str(label)[:10] for label in matrix.timestamp_labels]
+
+    def _replay_progress(done: int, total: int) -> None:
+        if progress_cb is not None:
+            progress_cb({
+                "day": done,
+                "total": total,
+                "date": labels[min(max(done - 1, 0), rows - 1)],
+                "phase": "scaled_execution",
+            })
+
     common = dict(
         params=params or {},
         tradable=prices["tradable"],
@@ -72,13 +83,22 @@ def simulate_scaled(
     else:
         # KHunter backtests the signal bar and trades the next open. close_t is
         # only used when the user explicitly asks the matcher for same-bar fills.
-        book = replay_turtle(prices["open_"], prices["high"], prices["low"], prices["close"], **common)
+        try:
+            book = replay_turtle(
+                prices["open_"], prices["high"], prices["low"], prices["close"],
+                progress_cb=_replay_progress if progress_cb is not None else None,
+                cancel_event=cancel_event,
+                **common,
+            )
+        except ReplayCancelled:
+            empty = BacktestEngine._empty_result()
+            empty.stats["error"] = "cancelled"
+            return empty
     if cancel_event is not None and cancel_event.is_set():
         empty = BacktestEngine._empty_result()
         empty.stats["error"] = "cancelled"
         return empty
 
-    labels = [str(label)[:10] for label in matrix.timestamp_labels]
     close = prices["close"]
     equity_values: list[float] = []
     exposure_values: list[float] = []

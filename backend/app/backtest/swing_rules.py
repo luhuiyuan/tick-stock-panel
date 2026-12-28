@@ -20,7 +20,9 @@ The book below is the shared state machine for scans and the scaled matcher.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
@@ -453,6 +455,10 @@ class BookResult:
     cash: np.ndarray | None = None
 
 
+class ReplayCancelled(RuntimeError):
+    """Raised by replay_turtle when a caller cancels a long replay."""
+
+
 def _one_price_limit(open_, high, low, close, flag: bool) -> bool:
     prices = (float(open_), float(high), float(low), float(close))
     if not all(np.isfinite(price) and price > 0 for price in prices):
@@ -642,15 +648,31 @@ def replay_turtle(
     fill: str = "open_t+1",
     max_positions: int = 10,
     max_exposure_pct: float = 1.0,
+    progress_cb: Callable[[int, int], None] | None = None,
+    cancel_event: Any = None,
 ) -> BookResult:
     """Turtle book. Default fill is next open, matching KHunter backtest mode.
 
     Sell is checked before add. Add count and last-add price move only after
     the add order fills. ``last_add_price`` stays the signal-bar close.
+
+    Performance: 信号阶段在全市场约 5200 只股票上运行, 每笔买入都要重算全市场
+    市值会让复杂度退化为 ``成交笔数 × 标的数``。这里逐 bar 向量化计算一次
+    持仓市值, 成交时只 O(1) 更新该标的市值差; 逐 bar 只遍历持仓与满足入场
+    必要条件的标的, 同时保持原有成交顺序与资金约束语义完全一致。
     """
     params = {**TURTLE_DEFAULTS, **(params or {})}
     ind = turtle_indicators(open_, high, low, close, params)
-    rows, cols = ind["close"].shape
+    opens = ind["open"]
+    highs = ind["high"]
+    lows = ind["low"]
+    closes = ind["close"]
+    prev_closes = ind["prev_close"]
+    ups = ind["up"]
+    downs = ind["down"]
+    atrs = ind["atr"]
+    ma20s = ind["ma20"]
+    rows, cols = closes.shape
     tradable_m = np.ones((rows, cols), dtype=bool) if tradable is None else np.asarray(tradable, dtype=bool).reshape(rows, cols)
     up_m = np.zeros((rows, cols), dtype=bool) if limit_up is None else np.asarray(limit_up, dtype=bool).reshape(rows, cols)
     down_m = np.zeros((rows, cols), dtype=bool) if limit_down is None else np.asarray(limit_down, dtype=bool).reshape(rows, cols)
@@ -671,62 +693,90 @@ def replay_turtle(
     shadow = float(params["upper_shadow_max"])
     max_adds = params["max_additions"]
     max_adds = None if max_adds is not None and int(max_adds) <= 0 else (None if max_adds is None else int(max_adds))
+    max_positions_int = int(max_positions)
+    max_exposure = float(max_exposure_pct)
+    buy_cost = float(buy_cost_pct)
+    sell_cost = float(sell_cost_pct)
+    exit_atr = float(params["exit_atr"])
+    add_atr = float(params["add_atr"])
+    add_profit_min = float(params["add_profit_min"])
+    n_exit = int(params["n_exit"])
+    base_position_amount = float(params["base_position_amount"])
 
-    def _mark(t: int) -> tuple[float, float]:
-        market_value = 0.0
-        for asset in range(cols):
-            if shares[asset] <= 0:
-                continue
-            price = ind["close"][t, asset]
-            if not np.isfinite(price) or price <= 0:
-                price = avg[asset]
-            if np.isfinite(price) and price > 0:
-                market_value += shares[asset] * float(price)
-        return market_value, cash + market_value
+    # 入场必要条件的向量化预筛: 只跳过 turtle_buy_ok 必然返回 False 的格子,
+    # 通过预筛的格子仍调用原函数, 保持边界语义不变。
+    buy_ready = (
+        tradable_m
+        & np.isfinite(closes) & (closes > 0)
+        & np.isfinite(ups) & (highs > ups)
+        & np.isfinite(prev_closes)
+        & (closes > opens) & (closes > prev_closes)
+    )
+    if use_ma:
+        buy_ready &= np.isfinite(ma20s) & (closes > ma20s)
+
+    market_value = 0.0
+    position_count = 0
+
+    def _position_value(t: int, asset: int) -> float:
+        qty = int(shares[asset])
+        if qty <= 0:
+            return 0.0
+        price = closes[t, asset]
+        if not np.isfinite(price) or price <= 0:
+            price = avg[asset]
+        if np.isfinite(price) and price > 0:
+            return qty * float(price)
+        return 0.0
 
     def _try_fill(t: int, asset: int, order: dict) -> None:
-        nonlocal cash
+        nonlocal cash, market_value, position_count
         side = order["side"]
         same_close = not delayed
-        price = float(ind["close"][t, asset] if same_close else ind["open"][t, asset])
+        price = float(closes[t, asset] if same_close else opens[t, asset])
         if side == "buy":
             qty = int(order["qty"] or 0)
             if order["kind"] == "initial":
-                qty = turtle_initial_quantity(price, float(params["base_position_amount"]))
+                qty = turtle_initial_quantity(price, base_position_amount)
             if not _can_buy_bar(
-                ind["open"][t, asset], ind["high"][t, asset], ind["low"][t, asset], ind["close"][t, asset],
+                opens[t, asset], highs[t, asset], lows[t, asset], closes[t, asset],
                 bool(tradable_m[t, asset]), bool(up_m[t, asset]),
                 fill_price=price, same_bar_close=same_close,
             ):
                 return
-            if order["kind"] == "initial" and int(np.count_nonzero(shares > 0)) >= int(max_positions):
+            if order["kind"] == "initial" and position_count >= max_positions_int:
                 return
-            market_value, equity = _mark(t)
-            capacity = equity * float(max_exposure_pct) - market_value
-            cost = qty * price * (1.0 + buy_cost_pct)
+            capacity = (cash + market_value) * max_exposure - market_value
+            cost = qty * price * (1.0 + buy_cost)
             if qty < 100 or cost > cash + 1e-6 or cost > capacity + 1e-6:
                 return
-            cash -= cost
+            old_value = _position_value(t, asset)
             old = int(shares[asset])
+            cash -= cost
             shares[asset] = old + qty
             if old <= 0 or not np.isfinite(avg[asset]):
                 avg[asset] = price
+                if old <= 0:
+                    position_count += 1
             else:
                 avg[asset] = (avg[asset] * old + price * qty) / shares[asset]
             lots[asset].append({"time_id": t, "qty": qty, "price": price})
             if order["kind"] == "add":
                 add_count[asset] = int(order["add_count_after"])
                 last_add[asset] = float(order["signal_close"])
+            market_value += _position_value(t, asset) - old_value
         else:
             if not _can_sell_bar(
-                ind["open"][t, asset], ind["high"][t, asset], ind["low"][t, asset], ind["close"][t, asset],
+                opens[t, asset], highs[t, asset], lows[t, asset], closes[t, asset],
                 bool(tradable_m[t, asset]), bool(down_m[t, asset]), fill_price=price,
             ):
                 return
             qty = min(int(shares[asset]), sellable_shares(lots[asset], t))
             if qty < 100:
                 return
-            cash += qty * price * (1.0 - sell_cost_pct)
+            old_value = _position_value(t, asset)
+            old = int(shares[asset])
+            cash += qty * price * (1.0 - sell_cost)
             remain = qty
             for lot in lots[asset]:
                 if remain <= 0:
@@ -735,13 +785,16 @@ def replay_turtle(
                 lot["qty"] = int(lot["qty"]) - take
                 remain -= take
             lots[asset] = [lot for lot in lots[asset] if int(lot["qty"]) > 0]
-            shares[asset] -= qty
+            shares[asset] = old - qty
             if shares[asset] <= 0:
                 shares[asset] = 0
+                if old > 0:
+                    position_count -= 1
                 avg[asset] = np.nan
                 add_count[asset] = 0
                 last_add[asset] = np.nan
                 lots[asset] = []
+            market_value += _position_value(t, asset) - old_value
         fills.append(BookFill(
             time_id=t, asset=asset, side=side, qty=int(qty), price=price,
             reason=str(order["reason"]), signal_time=int(order["signal_time"]),
@@ -749,29 +802,42 @@ def replay_turtle(
         ))
 
     for t in range(rows):
+        if cancel_event is not None and t % 16 == 0 and cancel_event.is_set():
+            raise ReplayCancelled()
+        close_t = closes[t]
+        mark_prices = np.where(np.isfinite(close_t) & (close_t > 0), close_t, avg)
+        held = shares > 0
+        valid_marks = held & np.isfinite(mark_prices) & (mark_prices > 0)
+        market_value = (
+            float(np.sum(shares[valid_marks].astype(np.float64) * mark_prices[valid_marks]))
+            if held.any() else 0.0
+        )
         if delayed and pending:
-            for asset, order in list(pending.items()):
+            for asset, order in pending.items():
                 _try_fill(t, asset, order)
-            pending = {}
-        for asset in range(cols):
+            pending.clear()
+        held = shares > 0
+        active = np.flatnonzero(held | buy_ready[t])
+        for asset in active:
+            asset = int(asset)
             if not bool(tradable_m[t, asset]):
                 continue
-            bar_open = float(ind["open"][t, asset])
-            bar_high = float(ind["high"][t, asset])
-            bar_low = float(ind["low"][t, asset])
-            bar_close = float(ind["close"][t, asset])
-            prev_close = float(ind["prev_close"][t, asset])
+            bar_open = float(opens[t, asset])
+            bar_high = float(highs[t, asset])
+            bar_low = float(lows[t, asset])
+            bar_close = float(close_t[asset])
+            prev_close = float(prev_closes[t, asset])
             if not np.isfinite(bar_close) or bar_close <= 0:
                 continue
             order = None
             if shares[asset] > 0:
                 sell, reason = turtle_sell_signal(
                     low=bar_low,
-                    down=float(ind["down"][t, asset]),
-                    atr=float(ind["atr"][t, asset]),
+                    down=float(downs[t, asset]),
+                    atr=float(atrs[t, asset]),
                     entry_price=float(avg[asset]) if np.isfinite(avg[asset]) else 0.0,
-                    exit_atr=float(params["exit_atr"]),
-                    n_exit=int(params["n_exit"]),
+                    exit_atr=exit_atr,
+                    n_exit=n_exit,
                 )
                 if sell:
                     exit_[t, asset] = 1
@@ -781,13 +847,13 @@ def replay_turtle(
                     }
                 elif turtle_add_ok(
                     open_=bar_open, high=bar_high, close=bar_close, prev_close=prev_close,
-                    atr=float(ind["atr"][t, asset]), ma20=float(ind["ma20"][t, asset]),
+                    atr=float(atrs[t, asset]), ma20=float(ma20s[t, asset]),
                     entry_price=float(avg[asset]),
                     last_add_price=None if not np.isfinite(last_add[asset]) else float(last_add[asset]),
                     add_count=int(add_count[asset]),
                     max_additions=max_adds,
-                    add_atr=float(params["add_atr"]),
-                    add_profit_min=float(params["add_profit_min"]),
+                    add_atr=add_atr,
+                    add_profit_min=add_profit_min,
                     use_ma_filter=use_ma,
                     upper_shadow_max=shadow,
                 ):
@@ -801,9 +867,9 @@ def replay_turtle(
                         "add_count_after": int(add_count[asset]) + 1,
                         "signal_close": bar_close,
                     }
-            elif turtle_buy_ok(
+            elif buy_ready[t, asset] and turtle_buy_ok(
                 open_=bar_open, high=bar_high, close=bar_close, prev_close=prev_close,
-                up=float(ind["up"][t, asset]), ma20=float(ind["ma20"][t, asset]),
+                up=float(ups[t, asset]), ma20=float(ma20s[t, asset]),
                 use_ma_filter=use_ma, upper_shadow_max=shadow,
             ):
                 entry[t, asset] = 1
@@ -819,6 +885,8 @@ def replay_turtle(
                 _try_fill(t, asset, order)
         cash_path[t] = cash
         share_path[t] = shares
+        if progress_cb is not None and (t == rows - 1 or (t + 1) % 16 == 0):
+            progress_cb(t + 1, rows)
     return BookResult(entry=entry, exit=exit_, fills=fills, shares=share_path, cash=cash_path)
 
 

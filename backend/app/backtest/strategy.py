@@ -2376,6 +2376,11 @@ class StrategyBacktestService:
                     else None
                 )
 
+            if progress_cb is not None:
+                progress_cb({
+                    "day": 0, "total": 0, "date": str(config.start),
+                    "phase": "matrix_signals",
+                })
             scoring = effective_scoring(s.meta.get("scoring"), overrides)
             try:
                 pipeline_config = MatrixPipelineConfig(
@@ -3538,7 +3543,24 @@ class StrategyBacktestService:
             expr = StrategyEngine._basic_filter_expr(panel, basic_filter)
             if expr is not None:
                 basic_mask = panel.select(expr.alias("_basic"))["_basic"].fill_null(False).cast(pl.Boolean)
-        candidate = self._build_candidate_filter_mask(panel, strategy, params, basic_mask)
+        candidate, candidate_extras = self._build_candidate_filter(
+            panel, strategy, params, basic_mask,
+            extra_fields={name for name in fields if name not in panel.columns},
+        )
+        candidate_scoring_columns: list[str] = []
+        if candidate_extras is not None and not candidate_extras.is_empty():
+            # filter_history 可在候选行上产出策略自带的评分字段 (如 _shrink_pct)。
+            # 这些字段不属于公共因子表, 只对命中行求值; 在评分前按 (symbol,date)
+            # 对齐回面板, 评分后再丢弃, 避免丢失策略评分项。
+            candidate_scoring_columns = [
+                col for col in candidate_extras.columns if col not in ("symbol", "date")
+            ]
+            aligned = panel.select(["symbol", "date"]).join(
+                candidate_extras, on=["symbol", "date"], how="left", maintain_order="left",
+            )
+            panel = panel.with_columns(
+                [aligned.get_column(col) for col in candidate_scoring_columns],
+            )
         overlay = StrategyEngine._effective_overlay(overrides)
         if overlay:
             mask, error = self._overlay_panel_mask(panel, overlay)
@@ -3553,8 +3575,9 @@ class StrategyBacktestService:
             missing = {_normalize_signal_name(sig) for sig in [*entry_signals, *exit_signals]} - set(panel.columns)
             if missing:
                 raise ValueError(f"研究态策略缺少信号列: {', '.join(sorted(missing))}")
-        if temporary:
-            panel = panel.drop(temporary, strict=False)
+        drop_columns = [*temporary, *candidate_scoring_columns]
+        if drop_columns:
+            panel = panel.drop(drop_columns, strict=False)
         entry = self._build_entry_mask_from_candidate(
             panel, candidate, strategy, entry_signals, logic=entry_signal_logic,
         )
@@ -3579,10 +3602,29 @@ class StrategyBacktestService:
         basic_mask: pl.Series | None = None,
     ) -> pl.Series:
         """Apply the scanner's history, basic and daily snapshot filters in order."""
+        mask, _ = self._build_candidate_filter(panel, s, params, basic_mask)
+        return mask
+
+    def _build_candidate_filter(
+        self,
+        panel: pl.DataFrame,
+        s: StrategyDef,
+        params: dict,
+        basic_mask: pl.Series | None = None,
+        *,
+        extra_fields: set[str] | None = None,
+    ) -> tuple[pl.Series, pl.DataFrame | None]:
+        """Build the candidate mask and optionally return candidate-row scoring fields.
+
+        ``extra_fields`` are scoring columns absent from the market panel that a
+        strategy's ``filter_history_fn`` computes on matched rows. They are returned
+        as a unique keyed frame so the caller can align them to the panel before
+        scoring; all other candidate columns remain discarded.
+        """
         if not s.filter_history_fn and not s.filter_fn:
             if basic_mask is not None:
-                return basic_mask
-            return pl.Series("_candidate_filter", [True] * len(panel), dtype=pl.Boolean)
+                return basic_mask, None
+            return pl.Series("_candidate_filter", [True] * len(panel), dtype=pl.Boolean), None
 
         keys = ["symbol", "date"]
         try:
@@ -3607,7 +3649,15 @@ class StrategyBacktestService:
                     candidates = pl.concat(daily_keys)
             matched = candidates.select(keys).unique().with_columns(pl.lit(True).alias("_hit"))
             marked = panel.select(keys).join(matched, on=keys, how="left", maintain_order="left")
-            return marked["_hit"].fill_null(False)
+            mask = marked["_hit"].fill_null(False)
+            extras = None
+            if extra_fields and not candidates.is_empty():
+                available = sorted(name for name in extra_fields if name in candidates.columns)
+                if available:
+                    extras = candidates.select([*keys, *available]).unique(
+                        subset=keys, keep="first",
+                    )
+            return mask, extras
         except Exception as exc:
             raise ValueError(f"策略候选过滤失败: {exc}") from exc
 

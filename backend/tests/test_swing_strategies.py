@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+import hashlib
 from pathlib import Path
+import threading
 
 import numpy as np
 import polars as pl
@@ -14,6 +16,7 @@ from app.backtest.swing_rules import (
     grid_decide,
     mean_reversion_masks,
     n_rebound_masks,
+    replay_turtle,
     sellable_shares,
     turtle_add_quantity,
     turtle_buy_ok,
@@ -350,3 +353,88 @@ def test_paper_auto_grid_and_turtle_use_delta_quantities(tmp_path, monkeypatch):
         "symbol": "000001.SZ", "price": 10.0,
     }])
     assert turtle[0]["qty"] == turtle_add_quantity(1100, 1)
+
+
+def _turtle_benchmark_inputs(rows: int, cols: int, seed: int = 7):
+    rng = np.random.default_rng(seed)
+    base = 10 + rng.random(cols) * 20
+    trends = rng.normal(0.002, 0.004, size=(rows, cols)).cumsum(axis=0)
+    close = base[None, :] * (1 + trends)
+    open_ = close * (1 + rng.normal(0, 0.004, size=(rows, cols)))
+    high = np.maximum(open_, close) * (1 + rng.random((rows, cols)) * 0.02)
+    low = np.minimum(open_, close) * (1 - rng.random((rows, cols)) * 0.02)
+    tradable = rng.random((rows, cols)) > 0.02
+    limit_up = rng.random((rows, cols)) < 0.01
+    limit_down = rng.random((rows, cols)) < 0.01
+    return open_, high, low, close, tradable, limit_up, limit_down
+
+
+def _book_digest(result) -> str:
+    digest = hashlib.sha256()
+    for fill in result.fills:
+        digest.update(
+            f"{fill.time_id}|{fill.asset}|{fill.side}|{fill.qty}|{fill.price:.10f}|"
+            f"{fill.reason}|{fill.signal_time}|{fill.shares_after};".encode()
+        )
+    digest.update(b"E" + result.entry.tobytes() + b"X" + result.exit.tobytes())
+    digest.update(np.asarray(result.cash, dtype=np.float64).tobytes())
+    digest.update(np.asarray(result.shares, dtype=np.int64).tobytes())
+    return digest.hexdigest()[:16]
+
+
+def test_turtle_incremental_mark_preserves_multi_asset_book_semantics():
+    """性能优化 (逐 bar 市值 + 增量更新) 必须与原逐笔全市场 _mark 结果一致。
+
+    覆盖现金约束、最大持仓数、加仓/卖出、T+1 与两种成交时点。
+    """
+    open_, high, low, close, tradable, limit_up, limit_down = _turtle_benchmark_inputs(40, 20)
+    cases = [
+        ("open_t+1", 200_000.0, 6, "f1815015ca8590d1"),
+        ("open_t+1", 1.0e12, 20, "b27f33ed6ef0fa5a"),
+        ("close_t", 200_000.0, 6, "961e95d3d97c36db"),
+        ("close_t", 1.0e12, 20, "1882fea3e031eb43"),
+    ]
+    for fill, cash, max_positions, expected in cases:
+        result = replay_turtle(
+            open_, high, low, close,
+            tradable=tradable, limit_up=limit_up, limit_down=limit_down,
+            initial_cash=cash, fill=fill, max_positions=max_positions,
+        )
+        assert _book_digest(result) == expected, (fill, cash, max_positions)
+
+
+def test_turtle_scaled_execution_reports_progress_and_honors_cancel():
+    open_, high, low, close, tradable, limit_up, limit_down = _turtle_benchmark_inputs(20, 5, seed=13)
+    panel = pl.DataFrame([
+        {
+            "symbol": f"{asset:06d}.SZ",
+            "name": f"S{asset}",
+            "date": date(2024, 1, 1) + timedelta(days=day),
+            "open": float(open_[day, asset]),
+            "high": float(high[day, asset]),
+            "low": float(low[day, asset]),
+            "close": float(close[day, asset]),
+            "volume": 1_000_000.0,
+            "signal_limit_up": bool(limit_up[day, asset]),
+            "signal_limit_down": bool(limit_down[day, asset]),
+        }
+        for day in range(open_.shape[0])
+        for asset in range(open_.shape[1])
+    ])
+    matrix = _matrix(panel.to_dicts())
+    config = MatcherConfig(
+        matching="open_t+1", fees_pct=0, slippage_bps=0, stamp_tax_pct=0,
+        initial_capital=1_000_000, max_positions=3,
+    )
+    updates: list[dict] = []
+    result = simulate_scaled(
+        matrix, config, "turtle", {}, progress_cb=updates.append, options=_quiet(),
+    )
+    assert result.stats.get("error") is None
+    assert updates and updates[-1]["day"] == 20 and updates[-1]["total"] == 20
+    assert updates[-1]["phase"] == "scaled_execution"
+
+    cancel = threading.Event()
+    cancel.set()
+    cancelled = simulate_scaled(matrix, config, "turtle", {}, cancel_event=cancel, options=_quiet())
+    assert cancelled.stats.get("error") == "cancelled"
