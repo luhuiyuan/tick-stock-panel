@@ -59,6 +59,12 @@ const COLS: Record<Kind, readonly MetricCol[]> = {
     ['n_trades', '有效交易数', '同时具备入场价与离场价、可计算收益的完整交易笔数。'],
     ['n_days', '有效交易日', '至少产生一笔交易的交易日数，用于判断样本在时间上的分散程度。'],
     ['avg_duration', '平均持有天数', '每笔交易从入场到离场的平均持有交易日数。'],
+    ['total_return', '累计收益', '按逐日等权组合净值累计的区间收益率：每个交易日等权持有当日全部候选、逐日复利。与逐笔平均收益口径不同，更接近按策略连续操作的结果。'],
+    ['annual_return', '年化收益', '把区间累计收益按交易日数折算为年化收益率（按 252 个交易日/年）；区间越短，年化值波动越大。'],
+    ['max_drawdown', '最大回撤', '组合净值从阶段高点到随后低点的最大回撤幅度（负值）；绝对值越大，持有过程越难承受。'],
+    ['sharpe', '夏普比率', '日收益均值 ÷ 日收益标准差 × √252（未扣无风险利率）；越高说明承担单位波动换来的收益越多，负值表示承担波动却没有正收益。'],
+    ['sortino', '索提诺比率', '与夏普同口径，但分母只计下跌波动，不把上涨波动当作风险。'],
+    ['calmar', '卡玛比率', '年化收益 ÷ 最大回撤绝对值；衡量每承受一份回撤换来的年化收益。'],
   ],
 }
 const HINTS = {
@@ -68,11 +74,35 @@ const HINTS = {
   actions: '单行操作：快看（右侧详情）、初检（提交一次初检任务）、确认扫参（提交参数扫描任务）。',
 } as const
 
-const PCT = new Set(['mean', 'up_share', 'down_share', 'up_avg', 'down_avg', 'avg_return', 'median_return', 'win_rate'])
-const RETURNS = new Set(['mean', 'up_avg', 'down_avg', 'avg_return', 'median_return'])
+const PCT = new Set(['mean', 'up_share', 'down_share', 'up_avg', 'down_avg', 'avg_return', 'median_return', 'win_rate',
+  'total_return', 'annual_return', 'max_drawdown'])
+const RETURNS = new Set(['mean', 'up_avg', 'down_avg', 'avg_return', 'median_return', 'total_return', 'annual_return'])
+/** 比值类指标固定两位小数（整数也保留 .00，和盈亏比/夏普等横向对比一致）。 */
+const RATIOS = new Set(['profit_factor', 'up_down_ratio', 'sharpe', 'sortino', 'calmar'])
+/** 组合净值口径指标（与逐笔统计口径不同），详情页单独成组。 */
+const STRATEGY_PORTFOLIO_KEYS = new Set(['total_return', 'annual_return', 'max_drawdown', 'sharpe', 'sortino', 'calmar'])
 const EXTRA_STRATEGY_COLS = ['n_days', 'avg_duration']
 const SIGNAL_COL_WIDTH: Record<string, number> = { mean: 112, up_share: 84, up_avg: 84, down_share: 84, down_avg: 84, up_down_ratio: 76, valid_events: 76, trigger_days: 76 }
 const COLUMN_KEY = 'performance-research:strategy-columns'
+/** 新增组合净值列后升级存储键：旧配置迁移时自动补上这些列。 */
+const COLUMN_KEY_V2 = `${COLUMN_KEY}:v2`
+const DEFAULT_STRATEGY_COLS = COLS.strategy.map(([key]) => key).filter(key => !EXTRA_STRATEGY_COLS.includes(key))
+function loadStrategyCols(): string[] {
+  const all = COLS.strategy.map(([key]) => key)
+  try {
+    const current: unknown = JSON.parse(localStorage.getItem(COLUMN_KEY_V2) ?? 'null')
+    if (Array.isArray(current)) return all.filter(key => current.includes(key))
+    const legacy: unknown = JSON.parse(localStorage.getItem(COLUMN_KEY) ?? 'null')
+    if (Array.isArray(legacy)) {
+      // 旧版列配置没有回撤/年化等净值指标，升级时默认补上，避免看不到新列。
+      const merged = all.filter(key => legacy.includes(key) || STRATEGY_PORTFOLIO_KEYS.has(key))
+      localStorage.setItem(COLUMN_KEY_V2, JSON.stringify(merged))
+      return merged
+    }
+    localStorage.setItem(COLUMN_KEY_V2, JSON.stringify(DEFAULT_STRATEGY_COLS))
+  } catch { /* Fall back to defaults when storage is unavailable or corrupt. */ }
+  return DEFAULT_STRATEGY_COLS
+}
 const size = 20
 const path = (kind: Kind, id: string, version: string) => `${ROOT}/detail?${new URLSearchParams({ kind, id, version })}`
 const stamp = (date: string) => new Date(date).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })
@@ -114,7 +144,7 @@ function useRead<T>(url: string, revision = 0) {
 
 function value(row: Row, key: string) {
   const v = row.metrics?.[key]
-  return v == null || !Number.isFinite(v) ? '—' : PCT.has(key) ? `${(v * 100).toFixed(2)}%` : Number.isInteger(v) ? String(v) : v.toFixed(2)
+  return v == null || !Number.isFinite(v) ? '—' : PCT.has(key) ? `${(v * 100).toFixed(2)}%` : RATIOS.has(key) ? v.toFixed(2) : Number.isInteger(v) ? String(v) : v.toFixed(2)
 }
 
 const EVENT_PAGE_SIZE = 24
@@ -360,11 +390,22 @@ function VersionDetail({ kind, id, initial }: { kind: Kind; id: string; initial?
           </div>)}
         </div>
       </div>}
-    </div> : <div>
-      <GroupTitle title="全量独立执行表现" note="每笔独立计算，非账户净值" />
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
-        {COLS.strategy.map(([k, label, hint]) => <Stat key={k} label={label} text={value(row, k)} hint={hint}
-          tone={RETURNS.has(k) ? sign(row.metrics?.[k]) : undefined} />)}
+    </div> : <div className="space-y-4">
+      <div>
+        <GroupTitle title="逐笔交易统计" note="全量独立执行 · 每笔交易单独计算" />
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
+          {COLS.strategy.filter(([k]) => !STRATEGY_PORTFOLIO_KEYS.has(k)).map(([k, label, hint]) =>
+            <Stat key={k} label={label} text={value(row, k)} hint={hint}
+              tone={RETURNS.has(k) ? sign(row.metrics?.[k]) : undefined} />)}
+        </div>
+      </div>
+      <div>
+        <GroupTitle title="组合净值表现" note="逐日等权净值口径 · 与逐笔统计口径不同" />
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+          {COLS.strategy.filter(([k]) => STRATEGY_PORTFOLIO_KEYS.has(k)).map(([k, label, hint]) =>
+            <Stat key={k} label={label} text={value(row, k)} hint={hint}
+              tone={RETURNS.has(k) ? sign(row.metrics?.[k]) : undefined} />)}
+        </div>
       </div>
     </div>}
 
@@ -396,17 +437,11 @@ const defaults = { period: 'daily', status: 'all', order: 'new', page: 1, sortKe
 export function PerformanceResearch() {
   const [tab, setTab] = useState<Tab>('signal')
   const [settings, setSettings] = useState({ signal: { ...defaults }, strategy: { ...defaults } })
-  const [strategyCols, setStrategyCols] = useState<string[]>(() => {
-    const standard = COLS.strategy.map(([key]) => key).filter(key => !EXTRA_STRATEGY_COLS.includes(key))
-    try {
-      const stored: unknown = JSON.parse(localStorage.getItem(COLUMN_KEY) ?? 'null')
-      return Array.isArray(stored) ? COLS.strategy.map(([key]) => key).filter(key => stored.includes(key)) : standard
-    } catch { return standard }
-  })
+  const [strategyCols, setStrategyCols] = useState<string[]>(loadStrategyCols)
   function toggleColumn(key: string) {
     const next = strategyCols.includes(key) ? strategyCols.filter(col => col !== key) : [...strategyCols, key]
     setStrategyCols(next)
-    try { localStorage.setItem(COLUMN_KEY, JSON.stringify(next)) } catch { /* Settings remain usable in this session. */ }
+    try { localStorage.setItem(COLUMN_KEY_V2, JSON.stringify(next)) } catch { /* Settings remain usable in this session. */ }
   }
   const [revision, setRevision] = useState(0)
   const [researchDetail, setResearchDetail] = useState<{ id: string; name: string } | null>(null)
@@ -585,7 +620,7 @@ export function PerformanceResearch() {
           确认所选扫参（{selected.length}）</button>}
         {tab === 'strategy' && <details className="relative">
           <summary className={`${button} cursor-pointer list-none [&::-webkit-details-marker]:hidden`}><Columns3 size={14} />列设置</summary>
-          <fieldset className="absolute right-0 z-20 mt-1 w-44 space-y-2 rounded-btn border border-border bg-surface p-3 shadow-lg" aria-label="策略指标列">
+          <fieldset className="absolute right-0 z-20 mt-1 max-h-80 w-44 space-y-2 overflow-auto rounded-btn border border-border bg-surface p-3 shadow-lg" aria-label="策略指标列">
             {COLS.strategy.map(([key, label]) => <label key={key} className="flex items-center gap-2">
               <input type="checkbox" className="accent-accent" checked={strategyCols.includes(key)} onChange={() => toggleColumn(key)} />{label}
             </label>)}
