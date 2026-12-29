@@ -182,6 +182,11 @@ def test_turtle_book_adds_four_times_then_stops_and_exits():
     sells = [item for item in result.stats["fills"] if item["side"] == "sell"]
     assert sells and ("低点" in sells[0]["reason"] or "ATR" in sells[0]["reason"])
     assert sells[0]["qty"] == sum(buys)
+    assert result.trades
+    for trade in result.trades:
+        assert str(trade.entry_signal_date) < str(trade.entry_date)
+        if trade.exit_reason != "end":
+            assert str(trade.exit_signal_date) < str(trade.exit_date)
 
 
 def test_mean_reversion_uses_population_bands_and_wilder_rsi():

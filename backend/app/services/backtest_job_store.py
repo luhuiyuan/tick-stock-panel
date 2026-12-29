@@ -228,7 +228,8 @@ class BacktestJobStore:
                 "approved_at TEXT, "
                 "activity TEXT, "
                 "activity_progress TEXT, "
-                "machine_key TEXT"
+                "machine_key TEXT, "
+                "instance_id TEXT"
                 ")"
             )
             node_cols = {r[1] for r in conn.execute("PRAGMA table_info(worker_nodes)").fetchall()}
@@ -238,6 +239,8 @@ class BacktestJobStore:
                 conn.execute("ALTER TABLE worker_nodes ADD COLUMN activity_progress TEXT")
             if "machine_key" not in node_cols:
                 conn.execute("ALTER TABLE worker_nodes ADD COLUMN machine_key TEXT")
+            if "instance_id" not in node_cols:
+                conn.execute("ALTER TABLE worker_nodes ADD COLUMN instance_id TEXT")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_worker_nodes_status ON worker_nodes(status)"
             )
@@ -1343,7 +1346,7 @@ class BacktestJobStore:
         keys = (
             "id", "name", "token_hash", "status", "last_seen_at", "app_version",
             "protocol_version", "platform", "data_revision", "created_at", "approved_at",
-            "activity", "activity_progress", "machine_key",
+            "activity", "activity_progress", "machine_key", "instance_id",
         )
         return dict(zip(keys, row, strict=False))
 
@@ -1435,8 +1438,8 @@ class BacktestJobStore:
             ).fetchall()
         out = []
         for row in rows:
-            node = self._node_row(row[:14])
-            node["current_job_id"] = row[14]
+            node = self._node_row(row[:15])
+            node["current_job_id"] = row[15]
             out.append(node)
         return out
 
@@ -1469,12 +1472,39 @@ class BacktestJobStore:
             conn.commit()
         return cur.rowcount > 0
 
+    @staticmethod
+    def _interrupt_worker_jobs(
+        conn: sqlite3.Connection, node_id: str, *,
+        at: str, running_error: str,
+    ) -> int:
+        rows = conn.execute(
+            "SELECT id, state FROM jobs WHERE worker_id=? AND state IN ('running','cancelling')",
+            (node_id,),
+        ).fetchall()
+        changed = 0
+        for job_id, state in rows:
+            if state == "cancelling":
+                conn.execute(
+                    "UPDATE jobs SET state='cancelled', error='任务已取消', finished_at=?, "
+                    "worker_id=NULL, worker_lease_until=NULL, worker_heartbeat_at=NULL WHERE id=?",
+                    (at, job_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE jobs SET state='interrupted', error=?, finished_at=?, "
+                    "worker_id=NULL, worker_lease_until=NULL, worker_heartbeat_at=NULL WHERE id=?",
+                    (running_error, at, job_id),
+                )
+            changed += 1
+        return changed
+
     def heartbeat_worker(
         self, node_id: str, *, app_version: str | None, protocol_version: str | None,
         platform: str | None, data_revision: str | None,
         running_job_id: str | None = None, progress: list[dict[str, Any]] | None = None,
         activity: str | None = None, activity_progress: dict[str, Any] | None = None,
         lock_seconds: int = 90, machine_key: str | None = None,
+        instance_id: str | None = None,
     ) -> dict[str, Any]:
         at = now()
         lock_until = (datetime.now(UTC) + timedelta(seconds=lock_seconds)).isoformat()
@@ -1484,32 +1514,56 @@ class BacktestJobStore:
         )
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            own = conn.execute(
+                "SELECT machine_key, instance_id FROM worker_nodes WHERE id=?", (node_id,)
+            ).fetchone()
             bind_machine_key = False
-            if machine_key:
-                own = conn.execute(
-                    "SELECT machine_key FROM worker_nodes WHERE id=?", (node_id,)
+            if machine_key and own is not None and not own[0]:
+                owner = conn.execute(
+                    "SELECT id FROM worker_nodes WHERE machine_key=? AND id<>?",
+                    (machine_key, node_id),
                 ).fetchone()
-                if own is not None and not own[0]:
-                    owner = conn.execute(
-                        "SELECT id FROM worker_nodes WHERE machine_key=? AND id<>?",
-                        (machine_key, node_id),
-                    ).fetchone()
-                    bind_machine_key = owner is None
+                bind_machine_key = owner is None
+            # 同一节点来了新的 worker 进程: 旧进程遗留的远程任务立即中断，
+            # 不能静默重新排队后被新进程再次领取。只接受空闲/同步心跳来切换
+            # 实例，避免旧进程延迟到达的任务心跳覆盖新实例或误伤新任务。
+            previous_instance = own[1] if own is not None else None
+            set_instance: str | None = None
+            stale_instance = False
+            if instance_id and own is not None:
+                if previous_instance is None:
+                    if not running_job_id:
+                        self._interrupt_worker_jobs(
+                            conn, node_id, at=at,
+                            running_error="worker 实例已重启，任务已中断，可重新运行",
+                        )
+                    set_instance = instance_id
+                elif previous_instance == instance_id:
+                    set_instance = instance_id
+                elif not running_job_id:
+                    self._interrupt_worker_jobs(
+                        conn, node_id, at=at,
+                        running_error="worker 实例已重启，任务已中断，可重新运行",
+                    )
+                    set_instance = instance_id
+                else:
+                    stale_instance = True
             conn.execute(
                 "UPDATE worker_nodes SET last_seen_at=?, app_version=coalesce(?,app_version), "
                 "protocol_version=coalesce(?,protocol_version), platform=coalesce(?,platform), "
                 "data_revision=coalesce(?,data_revision), activity=coalesce(?,activity), "
-                "activity_progress=coalesce(?,activity_progress)"
+                "activity_progress=coalesce(?,activity_progress), "
+                "instance_id=coalesce(?,instance_id)"
                 + (", machine_key=?" if bind_machine_key else "")
                 + " WHERE id=?",
                 (at, app_version, protocol_version, platform, data_revision,
-                 activity, activity_progress_raw)
+                 activity, activity_progress_raw, set_instance)
                 + ((machine_key,) if bind_machine_key else ())
                 + (node_id,),
             )
-            task_ok = True
+            task_ok = not stale_instance
             cancel = False
-            if running_job_id:
+            if running_job_id and not stale_instance:
                 row = conn.execute(
                     "SELECT state FROM jobs WHERE id=? AND worker_id=?",
                     (running_job_id, node_id),
@@ -1545,13 +1599,13 @@ class BacktestJobStore:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
-                "SELECT id, state FROM jobs WHERE worker_id IS NOT NULL "
+                "SELECT id, worker_id, state FROM jobs WHERE worker_id IS NOT NULL "
                 "AND worker_lease_until IS NOT NULL "
                 "AND state IN ('running','cancelling') AND worker_lease_until < ?",
                 (at,),
             ).fetchall()
             count = 0
-            for job_id, state in rows:
+            for job_id, _worker_id, state in rows:
                 if state == "cancelling":
                     conn.execute(
                         "UPDATE jobs SET state='cancelled', error='任务已取消', finished_at=?, "
@@ -1560,10 +1614,9 @@ class BacktestJobStore:
                     )
                 else:
                     conn.execute(
-                        "UPDATE jobs SET state='queued', started_at=NULL, finished_at=NULL, "
-                        "duration_ms=NULL, worker_id=NULL, worker_lease_until=NULL, "
-                        "worker_heartbeat_at=NULL, worker_data_revision=NULL WHERE id=?",
-                        (job_id,),
+                        "UPDATE jobs SET state='interrupted', error=?, finished_at=?, "
+                        "worker_id=NULL, worker_lease_until=NULL, worker_heartbeat_at=NULL WHERE id=?",
+                        ("worker 心跳超时，任务已中断，可重新运行", at, job_id),
                     )
                 count += 1
             conn.commit()

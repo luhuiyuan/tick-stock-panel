@@ -146,7 +146,9 @@ def worker_heartbeat(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     store = get_store()
     activity = body.get("activity") if isinstance(body.get("activity"), str) else None
     activity_progress = body.get("activity_progress") if isinstance(body.get("activity_progress"), dict) else None
-    store.heartbeat_worker(
+    raw_instance = body.get("instance_id")
+    instance_id = raw_instance.strip()[:64] if isinstance(raw_instance, str) and raw_instance.strip() else None
+    task = store.heartbeat_worker(
         node["id"],
         app_version=body.get("app_version"),
         protocol_version=body.get("protocol_version"),
@@ -158,6 +160,7 @@ def worker_heartbeat(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         activity_progress=activity_progress,
         lock_seconds=90,
         machine_key=_machine_key(body.get("machine_id")),
+        instance_id=instance_id,
     )
     updated = store.get_worker_node(node["id"]) or node
     protocol_ok = (body.get("protocol_version") or updated.get("protocol_version")) == WORKER_PROTOCOL_VERSION
@@ -165,6 +168,8 @@ def worker_heartbeat(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         "status": updated["status"],
         "protocol_ok": protocol_ok,
         "current_manifest_revision": current_manifest_revision(),
+        "task_valid": task.get("task_valid", True),
+        "cancel": bool(task.get("cancel", False)),
     }
 
 
@@ -454,7 +459,7 @@ class RuntimeBody(BaseModel):
 
 
 def _public_node(node: dict[str, Any]) -> dict[str, Any]:
-    out = {k: v for k, v in node.items() if k not in ("token_hash", "machine_key")}
+    out = {k: v for k, v in node.items() if k not in ("token_hash", "machine_key", "instance_id")}
     machine_key = node.get("machine_key")
     out["machine_fingerprint"] = machine_key[:12] if isinstance(machine_key, str) and machine_key else None
     last = node.get("last_seen_at")

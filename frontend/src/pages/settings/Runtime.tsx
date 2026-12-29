@@ -12,6 +12,7 @@ function fmtTime(value?: string | null): string {
 const ACTIVITY_LABEL: Record<string, string> = {
   idle: '空闲',
   syncing_data: '同步数据',
+  syncing_definitions: '同步策略定义',
   running_job: '执行回测',
   waiting_config: '等待配置',
   error: '异常',

@@ -125,9 +125,18 @@ def test_matrix_causal_rolling_passes_without_modifying_inputs():
     report = audit_matrix(market, evaluate(market), evaluate, start="2024-01-04", end="2024-01-12")
     assert report["status"] == "passed"
     assert {c["kind"] for c in report["checks"]} == {"truncate", "perturb"}
-    assert len(report["checks"]) == 6
+    assert len(report["checks"]) == 4
+    assert len({c["cutoff"] for c in report["checks"]}) == 2
     assert all(c["compared_values"] > 0 for c in report["checks"])
     np.testing.assert_equal(market.close, original)
+
+
+def test_matrix_cutoff_sampling_uses_mid_and_end_checkpoints():
+    from app.backtest.evidence import _matrix_cutoffs
+
+    assert _matrix_cutoffs([]) == []
+    assert _matrix_cutoffs([1, 2]) == [1, 2]
+    assert _matrix_cutoffs(list(range(10))) == [4, 9]
 
 
 @pytest.mark.parametrize("leak", ["next_bar", "global_mean", "last_bar"])

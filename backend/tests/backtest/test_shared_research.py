@@ -109,8 +109,9 @@ def test_research_delegation_keeps_io_in_the_host():
     assert statistics.newey_west_t is stats_v2.newey_west_t
     assert walkforward.generate_folds is calendar_folds.generate_folds
     assert filters.stock_pass is entry_filtering.stock_pass
-    assert evidence.audit_matrix is causality.audit_matrix
-    assert evidence.audit_frame is causality.audit_frame
+    assert evidence._perturb_matrix is causality._perturb_matrix
+    assert evidence._perturb_frame is causality._perturb_frame
+    assert evidence._compare_frames is causality._compare_frames
 
 
 def test_regime_alignment_uses_previous_trading_label_and_rejects_gaps():

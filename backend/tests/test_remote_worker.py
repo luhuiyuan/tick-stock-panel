@@ -72,6 +72,139 @@ def test_worker_claim_heartbeat_upload_and_idempotency(tmp_path):
     assert total == 1 and jobs[0]["id"] == job["id"]
 
 
+def test_worker_instance_restart_interrupts_running_job_instead_of_requeue(tmp_path):
+    store = _store(tmp_path)
+    node = store.create_worker_node(
+        name="pc", token_hash="h-restart", app_version="1", protocol_version="1", platform="linux",
+    )
+    store.approve_worker_node(node["id"])
+    job = store.create(
+        request_key="remote-restart", kind="strategy",
+        config={"strategy_id": "s", "start": "2024-01-01", "end": "2024-01-05"},
+        data_revisions={}, dispatch="remote",
+    )
+    idle = store.heartbeat_worker(
+        node["id"], app_version="1", protocol_version="1", platform="linux",
+        data_revision="rev", activity="idle", instance_id="instance-a",
+    )
+    assert idle == {"task_valid": True, "cancel": False}
+    claimed = store.claim_worker_task(node_id=node["id"])
+    assert claimed["id"] == job["id"]
+
+    # 新进程启动后的空闲心跳立即中断旧进程遗留任务，而不是重新排队。
+    restarted = store.heartbeat_worker(
+        node["id"], app_version="1", protocol_version="1", platform="linux",
+        data_revision="rev", activity="idle", instance_id="instance-b",
+    )
+    assert restarted["task_valid"] is True
+    interrupted = store.get(job["id"])
+    assert interrupted["state"] == "interrupted"
+    assert "重启" in interrupted["error"]
+    assert interrupted["worker_id"] is None
+    assert store.claim_worker_task(node_id=node["id"]) is None
+
+    # 旧进程延迟到达的任务心跳不能覆盖新实例，也不能误伤新实例。
+    stale = store.heartbeat_worker(
+        node["id"], app_version="1", protocol_version="1", platform="linux",
+        data_revision="rev", running_job_id=job["id"], activity="running_job",
+        instance_id="instance-a",
+    )
+    assert stale["task_valid"] is False and stale["cancel"] is False
+    assert store.get_worker_node(node["id"])["instance_id"] == "instance-b"
+
+
+def test_expired_worker_lease_interrupts_instead_of_requeue(tmp_path):
+    store = _store(tmp_path)
+    node = store.create_worker_node(
+        name="pc", token_hash="h-expire", app_version="1", protocol_version="1", platform="linux",
+    )
+    store.approve_worker_node(node["id"])
+    job = store.create(
+        request_key="remote-expire", kind="strategy",
+        config={"strategy_id": "s", "start": "2024-01-01", "end": "2024-01-05"},
+        data_revisions={}, dispatch="remote",
+    )
+    assert store.claim_worker_task(node_id=node["id"])["id"] == job["id"]
+    with store.connection() as conn:
+        conn.execute(
+            "UPDATE jobs SET worker_lease_until='2000-01-01T00:00:00+00:00' WHERE id=?",
+            (job["id"],),
+        )
+        conn.commit()
+
+    assert store.expire_worker_leases() == 1
+    interrupted = store.get(job["id"])
+    assert interrupted["state"] == "interrupted"
+    assert "心跳超时" in interrupted["error"]
+    assert interrupted["worker_id"] is None
+    assert store.claim_worker_task(node_id=node["id"]) is None
+
+
+def test_heartbeat_api_returns_cancel_and_task_valid(client):
+    reg = client.post("/api/workers/register", json={
+        "name": "desktop", "app_version": "1", "protocol_version": "1", "platform": "linux",
+    }).json()
+    headers = {"Authorization": f"Bearer {reg['token']}"}
+    client.post(f"/api/backtest-workers/nodes/{reg['node_id']}/approve")
+    store = workers_api.get_store()
+    job = store.create(
+        request_key="remote-cancel-api", kind="strategy",
+        config={"strategy_id": "s", "symbols": None, "start": "2024-01-01", "end": "2024-01-05"},
+        data_revisions={}, dispatch="remote",
+    )
+    claim = client.post("/api/workers/tasks/claim", headers=headers, json={})
+    assert claim.status_code == 200 and claim.json()["id"] == job["id"]
+    hb = client.post("/api/workers/heartbeat", headers=headers, json={
+        "app_version": "1", "protocol_version": "1", "platform": "linux",
+        "running_job_id": job["id"], "instance_id": "instance-http",
+    })
+    assert hb.status_code == 200
+    assert hb.json()["task_valid"] is True and hb.json()["cancel"] is False
+
+    assert store.mark_cancel_requested(job["id"]) is True
+    hb = client.post("/api/workers/heartbeat", headers=headers, json={
+        "app_version": "1", "protocol_version": "1", "platform": "linux",
+        "running_job_id": job["id"], "instance_id": "instance-http",
+    })
+    assert hb.status_code == 200
+    assert hb.json()["task_valid"] is False and hb.json()["cancel"] is True
+
+
+def test_definition_sync_sends_heartbeat_while_running(tmp_path, monkeypatch):
+    import threading
+    import time as _time
+
+    started = threading.Event()
+    release = threading.Event()
+    activities: list[str] = []
+
+    def fake_sync(**_kwargs):
+        started.set()
+        assert release.wait(2)
+        return {"revision": "r", "downloaded": 0, "removed": 0, "files": 0}
+
+    def fake_heartbeat(client, data_dir, *, activity, **kwargs):
+        activities.append(activity)
+        return {}
+
+    monkeypatch.setattr(worker_runtime, "HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setattr(worker_runtime, "sync_worker_definitions", fake_sync)
+    monkeypatch.setattr(worker_runtime, "_post_heartbeat", fake_heartbeat)
+    worker = threading.Thread(
+        target=worker_runtime._sync_definitions_with_heartbeat,
+        args=(object(), tmp_path),
+        kwargs={"cloud_url": "https://cloud.example", "token": "tok", "sharecode": ""},
+    )
+    worker.start()
+    assert started.wait(1)
+    deadline = _time.time() + 2
+    while not activities and _time.time() < deadline:
+        _time.sleep(0.01)
+    release.set()
+    worker.join(timeout=2)
+    assert activities and set(activities) == {"syncing_definitions"}
+
+
 def test_manifest_and_sync_state(tmp_path):
     data = tmp_path / "data"
     f = data / "kline_daily" / "date=2024-01-02" / "part.parquet"

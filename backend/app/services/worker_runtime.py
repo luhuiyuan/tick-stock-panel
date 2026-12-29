@@ -41,6 +41,8 @@ _THREAD: threading.Thread | None = None
 _STATUS_LOCK = threading.Lock()
 _STATUS: dict[str, Any] = {}
 _INFLIGHT_CANCEL: threading.Event | None = None
+# 每次进程启动生成一次；云端据此识别同一节点上的 worker 是否重启。
+_INSTANCE_ID = uuid.uuid4().hex
 
 
 def _worker_dir(data_dir: Path | str | None = None) -> Path:
@@ -292,6 +294,7 @@ def _post_heartbeat(
         "activity": activity,
         "activity_progress": activity_progress or {},
         "machine_id": get_machine_id(data_dir),
+        "instance_id": _INSTANCE_ID,
     }
     if running_job_id:
         payload["running_job_id"] = running_job_id
@@ -373,6 +376,39 @@ def _sync_with_heartbeat(
         return sync_worker_data(
             cloud_url=cloud_url, token=token, data_dir=data_dir,
             manifest=manifest, sharecode=sharecode, progress_cb=progress_cb,
+        )
+    finally:
+        stop_hb.set()
+        hb_thread.join(timeout=2.0)
+
+
+def _sync_definitions_with_heartbeat(
+    client: WorkerCloudClient, data_dir: Path, *,
+    cloud_url: str, token: str, sharecode: str,
+) -> dict[str, Any]:
+    progress = {
+        "phase": "syncing_definitions", "current": 0, "total": 0,
+        "percent": 0.0, "detail": "同步策略定义",
+    }
+    stop_hb = threading.Event()
+
+    def heartbeat_loop() -> None:
+        while not stop_hb.wait(HEARTBEAT_SECONDS):
+            try:
+                _post_heartbeat(
+                    client, data_dir, activity="syncing_definitions",
+                    activity_progress=dict(progress),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("worker definitions heartbeat failed: %s", exc)
+
+    hb_thread = threading.Thread(
+        target=heartbeat_loop, name="worker-definitions-heartbeat", daemon=True,
+    )
+    hb_thread.start()
+    try:
+        return sync_worker_definitions(
+            cloud_url=cloud_url, token=token, data_dir=data_dir, sharecode=sharecode,
         )
     finally:
         stop_hb.set()
@@ -757,10 +793,18 @@ def _worker_loop(data_dir: Path) -> None:
                 if _STOP.is_set():
                     break
                 # 任务依赖本机策略/信号/因子定义: 每次领取前先与云端对齐定义。
+                _set_status(
+                    data_dir, state="syncing", activity="syncing_definitions",
+                    activity_progress={
+                        "phase": "syncing_definitions", "current": 0, "total": 0,
+                        "percent": 0.0, "detail": "同步策略定义",
+                    },
+                )
                 try:
-                    sync_worker_definitions(
-                        cloud_url=cloud_url, token=token, data_dir=data_dir, sharecode=sharecode,
+                    _sync_definitions_with_heartbeat(
+                        client, data_dir, cloud_url=cloud_url, token=token, sharecode=sharecode,
                     )
+                    _set_status(data_dir, state="idle", activity="idle", activity_progress={})
                 except Exception as exc:  # noqa: BLE001
                     _set_status(
                         data_dir, state="sync_failed",

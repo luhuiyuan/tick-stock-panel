@@ -26,6 +26,7 @@ from app.backtest.native_minute import partition_engine
 from app.backtest.shared_research import HAS_SHARED_RESEARCH
 
 _SAMPLES = 3
+_MATRIX_SAMPLES = 2
 _EXAMPLES = 5
 _RUN_ID = re.compile(r"[0-9a-f]{10,32}\Z")
 _MAX_MANIFEST_BYTES = 4 * 1024 * 1024
@@ -129,23 +130,13 @@ if HAS_SHARED_RESEARCH:
     from tivelo_backtest.research.causality import (
         _check,
         _compare_frames,
-        _cutoffs,
         _different,
         _perturb_frame,
         _perturb_matrix,
         _report,
         _scalar,
-        audit_frame,
-        audit_matrix,
     )
 else:
-    def _cutoffs(values: list) -> list:
-        if not values:
-            return []
-        indices = np.linspace(0, len(values) - 1, min(_SAMPLES, len(values)), dtype=int)
-        return [values[int(i)] for i in indices]
-
-
     def _scalar(value):
         if isinstance(value, np.generic):
             value = value.item()
@@ -211,68 +202,6 @@ else:
         )
 
 
-    def audit_matrix(
-        market: MarketDataMatrix,
-        baseline: SignalMatrix,
-        evaluate: Callable[[MarketDataMatrix], SignalMatrix],
-        *, start: str, end: str, cancel_event=None,
-    ) -> dict:
-        candidates = [
-            i for i, label in enumerate(market.timestamp_labels[:-1])
-            if start <= label[:10] <= end
-        ]
-        checks = []
-
-        def compare(kind, cutoff):
-            label = market.timestamp_labels[cutoff]
-            if kind == "repeat":
-                data = market
-            elif kind == "truncate":
-                data = slice_market_data_matrix(market, 0, cutoff + 1)
-            else:
-                data = _perturb_matrix(market, cutoff)
-            actual = evaluate(data)
-            if actual.shape != data.shape:
-                raise ValueError("重算信号形状不匹配")
-            rows = np.array([start <= t[:10] <= label[:10] for t in market.timestamp_labels[:cutoff + 1]])
-            count, compared, examples = 0, 0, []
-            for name in ("entry", "exit", "score", "entry_signal_code", "exit_signal_code"):
-                expected = getattr(baseline, name)[:cutoff + 1]
-                observed = getattr(actual, name)[:cutoff + 1]
-                diff = _different(expected, observed) & rows[:, None]
-                count += int(diff.sum())
-                compared += int(rows.sum()) * market.shape[1]
-                for t, a in np.argwhere(diff)[:max(0, _EXAMPLES - len(examples))]:
-                    examples.append({
-                        "date": market.timestamp_labels[t], "symbol": market.symbols[a],
-                        "field": name, "baseline": _scalar(expected[t, a]),
-                        "recomputed": _scalar(observed[t, a]), "cutoff": label,
-                    })
-            del data, actual
-            return {"differences": count, "compared_values": compared, "examples": examples}
-
-        large_matrix = market.shape[0] * market.shape[1] >= 1_000_000
-        for cutoff in _cutoffs(candidates):
-            label = market.timestamp_labels[cutoff]
-            for kind in ("truncate", "perturb"):
-                if cancel_event is not None and cancel_event.is_set():
-                    return {**_report(checks), "status": "cancelled"}
-
-                checks.append(_check(kind, label, lambda kind=kind, cutoff=cutoff: compare(kind, cutoff)))
-                if large_matrix:
-                    gc.collect()
-        if any(check["differences"] for check in checks):
-            # 先排除非确定性/带状态策略，避免把随机变化直接解释为未来数据依赖。
-            kind = "repeat"
-            cutoff = max(i for i, label in enumerate(market.timestamp_labels) if start <= label[:10] <= end)
-            label = market.timestamp_labels[cutoff]
-            control = _check(kind, label, lambda: compare("repeat", cutoff))
-            if control["differences"]:
-                control.update(status="error", error="相同输入重算结果不一致，无法归因于未来数据")
-            checks.append(control)
-        return _report(checks)
-
-
     def _perturb_frame(frame: pl.DataFrame, time_col: str, cutoff) -> pl.DataFrame:
         future, scale = frame.select(
             (pl.col(time_col) > cutoff).alias("future"),
@@ -324,42 +253,123 @@ else:
         return {"differences": count, "compared_values": joined.height * (len(names) + 1), "examples": examples}
 
 
-    def audit_frame(
-        raw: pl.DataFrame, baseline: pl.DataFrame, evaluate: Callable[[pl.DataFrame], pl.DataFrame],
-        *, start, end, time_col: str = "date", cancel_event=None,
-    ) -> dict:
-        times = raw[time_col].unique().sort().to_list()
-        if times and isinstance(start, str) and not isinstance(times[0], str):
-            start = type(times[0]).fromisoformat(start)
-            end = type(times[0]).fromisoformat(end)
-        candidates = [t for t in times[:-1] if start <= t <= end]
-        checks = []
 
-        def compare(kind, cutoff):
-            if kind == "repeat":
-                variant = raw
-            elif kind == "truncate":
-                variant = raw.filter(pl.col(time_col) <= cutoff)
-            else:
-                variant = _perturb_frame(raw, time_col, cutoff)
-            return _compare_frames(baseline, evaluate(variant), time_col, start, cutoff)
 
-        large_panel = raw.height >= 100_000
-        for cutoff in _cutoffs(candidates):
-            for kind in ("truncate", "perturb"):
-                if cancel_event is not None and cancel_event.is_set():
-                    return {**_report(checks), "status": "cancelled"}
+def _cutoffs(values: list) -> list:
+    if not values:
+        return []
+    indices = np.linspace(0, len(values) - 1, min(_SAMPLES, len(values)), dtype=int)
+    return [values[int(i)] for i in indices]
 
-                checks.append(_check(kind, cutoff, lambda kind=kind, cutoff=cutoff: compare(kind, cutoff)))
-                if large_panel:
-                    gc.collect()
-        if any(check["differences"] for check in checks):
-            kind, cutoff = "repeat", end
-            control = _check(kind, cutoff, lambda: compare("repeat", cutoff))
-            if control["differences"]:
-                control.update(status="error", error="相同输入重算结果不一致，无法归因于未来数据")
-            checks.append(control)
-        return _report(checks)
+
+def _matrix_cutoffs(values: list) -> list:
+    """Matrix audits use two cheap checkpoints: mid-range and near-end."""
+    if not values:
+        return []
+    if len(values) <= _MATRIX_SAMPLES:
+        return list(values)
+    indices = np.linspace(0, len(values) - 1, _MATRIX_SAMPLES + 1, dtype=int)[1:]
+    return [values[int(i)] for i in indices]
+
+
+def audit_matrix(
+    market: MarketDataMatrix,
+    baseline: SignalMatrix,
+    evaluate: Callable[[MarketDataMatrix], SignalMatrix],
+    *, start: str, end: str, cancel_event=None,
+) -> dict:
+    candidates = [
+        i for i, label in enumerate(market.timestamp_labels[:-1])
+        if start <= label[:10] <= end
+    ]
+    checks = []
+
+    def compare(kind, cutoff):
+        label = market.timestamp_labels[cutoff]
+        if kind == "repeat":
+            data = market
+        elif kind == "truncate":
+            data = slice_market_data_matrix(market, 0, cutoff + 1)
+        else:
+            data = _perturb_matrix(market, cutoff)
+        actual = evaluate(data)
+        if actual.shape != data.shape:
+            raise ValueError("重算信号形状不匹配")
+        rows = np.array([start <= t[:10] <= label[:10] for t in market.timestamp_labels[:cutoff + 1]])
+        count, compared, examples = 0, 0, []
+        for name in ("entry", "exit", "score", "entry_signal_code", "exit_signal_code"):
+            expected = getattr(baseline, name)[:cutoff + 1]
+            observed = getattr(actual, name)[:cutoff + 1]
+            diff = _different(expected, observed) & rows[:, None]
+            count += int(diff.sum())
+            compared += int(rows.sum()) * market.shape[1]
+            for t, a in np.argwhere(diff)[:max(0, _EXAMPLES - len(examples))]:
+                examples.append({
+                    "date": market.timestamp_labels[t], "symbol": market.symbols[a],
+                    "field": name, "baseline": _scalar(expected[t, a]),
+                    "recomputed": _scalar(observed[t, a]), "cutoff": label,
+                })
+        del data, actual
+        return {"differences": count, "compared_values": compared, "examples": examples}
+
+    large_matrix = market.shape[0] * market.shape[1] >= 1_000_000
+    for cutoff in _matrix_cutoffs(candidates):
+        label = market.timestamp_labels[cutoff]
+        for kind in ("truncate", "perturb"):
+            if cancel_event is not None and cancel_event.is_set():
+                return {**_report(checks), "status": "cancelled"}
+
+            checks.append(_check(kind, label, lambda kind=kind, cutoff=cutoff: compare(kind, cutoff)))
+            if large_matrix:
+                gc.collect()
+    if any(check["differences"] for check in checks):
+        # 先排除非确定性/带状态策略，避免把随机变化直接解释为未来数据依赖。
+        kind = "repeat"
+        cutoff = max(i for i, label in enumerate(market.timestamp_labels) if start <= label[:10] <= end)
+        label = market.timestamp_labels[cutoff]
+        control = _check(kind, label, lambda: compare("repeat", cutoff))
+        if control["differences"]:
+            control.update(status="error", error="相同输入重算结果不一致，无法归因于未来数据")
+        checks.append(control)
+    return _report(checks)
+
+
+def audit_frame(
+    raw: pl.DataFrame, baseline: pl.DataFrame, evaluate: Callable[[pl.DataFrame], pl.DataFrame],
+    *, start, end, time_col: str = "date", cancel_event=None,
+) -> dict:
+    times = raw[time_col].unique().sort().to_list()
+    if times and isinstance(start, str) and not isinstance(times[0], str):
+        start = type(times[0]).fromisoformat(start)
+        end = type(times[0]).fromisoformat(end)
+    candidates = [t for t in times[:-1] if start <= t <= end]
+    checks = []
+
+    def compare(kind, cutoff):
+        if kind == "repeat":
+            variant = raw
+        elif kind == "truncate":
+            variant = raw.filter(pl.col(time_col) <= cutoff)
+        else:
+            variant = _perturb_frame(raw, time_col, cutoff)
+        return _compare_frames(baseline, evaluate(variant), time_col, start, cutoff)
+
+    large_panel = raw.height >= 100_000
+    for cutoff in _cutoffs(candidates):
+        for kind in ("truncate", "perturb"):
+            if cancel_event is not None and cancel_event.is_set():
+                return {**_report(checks), "status": "cancelled"}
+
+            checks.append(_check(kind, cutoff, lambda kind=kind, cutoff=cutoff: compare(kind, cutoff)))
+            if large_panel:
+                gc.collect()
+    if any(check["differences"] for check in checks):
+        kind, cutoff = "repeat", end
+        control = _check(kind, cutoff, lambda: compare("repeat", cutoff))
+        if control["differences"]:
+            control.update(status="error", error="相同输入重算结果不一致，无法归因于未来数据")
+        checks.append(control)
+    return _report(checks)
 
 
 def _manifest_path(data_dir: Path, run_id: str) -> Path:

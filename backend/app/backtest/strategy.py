@@ -593,6 +593,16 @@ def prewarm_matrix_cache(
     return result
 
 
+def _record_evidence_timing(timing_ms: dict[str, float], started: float) -> None:
+    elapsed = (time.perf_counter() - started) * 1000
+    timing_ms["evidence_audit"] = round(timing_ms.get("evidence_audit", 0.0) + elapsed, 1)
+
+
+def _record_signals_timing(timing_ms: dict[str, float], started: float) -> None:
+    elapsed = (time.perf_counter() - started) * 1000 - timing_ms.get("evidence_audit", 0.0)
+    timing_ms["signals_score"] = round(elapsed, 1)
+
+
 def _normalize_signal_name(signal: str) -> str:
     if signal.startswith(("signal_", "csg_")):
         return signal
@@ -2269,13 +2279,17 @@ class StrategyBacktestService:
                 return _err(str(e))
 
             if evidence is not None:
-                evidence.check_matrix(
-                    market_data, signal_matrix,
-                    lambda data: self._generate_composite_signal_matrix(
-                        composite_children_resolved, data, merge_mode, min_confirm,
-                        composite_max_hold, {},
-                    ),
-                )
+                t_evidence = time.perf_counter()
+                try:
+                    evidence.check_matrix(
+                        market_data, signal_matrix,
+                        lambda data: self._generate_composite_signal_matrix(
+                            composite_children_resolved, data, merge_mode, min_confirm,
+                            composite_max_hold, {},
+                        ),
+                    )
+                finally:
+                    _record_evidence_timing(timing_ms, t_evidence)
 
             sim_market_data = slice_market_data_matrix(market_data, start_id, stop_id)
             sim_signal_matrix = slice_signal_matrix(signal_matrix, start_id, stop_id)
@@ -2284,7 +2298,7 @@ class StrategyBacktestService:
                 entry_time_mask[start_id:stop_id],
                 exit_time_mask[start_id:stop_id],
             )
-            timing_ms["signals_score"] = round((time.perf_counter() - t_signal) * 1000, 1)
+            _record_signals_timing(timing_ms, t_signal)
             if extension_filters:
                 from app.backtest.entry_filtering import apply_matrix_entry_filter
 
@@ -2412,12 +2426,16 @@ class StrategyBacktestService:
                 return _err(f"矩阵策略信号计算失败: {e}")
 
             if evidence is not None:
-                evidence.check_matrix(
-                    market_data, signal_matrix,
-                    lambda data: MatrixStrategyPipeline().run(
-                        s.matrix_strategy, data, params, pipeline_config,
-                    ),
-                )
+                t_evidence = time.perf_counter()
+                try:
+                    evidence.check_matrix(
+                        market_data, signal_matrix,
+                        lambda data: MatrixStrategyPipeline().run(
+                            s.matrix_strategy, data, params, pipeline_config,
+                        ),
+                    )
+                finally:
+                    _record_evidence_timing(timing_ms, t_evidence)
 
             sim_market_data = slice_market_data_matrix(market_data, start_id, stop_id)
             sim_signal_matrix = slice_signal_matrix(signal_matrix, start_id, stop_id)
@@ -2467,7 +2485,7 @@ class StrategyBacktestService:
                     "missing_or_invalid_symbol_days": int((~observations["valid"][:, mainboard]).sum()),
                     "center_eligible_symbol_days": int(observations["eligible"].sum()),
                 })
-            timing_ms["signals_score"] = round((time.perf_counter() - t_signal) * 1000, 1)
+            _record_signals_timing(timing_ms, t_signal)
             if extension_filters:
                 from app.backtest.entry_filtering import apply_matrix_entry_filter
 
@@ -2539,10 +2557,14 @@ class StrategyBacktestService:
                         entry_signal_logic=config.entry_signal_logic,
                     ))
             if evidence is not None:
-                evidence.check_panel(
-                    self._decision_frame(panel, candidate_mask, entry_mask, raw_exit_mask),
-                    audit_decisions,
-                )
+                t_evidence = time.perf_counter()
+                try:
+                    evidence.check_panel(
+                        self._decision_frame(panel, candidate_mask, entry_mask, raw_exit_mask),
+                        audit_decisions,
+                    )
+                finally:
+                    _record_evidence_timing(timing_ms, t_evidence)
             formal_candidate_mask = candidate_mask & formal_range
             entry_mask = entry_mask & formal_range
             # 叠加条件: 在裁剪前的完整 panel (ext_*/因子列已在, polars 路径经
@@ -2578,7 +2600,7 @@ class StrategyBacktestService:
                     entry_mask = entry_mask & regime_row_mask
             exit_range = self._date_range_mask(panel, config.start, load_end) if config.mode == "full" else formal_range
             exit_mask = raw_exit_mask & exit_range
-            timing_ms["signals_score"] = round((time.perf_counter() - t_signal) * 1000, 1)
+            _record_signals_timing(timing_ms, t_signal)
             if extension_filters:
                 from app.backtest.entry_filtering import panel_entry_filter
 

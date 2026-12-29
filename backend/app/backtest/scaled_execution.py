@@ -196,6 +196,7 @@ def _trades_from_fills(matrix, fills, labels, buy_cost: float, sell_cost: float)
                 "qty": fill.qty,
                 "price": fill.price,
                 "time_id": fill.time_id,
+                "signal_time": int(getattr(fill, "signal_time", fill.time_id)),
                 "reason": fill.reason,
             })
             continue
@@ -209,7 +210,9 @@ def _trades_from_fills(matrix, fills, labels, buy_cost: float, sell_cost: float)
             lot["qty"] = int(lot["qty"]) - take
             remain -= take
             trades.append(_trade(
-                matrix, asset, labels, int(lot["time_id"]), fill.time_id,
+                matrix, asset, labels,
+                int(lot["time_id"]), int(lot.get("signal_time", lot["time_id"])),
+                fill.time_id, int(getattr(fill, "signal_time", fill.time_id)),
                 float(lot["price"]), float(fill.price), take, fill.reason,
                 str(lot["reason"]), buy_cost, sell_cost,
             ))
@@ -227,7 +230,13 @@ def _liquidate_remaining(matrix, book, labels, buy_cost: float, sell_cost: float
     for fill in book.fills:
         asset = fill.asset
         if fill.side == "buy":
-            open_lots[asset].append({"qty": fill.qty, "price": fill.price, "time_id": fill.time_id, "reason": fill.reason})
+            open_lots[asset].append({
+                "qty": fill.qty,
+                "price": fill.price,
+                "time_id": fill.time_id,
+                "signal_time": int(getattr(fill, "signal_time", fill.time_id)),
+                "reason": fill.reason,
+            })
         else:
             remain = fill.qty
             for lot in open_lots[asset]:
@@ -257,7 +266,8 @@ def _liquidate_remaining(matrix, book, labels, buy_cost: float, sell_cost: float
                 continue
             cash += qty * price * (1.0 - sell_cost)
             trades.append(_trade(
-                matrix, asset, labels, int(lot["time_id"]), last,
+                matrix, asset, labels,
+                int(lot["time_id"]), int(lot["signal_time"]), last, last,
                 float(lot["price"]), price, qty, "end", str(lot["reason"]),
                 buy_cost, sell_cost,
             ))
@@ -265,7 +275,8 @@ def _liquidate_remaining(matrix, book, labels, buy_cost: float, sell_cost: float
 
 
 def _trade(
-    matrix, asset: int, labels, entry_time: int, exit_time: int,
+    matrix, asset: int, labels,
+    entry_time: int, entry_signal_time: int, exit_time: int, exit_signal_time: int,
     entry_price: float, exit_price: float, qty: int, exit_reason: str, entry_reason: str,
     buy_cost: float, sell_cost: float,
 ) -> TradeRecord:
@@ -289,8 +300,8 @@ def _trade(
         entry_value=entry_value,
         exit_value=exit_value,
         pnl_amount=pnl_amount,
-        entry_signal_date=labels[entry_time],
-        exit_signal_date=labels[exit_time],
+        entry_signal_date=labels[entry_signal_time],
+        exit_signal_date=labels[exit_signal_time],
         entry_signal_id=entry_reason,
         exit_signal_id=exit_reason if exit_reason not in {"end"} else None,
     )
