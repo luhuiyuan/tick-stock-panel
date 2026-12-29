@@ -8,6 +8,7 @@ import polars as pl
 import pytest
 
 from app.backtest.strategy import StrategyBacktestService, StrategyDependencyResolver
+from app.config import settings
 from app.strategy.engine import StrategyEngine
 
 
@@ -21,12 +22,38 @@ STRATEGY_IDS = {
     "lab_volume_peak_pullback": ("volume_peak_pullback.py", 15),
 }
 
-CUSTOM_DIR = Path(__file__).resolve().parents[2] / "data" / "strategies" / "custom"
 SEED_DIR = Path(__file__).resolve().parents[1] / "app" / "strategy" / "seeds"
 
 
-def test_gf_000610_strategies_load_through_existing_engine():
-    engine = StrategyEngine(strategy_dirs=[CUSTOM_DIR])
+@pytest.fixture
+def data_dir(tmp_path, monkeypatch):
+    """自包含 DATA_DIR + 内置信号种子，不依赖仓库 data/ 下的运行时文件。"""
+    root = tmp_path / "data"
+    monkeypatch.setattr(settings, "data_dir", root)
+    from app.indicators import pipeline
+    from app.strategy import custom_signals
+
+    pipeline.invalidate_custom_signals()
+    custom_signals.seed_if_empty(root)
+    yield root
+    pipeline.invalidate_custom_signals()
+
+
+def _copy_strategies(data_dir: Path) -> Path:
+    target = data_dir / "strategies" / "custom"
+    target.mkdir(parents=True, exist_ok=True)
+    for filename, _ in STRATEGY_IDS.values():
+        shutil.copy(SEED_DIR / filename, target / filename)
+    return target
+
+
+@pytest.fixture
+def strategy_dir(data_dir: Path):
+    return _copy_strategies(data_dir)
+
+
+def test_gf_000610_strategies_load_through_existing_engine(strategy_dir: Path):
+    engine = StrategyEngine(strategy_dirs=[strategy_dir])
 
     for strategy_id, (filename, lookback) in STRATEGY_IDS.items():
         assert engine.has(strategy_id), filename
@@ -34,7 +61,7 @@ def test_gf_000610_strategies_load_through_existing_engine():
         assert strategy.execution_backend == "python_history_legacy"
         assert strategy.lookback_days == lookback
         assert strategy.filter_history_fn is not None
-        assert strategy.file_path == CUSTOM_DIR / filename
+        assert strategy.file_path == strategy_dir / filename
 
     assert not [
         error for error in engine.load_errors()
@@ -42,8 +69,8 @@ def test_gf_000610_strategies_load_through_existing_engine():
     ]
 
 
-def test_gf_000610_source_formulas_accept_target_history_frame():
-    engine = StrategyEngine(strategy_dirs=[CUSTOM_DIR])
+def test_gf_000610_source_formulas_accept_target_history_frame(strategy_dir: Path):
+    engine = StrategyEngine(strategy_dirs=[strategy_dir])
     rows = []
     start = date(2026, 1, 1)
     for i in range(30):
@@ -71,13 +98,13 @@ def test_gf_000610_source_formulas_accept_target_history_frame():
         assert "symbol" in result.columns and "date" in result.columns
 
 
-def test_crash_day_dip_detects_each_crash_day_in_full_range():
+def test_crash_day_dip_detects_each_crash_day_in_full_range(strategy_dir: Path):
     """filter_history 必须在整段区间逐日判定, 而非只看最后一天。
 
     回归: 旧实现用 df["date"].max() + tail()/last(), 回测整段传入时只有末日
     被判定, 区间中间的大跌日全被漏掉 ("在指定区间内未产生买入信号")。
     """
-    engine = StrategyEngine(strategy_dirs=[CUSTOM_DIR])
+    engine = StrategyEngine(strategy_dirs=[strategy_dir])
     strategy = engine.get("lab_crash_day_dip")
 
     start = date(2026, 1, 1)
@@ -151,8 +178,8 @@ def _volume_peak_panel() -> tuple[pl.DataFrame, date]:
     return pl.DataFrame(rows), start + timedelta(days=20)
 
 
-def test_volume_peak_pullback_detects_midrange_day_not_range_tail():
-    engine = StrategyEngine(strategy_dirs=[CUSTOM_DIR])
+def test_volume_peak_pullback_detects_midrange_day_not_range_tail(strategy_dir: Path):
+    engine = StrategyEngine(strategy_dirs=[strategy_dir])
     strategy = engine.get("lab_volume_peak_pullback")
     panel, target = _volume_peak_panel()
 
@@ -163,12 +190,22 @@ def test_volume_peak_pullback_detects_midrange_day_not_range_tail():
     assert {"_shrink_pct", "_drawdown_pct", "_avg_amount_15"} <= set(result.columns)
 
 
-@pytest.mark.parametrize("strategy_dir", [SEED_DIR, CUSTOM_DIR], ids=["seed", "runtime"])
-def test_volume_peak_pullback_scores_narrow_backtest_panel_from_resolved_dependencies(strategy_dir, tmp_path):
+@pytest.mark.parametrize("runtime_copy", [False, True], ids=["seed", "runtime"])
+def test_volume_peak_pullback_scores_narrow_backtest_panel_from_resolved_dependencies(
+    runtime_copy, data_dir: Path, tmp_path: Path,
+):
+    if runtime_copy:
+        target_dir = data_dir / "strategies" / "custom"
+    else:
+        target_dir = tmp_path / "seed_strategy"
+    target_dir.mkdir(parents=True, exist_ok=True)
     # 只拷贝目标策略, 避免加载整个 seeds 目录引入无关策略。
-    shutil.copy(strategy_dir / "volume_peak_pullback.py", tmp_path / "volume_peak_pullback.py")
-    engine = StrategyEngine(strategy_dirs=[tmp_path])
+    shutil.copy(SEED_DIR / "volume_peak_pullback.py", target_dir / "volume_peak_pullback.py")
+    engine = StrategyEngine(strategy_dirs=[target_dir])
     strategy = engine.get("lab_volume_peak_pullback")
+    if runtime_copy:
+        assert strategy.file_path == target_dir / "volume_peak_pullback.py"
+        assert strategy.file_path.is_relative_to(data_dir)
     panel, target = _volume_peak_panel()
 
     plan = StrategyDependencyResolver().resolve(

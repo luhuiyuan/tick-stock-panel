@@ -63,6 +63,7 @@ from app.backtest.matrix import (
     build_market_matrix,
     build_market_matrix_from_encoding,
     build_market_matrix_from_signals,
+    compute_strategy_signals,
     encode_panel_matrix,
     slice_market_data_matrix,
     slice_signal_matrix,
@@ -2405,6 +2406,7 @@ class StrategyBacktestService:
                     descending=bool(s.meta.get("descending", True)),
                     protect_strategy_cache=prepared is not None,
                 )
+                raw_signals = [] if evidence is not None else None
                 if prepared is None:
                     signal_matrix = MatrixStrategyPipeline().run(
                         s.matrix_strategy,
@@ -2412,6 +2414,7 @@ class StrategyBacktestService:
                         params,
                         pipeline_config,
                         timing_ms,
+                        raw_signals=raw_signals,
                     )
                 else:
                     with prepared.compute_cache.activate(market_data):
@@ -2421,6 +2424,7 @@ class StrategyBacktestService:
                             params,
                             pipeline_config,
                             timing_ms,
+                            raw_signals=raw_signals,
                         )
             except (TypeError, ValueError) as e:
                 return _err(f"矩阵策略信号计算失败: {e}")
@@ -2428,11 +2432,10 @@ class StrategyBacktestService:
             if evidence is not None:
                 t_evidence = time.perf_counter()
                 try:
+                    # 审计策略自身信号计算；框架过滤/评分是共享确定性实现，不重复执行。
                     evidence.check_matrix(
-                        market_data, signal_matrix,
-                        lambda data: MatrixStrategyPipeline().run(
-                            s.matrix_strategy, data, params, pipeline_config,
-                        ),
+                        market_data, raw_signals[0],
+                        lambda data: compute_strategy_signals(s.matrix_strategy, data, params),
                     )
                 finally:
                     _record_evidence_timing(timing_ms, t_evidence)

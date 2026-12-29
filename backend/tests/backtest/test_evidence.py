@@ -239,6 +239,23 @@ def test_real_service_checks_and_persists_exact_result_inputs(service_factory, t
     assert result.evidence["execution_timing"]["status"] == "passed"
 
 
+def test_matrix_evidence_audit_skips_framework_filter_score_reruns(service_factory, monkeypatch):
+    import app.backtest.matrix as matrix_module
+
+    calls = 0
+    original = matrix_module.build_matrix_score
+
+    def counting(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(matrix_module, "build_matrix_score", counting)
+    result = service_factory().run_with_evidence(_config())
+    assert result.evidence["lookahead"]["status"] == "passed"
+    assert calls == 1
+
+
 def test_versions_separate_data_parameters_and_strategy_changes(service_factory, tmp_path):
     service = service_factory()
     first = service.run_with_evidence(_config()).evidence

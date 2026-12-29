@@ -2364,6 +2364,22 @@ class MatrixPipelineConfig:
     protect_strategy_cache: bool = False
 
 
+def compute_strategy_signals(
+    strategy: MatrixStrategy,
+    market: MarketDataMatrix,
+    params: dict,
+) -> SignalMatrix:
+    """Compute raw strategy-owned signals (before framework filtering/scoring).
+
+    Evidence audits call this instead of rerunning the full pipeline, so only
+    the strategy's own signal computation is repeated on truncated/perturbed
+    inputs.
+    """
+    if REPLAY_SCALE in market.fields:
+        return current_replay().dynamic_signals(strategy, market, params)
+    return strategy.compute_signals(market, params)
+
+
 class MatrixStrategyPipeline:
     """Apply framework-owned filtering and scoring to a matrix strategy output."""
 
@@ -2374,6 +2390,8 @@ class MatrixStrategyPipeline:
         params: dict,
         config: MatrixPipelineConfig,
         timing_ms: dict[str, float] | None = None,
+        *,
+        raw_signals: list[SignalMatrix] | None = None,
     ) -> SignalMatrix:
         with _activate_valid_bar_index(market.valid_bars):
             return self._run_with_valid_bars(
@@ -2382,6 +2400,7 @@ class MatrixStrategyPipeline:
                 params,
                 config,
                 timing_ms,
+                raw_signals,
             )
 
     def _run_with_valid_bars(
@@ -2391,12 +2410,14 @@ class MatrixStrategyPipeline:
         params: dict,
         config: MatrixPipelineConfig,
         timing_ms: dict[str, float] | None,
+        raw_signals: list[SignalMatrix] | None = None,
     ) -> SignalMatrix:
         strategy_started = time.perf_counter()
         dynamic = REPLAY_SCALE in market.fields
-        signals = (current_replay().dynamic_signals(strategy, market, params)
-                   if dynamic else strategy.compute_signals(market, params))
+        signals = compute_strategy_signals(strategy, market, params)
         validate_signal_matrix(signals, market.shape)
+        if raw_signals is not None:
+            raw_signals.append(signals)
         if timing_ms is not None:
             timing_ms["strategy_signals"] = round(
                 (time.perf_counter() - strategy_started) * 1000,
