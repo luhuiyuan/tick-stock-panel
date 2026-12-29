@@ -2288,6 +2288,13 @@ class StrategyBacktestService:
                             composite_children_resolved, data, merge_mode, min_confirm,
                             composite_max_hold, {},
                         ),
+                        cache_context={
+                            "params": params,
+                            "asset_type": config.asset_type,
+                            "merge_mode": merge_mode,
+                            "min_confirm": min_confirm,
+                            "composite_max_hold": composite_max_hold,
+                        },
                     )
                 finally:
                     _record_evidence_timing(timing_ms, t_evidence)
@@ -2433,9 +2440,19 @@ class StrategyBacktestService:
                 t_evidence = time.perf_counter()
                 try:
                     # 审计策略自身信号计算；框架过滤/评分是共享确定性实现，不重复执行。
+                    strategy_path = str(s.file_path) if s.file_path is not None else None
                     evidence.check_matrix(
                         market_data, raw_signals[0],
                         lambda data: compute_strategy_signals(s.matrix_strategy, data, params),
+                        cache_context={
+                            "params": params,
+                            "asset_type": config.asset_type,
+                        },
+                        parallel={
+                            "strategy": s.matrix_strategy,
+                            "strategy_path": strategy_path,
+                            "params": params,
+                        },
                     )
                 finally:
                     _record_evidence_timing(timing_ms, t_evidence)

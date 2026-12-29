@@ -256,6 +256,48 @@ def test_matrix_evidence_audit_skips_framework_filter_score_reruns(service_facto
     assert calls == 1
 
 
+def test_matrix_audit_cache_reuses_identical_run(service_factory, tmp_path, monkeypatch):
+    import app.backtest.evidence as bt_evidence
+
+    calls = 0
+    original = bt_evidence.audit_matrix
+
+    def counting(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(bt_evidence, "audit_matrix", counting)
+    service = service_factory()
+    first = service.run_with_evidence(_config())
+    assert calls == 1
+    assert first.evidence["lookahead"]["reports"][0].get("cached") is not True
+    cache_files = list((tmp_path / "backtest_evidence_cache").glob("*.json"))
+    assert len(cache_files) == 1
+
+    second = service.run_with_evidence(_config())
+    assert calls == 1
+    assert second.evidence["lookahead"]["status"] == "passed"
+    assert second.evidence["lookahead"]["reports"][0].get("cached") is True
+
+    third = service.run_with_evidence(_config(params={"offset": 2}))
+    assert calls == 2
+    assert third.evidence["lookahead"]["status"] == "passed"
+
+
+@pytest.mark.parametrize("leak", [False, True])
+def test_matrix_audit_parallel_process_path(service_factory, monkeypatch, leak):
+    import app.backtest.evidence as bt_evidence
+
+    monkeypatch.setattr(bt_evidence, "_PARALLEL_AUDIT_MIN_CELLS", 0)
+    service = service_factory(leak=leak)
+    result = service.run_with_evidence(_config())
+    assert result.evidence["lookahead"]["status"] == ("failed" if leak else "passed")
+    checks = result.evidence["lookahead"]["reports"][0]["checks"]
+    assert [c["kind"] for c in checks[:4]] == ["truncate", "perturb", "truncate", "perturb"]
+    assert all(check["status"] == "completed" for check in checks)
+
+
 def test_versions_separate_data_parameters_and_strategy_changes(service_factory, tmp_path):
     service = service_factory()
     first = service.run_with_evidence(_config()).evidence

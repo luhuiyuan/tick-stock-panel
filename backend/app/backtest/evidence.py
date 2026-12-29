@@ -7,29 +7,46 @@ from __future__ import annotations
 
 import gc
 import hashlib
+import importlib.util
 import io
 import json
+import logging
+import multiprocessing as mp
 import os
 import re
+import shutil
 import sys
+import tempfile
+import time
+import types
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from multiprocessing import shared_memory
 from pathlib import Path
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import numpy as np
 import polars as pl
 
-from app.backtest.matrix import MarketDataMatrix, SignalMatrix, slice_market_data_matrix
+from app.backtest.matrix import (
+    MarketDataMatrix,
+    SignalMatrix,
+    compute_strategy_signals,
+    slice_market_data_matrix,
+)
 from app.backtest.native_minute import partition_engine
 from app.backtest.shared_research import HAS_SHARED_RESEARCH
 
 _SAMPLES = 3
 _MATRIX_SAMPLES = 2
+_AUDIT_CACHE_SCHEMA = 1
+_AUDIT_CACHE_MAX_FILES = 256
 _EXAMPLES = 5
 _RUN_ID = re.compile(r"[0-9a-f]{10,32}\Z")
 _MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+logger = logging.getLogger(__name__)
 
 
 def json_digest(value: Any) -> str:
@@ -272,17 +289,465 @@ def _matrix_cutoffs(values: list) -> list:
     return [values[int(i)] for i in indices]
 
 
+_SPAWN_AUDIT_OVERHEAD_SECONDS = 5.0
+_PARALLEL_AUDIT_MIN_CELLS = 200_000
+_PARALLEL_AUDIT_CACHE: dict[str, Any] = {}
+_FORK_AUDIT_CONTEXT: dict[str, Any] | None = None
+
+
+def _matrix_parallel_arrays(market: MarketDataMatrix, baseline) -> tuple[list[tuple[str, np.ndarray]], list[dict]]:
+    items: list[tuple[str, np.ndarray]] = []
+
+    def add(key: str, array: np.ndarray) -> None:
+        value = np.asarray(array)
+        if not value.flags.c_contiguous:
+            value = np.ascontiguousarray(value)
+        items.append((key, value))
+
+    for key in (
+        "timestamps", "session_ids", "open", "high", "low", "close", "volume",
+        "tradable", "limit_up_locked", "limit_down_locked",
+    ):
+        add(key, getattr(market, key))
+    for name, value in market.fields.items():
+        add(f"field:{name}", value)
+    for key in ("entry", "exit", "score", "entry_signal_code", "exit_signal_code"):
+        add(f"signal:{key}", getattr(baseline, key))
+
+    descriptors: list[dict] = []
+    offset = 0
+    for key, value in items:
+        offset = (offset + 63) // 64 * 64
+        descriptors.append({
+            "key": key,
+            "shape": list(value.shape),
+            "dtype": str(value.dtype),
+            "offset": offset,
+            "nbytes": int(value.nbytes),
+        })
+        offset += int(value.nbytes)
+    return items, descriptors
+
+
+def _build_parallel_market_spec(
+    market: MarketDataMatrix, baseline, parallel: dict,
+) -> tuple[Any, dict, int]:
+    items, descriptors = _matrix_parallel_arrays(market, baseline)
+    total_bytes = max(
+        (item["offset"] + item["nbytes"] for item in descriptors),
+        default=1,
+    )
+    shm = shared_memory.SharedMemory(create=True, size=max(total_bytes, 1))
+    try:
+        for (_, value), desc in zip(items, descriptors, strict=True):
+            flat = np.frombuffer(
+                shm.buf, dtype=np.uint8, count=desc["nbytes"], offset=desc["offset"],
+            )
+            flat[:] = value.reshape(-1).view(np.uint8)
+    except BaseException:
+        shm.close()
+        try:
+            shm.unlink()
+        except OSError:
+            pass
+        raise
+    spec = {
+        "shm": shm.name,
+        "shape": list(market.shape),
+        "arrays": descriptors,
+        "timestamps_labels": list(market.timestamp_labels),
+        "symbols": list(market.symbols),
+        "names": list(market.names),
+        "fields": list(market.fields.keys()),
+        "vector_fields": list(market.vector_fields),
+        "strategy_path": parallel.get("strategy_path"),
+        "params": parallel.get("params") or {},
+        "start": parallel.get("start") or "",
+    }
+    return shm, spec, len(descriptors)
+
+
+def _load_parallel_strategy(path_value: str | None):
+    if not path_value:
+        raise ValueError("matrix audit parallel strategy path is missing")
+    path = Path(path_value)
+    stat = path.stat()
+    cache_key = (str(path), stat.st_mtime_ns, stat.st_size)
+    cached = _PARALLEL_AUDIT_CACHE.get("strategy", {}).get(cache_key)
+    if cached is not None:
+        return cached
+    digest = hashlib.sha1(f"{path}:{stat.st_mtime_ns}:{stat.st_size}".encode()).hexdigest()[:16]
+    name = f"_matrix_audit_strategy_{digest}"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"cannot load parallel strategy: {path}")
+    module = importlib.util.module_from_spec(spec)
+    parent = str(path.parent)
+    sys.path.insert(0, parent)
+    try:
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    finally:
+        try:
+            sys.path.remove(parent)
+        except ValueError:
+            pass
+    strategy = getattr(module, "MATRIX_STRATEGY", None)
+    if strategy is None:
+        raise ValueError(f"parallel strategy missing MATRIX_STRATEGY: {path}")
+    strategies = _PARALLEL_AUDIT_CACHE.setdefault("strategy", {})
+    if len(strategies) >= 4:
+        strategies.clear()
+    strategies[cache_key] = strategy
+    return strategy
+
+
+def _attach_parallel_context(spec: dict):
+    key = spec.get("shm")
+    if _PARALLEL_AUDIT_CACHE.get("shm_name") == key:
+        return (
+            _PARALLEL_AUDIT_CACHE["shm"],
+            _PARALLEL_AUDIT_CACHE["market"],
+            _PARALLEL_AUDIT_CACHE["baseline"],
+        )
+    previous = _PARALLEL_AUDIT_CACHE.pop("shm", None)
+    if previous is not None:
+        try:
+            previous.close()
+        except Exception:
+            pass
+    _PARALLEL_AUDIT_CACHE.clear()
+    shm = shared_memory.SharedMemory(name=key)
+    arrays: dict[str, np.ndarray] = {}
+    for desc in spec["arrays"]:
+        array = np.ndarray(
+            tuple(desc["shape"]),
+            dtype=np.dtype(desc["dtype"]),
+            buffer=shm.buf,
+            offset=desc["offset"],
+        )
+        array.flags.writeable = False
+        arrays[desc["key"]] = array
+    fields = {name: arrays[f"field:{name}"] for name in spec.get("fields", [])}
+    market = MarketDataMatrix(
+        timestamps=arrays["timestamps"],
+        timestamp_labels=tuple(spec.get("timestamps_labels", [])),
+        session_ids=arrays["session_ids"],
+        symbols=tuple(spec.get("symbols", [])),
+        names=tuple(spec.get("names", [])),
+        open=arrays["open"],
+        high=arrays["high"],
+        low=arrays["low"],
+        close=arrays["close"],
+        volume=arrays["volume"],
+        tradable=arrays["tradable"],
+        limit_up_locked=arrays["limit_up_locked"],
+        limit_down_locked=arrays["limit_down_locked"],
+        fields=MappingProxyType(fields),
+        vector_fields=frozenset(spec.get("vector_fields", [])),
+    )
+    baseline = SimpleNamespace(**{
+        name: arrays[f"signal:{name}"]
+        for name in ("entry", "exit", "score", "entry_signal_code", "exit_signal_code")
+    })
+    _PARALLEL_AUDIT_CACHE.update(
+        {"shm_name": key, "shm": shm, "market": market, "baseline": baseline},
+    )
+    return shm, market, baseline
+
+
+def _compare_matrix_audit(
+    market: MarketDataMatrix, baseline, actual, cutoff: int, start: str,
+) -> dict:
+    label = market.timestamp_labels[cutoff]
+    rows = np.array([
+        start <= value[:10] <= label[:10]
+        for value in market.timestamp_labels[:cutoff + 1]
+    ])
+    count, compared, examples = 0, 0, []
+    for name in ("entry", "exit", "score", "entry_signal_code", "exit_signal_code"):
+        expected = getattr(baseline, name)[:cutoff + 1]
+        observed = getattr(actual, name)[:cutoff + 1]
+        diff = _different(expected, observed) & rows[:, None]
+        count += int(diff.sum())
+        compared += int(rows.sum()) * market.shape[1]
+        for t, a in np.argwhere(diff)[:max(0, _EXAMPLES - len(examples))]:
+            examples.append({
+                "date": market.timestamp_labels[t], "symbol": market.symbols[a],
+                "field": name, "baseline": _scalar(expected[t, a]),
+                "recomputed": _scalar(observed[t, a]), "cutoff": label,
+            })
+    return {"differences": count, "compared_values": compared, "examples": examples}
+
+
+def _parallel_matrix_worker(spec: dict, cutoff: int, kind: str) -> dict:
+    try:
+        _, market, baseline = _attach_parallel_context(spec)
+        strategy = _load_parallel_strategy(spec.get("strategy_path"))
+        if kind == "truncate":
+            data = slice_market_data_matrix(market, 0, cutoff + 1)
+        else:
+            data = _perturb_matrix(market, cutoff)
+        actual = compute_strategy_signals(strategy, data, spec.get("params") or {})
+        if actual.shape != data.shape:
+            raise ValueError("重算信号形状不匹配")
+        return _compare_matrix_audit(market, baseline, actual, cutoff, spec.get("start", ""))
+    except BaseException as exc:  # noqa: BLE001 — 与 _check 一致，单任务失败不拖垮全部抽样
+        return {"__error__": type(exc).__name__}
+
+
+def _parallel_matrix_worker_fork(cutoff: int, kind: str) -> dict:
+    context = _FORK_AUDIT_CONTEXT
+    if context is None:
+        return {"__error__": "RuntimeError"}
+    try:
+        market = context["market"]
+        baseline = context["baseline"]
+        if kind == "truncate":
+            data = slice_market_data_matrix(market, 0, cutoff + 1)
+        else:
+            data = _perturb_matrix(market, cutoff)
+        actual = compute_strategy_signals(context["strategy"], data, context["params"])
+        if actual.shape != data.shape:
+            raise ValueError("重算信号形状不匹配")
+        return _compare_matrix_audit(market, baseline, actual, cutoff, context["start"])
+    except BaseException as exc:  # noqa: BLE001
+        return {"__error__": type(exc).__name__}
+
+
+def _parallel_matrix_fork_entry(cutoff: int, kind: str, conn) -> None:
+    try:
+        conn.send(("ok", _parallel_matrix_worker_fork(cutoff, kind)))
+    except BaseException as exc:  # noqa: BLE001
+        try:
+            conn.send(("error", type(exc).__name__))
+        except Exception:
+            pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _parallel_matrix_process_entry(spec: dict, cutoff: int, kind: str, conn) -> None:
+    try:
+        conn.send(("ok", _parallel_matrix_worker(spec, cutoff, kind)))
+    except BaseException as exc:  # noqa: BLE001
+        try:
+            conn.send(("error", type(exc).__name__))
+        except Exception:
+            pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _run_parallel_matrix_audits(
+    market: MarketDataMatrix,
+    baseline,
+    tasks: list[tuple[int, str]],
+    start: str,
+    parallel: dict | None,
+    cancel_event,
+) -> dict[tuple[int, str], dict]:
+    if not parallel or not tasks:
+        return {}
+    min_cells = int(parallel.get("min_cells", _PARALLEL_AUDIT_MIN_CELLS))
+    if market.shape[0] * market.shape[1] < min_cells:
+        return {}
+    if parallel.get("strategy_path") is None:
+        return {}
+    workers = parallel.get("max_workers")
+    if workers is None:
+        # 全市场矩阵每次评估会分配指标/信号数组，4 路在 6GB RSS 上限下有 OOM 风险；
+        # 大矩阵固定 2 路，小矩阵再放 4 路。
+        workers = 2 if market.nbytes >= 256 * 1024 * 1024 else 4
+    workers = max(1, min(int(workers), len(tasks)))
+    if workers <= 1:
+        return {}
+    global _FORK_AUDIT_CONTEXT
+    use_fork = (
+        sys.platform.startswith("linux")
+        and parallel.get("strategy") is not None
+    )
+    shm = None
+    running: dict[tuple[int, str], tuple[Any, Any]] = {}
+    pending = list(tasks)
+    results: dict[tuple[int, str], dict] = {}
+
+    def reap(key: tuple[int, str]) -> None:
+        process, conn = running.pop(key)
+        try:
+            if conn.poll(0):
+                tag, payload = conn.recv()
+                results[key] = payload if tag == "ok" else {"__error__": payload}
+            else:
+                results[key] = {"__error__": "WorkerProcessError"}
+        except Exception as exc:  # noqa: BLE001
+            results[key] = {"__error__": type(exc).__name__}
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            try:
+                process.join(timeout=2.0)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=1.0)
+            except Exception:
+                pass
+
+    params = parallel.get("params") or {}
+    strategy_obj = parallel.get("strategy")
+
+    def run_direct(key: tuple[int, str]) -> dict:
+        cutoff, kind = key
+        data = (
+            slice_market_data_matrix(market, 0, cutoff + 1)
+            if kind == "truncate" else _perturb_matrix(market, cutoff)
+        )
+        actual = compute_strategy_signals(strategy_obj, data, params)
+        if actual.shape != data.shape:
+            raise ValueError("重算信号形状不匹配")
+        result = _compare_matrix_audit(market, baseline, actual, cutoff, start)
+        del data, actual
+        return result
+
+    try:
+        spec = None
+        if use_fork:
+            _FORK_AUDIT_CONTEXT = {
+                "market": market,
+                "baseline": baseline,
+                "strategy": strategy_obj,
+                "params": params,
+                "start": start,
+            }
+            ctx = mp.get_context("fork")
+        else:
+            if strategy_obj is not None:
+                # Windows 只能 spawn：先串行跑一项测速，只有节省的重算时间
+                # 能覆盖进程启动开销时才并行剩余任务，避免快策略反向变慢。
+                first = pending.pop(0)
+                began = time.perf_counter()
+                try:
+                    results[first] = run_direct(first)
+                except BaseException as exc:  # noqa: BLE001
+                    results[first] = {"__error__": type(exc).__name__}
+                elapsed = time.perf_counter() - began
+                remaining = len(pending)
+                batches = (remaining + workers - 1) // workers if remaining else 0
+                profitable = (
+                    remaining > batches
+                    and elapsed * (remaining - batches)
+                    > batches * _SPAWN_AUDIT_OVERHEAD_SECONDS
+                )
+                if not profitable:
+                    for key in pending:
+                        if cancel_event is not None and cancel_event.is_set():
+                            break
+                        try:
+                            results[key] = run_direct(key)
+                        except BaseException as exc:  # noqa: BLE001
+                            results[key] = {"__error__": type(exc).__name__}
+                    return results
+            shm, spec, _ = _build_parallel_market_spec(
+                market,
+                baseline,
+                {**parallel, "start": start},
+            )
+            ctx = mp.get_context("spawn")
+        while pending or running:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            while pending and len(running) < workers:
+                key = pending.pop(0)
+                cutoff, kind = key
+                parent_conn, child_conn = ctx.Pipe(duplex=False)
+                target = _parallel_matrix_fork_entry if use_fork else _parallel_matrix_process_entry
+                args = (cutoff, kind, child_conn) if use_fork else (spec, cutoff, kind, child_conn)
+                process = ctx.Process(
+                    target=target,
+                    args=args,
+                    daemon=False,
+                )
+                process.start()
+                child_conn.close()
+                running[key] = (process, parent_conn)
+            if not running:
+                break
+            progressed = False
+            for key in list(running):
+                process, conn = running[key]
+                if conn.poll(0):
+                    reap(key)
+                    progressed = True
+                elif not process.is_alive():
+                    reap(key)
+                    progressed = True
+            if pending or running:
+                if not progressed:
+                    time.sleep(0.05)
+        if cancel_event is not None and cancel_event.is_set():
+            for key in list(running):
+                process, conn = running.pop(key)
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                try:
+                    process.terminate()
+                    process.join(timeout=1.0)
+                except Exception:
+                    pass
+        return results
+    except Exception as exc:  # noqa: BLE001 — 并发不可用时回退串行，不阻断回测
+        logger.warning("parallel matrix audit unavailable, falling back to sequential: %s", exc)
+        for key in list(running):
+            process, conn = running.pop(key)
+            try:
+                conn.close()
+            except Exception:
+                pass
+            try:
+                process.terminate()
+                process.join(timeout=1.0)
+            except Exception:
+                pass
+        return {}
+    finally:
+        if use_fork:
+            _FORK_AUDIT_CONTEXT = None
+        if shm is not None:
+            try:
+                shm.close()
+            except Exception:
+                pass
+            try:
+                shm.unlink()
+            except OSError:
+                pass
+
 def audit_matrix(
     market: MarketDataMatrix,
     baseline: SignalMatrix,
     evaluate: Callable[[MarketDataMatrix], SignalMatrix],
-    *, start: str, end: str, cancel_event=None,
+    *, start: str, end: str, cancel_event=None, parallel: dict | None = None,
 ) -> dict:
     candidates = [
         i for i, label in enumerate(market.timestamp_labels[:-1])
         if start <= label[:10] <= end
     ]
     checks = []
+    cutoffs = _matrix_cutoffs(candidates)
+    tasks = [(cutoff, kind) for cutoff in cutoffs for kind in ("truncate", "perturb")]
+    parallel_results = _run_parallel_matrix_audits(
+        market, baseline, tasks, start, parallel, cancel_event,
+    )
 
     def compare(kind, cutoff):
         label = market.timestamp_labels[cutoff]
@@ -295,30 +760,29 @@ def audit_matrix(
         actual = evaluate(data)
         if actual.shape != data.shape:
             raise ValueError("重算信号形状不匹配")
-        rows = np.array([start <= t[:10] <= label[:10] for t in market.timestamp_labels[:cutoff + 1]])
-        count, compared, examples = 0, 0, []
-        for name in ("entry", "exit", "score", "entry_signal_code", "exit_signal_code"):
-            expected = getattr(baseline, name)[:cutoff + 1]
-            observed = getattr(actual, name)[:cutoff + 1]
-            diff = _different(expected, observed) & rows[:, None]
-            count += int(diff.sum())
-            compared += int(rows.sum()) * market.shape[1]
-            for t, a in np.argwhere(diff)[:max(0, _EXAMPLES - len(examples))]:
-                examples.append({
-                    "date": market.timestamp_labels[t], "symbol": market.symbols[a],
-                    "field": name, "baseline": _scalar(expected[t, a]),
-                    "recomputed": _scalar(observed[t, a]), "cutoff": label,
-                })
+        result = _compare_matrix_audit(market, baseline, actual, cutoff, start)
         del data, actual
-        return {"differences": count, "compared_values": compared, "examples": examples}
+        return result
 
     large_matrix = market.shape[0] * market.shape[1] >= 1_000_000
-    for cutoff in _matrix_cutoffs(candidates):
+    for cutoff in cutoffs:
         label = market.timestamp_labels[cutoff]
         for kind in ("truncate", "perturb"):
             if cancel_event is not None and cancel_event.is_set():
                 return {**_report(checks), "status": "cancelled"}
-
+            precomputed = parallel_results.get((cutoff, kind))
+            if precomputed is not None:
+                if "__error__" in precomputed:
+                    checks.append({
+                        "kind": kind, "cutoff": str(label), "status": "error",
+                        "error": f"重算未完成（{precomputed['__error__']}）",
+                        "differences": 0, "compared_values": 0, "examples": [],
+                    })
+                else:
+                    checks.append({"kind": kind, "cutoff": str(label), "status": "completed", **precomputed})
+                if large_matrix:
+                    gc.collect()
+                continue
             checks.append(_check(kind, label, lambda kind=kind, cutoff=cutoff: compare(kind, cutoff)))
             if large_matrix:
                 gc.collect()
@@ -580,7 +1044,8 @@ def runtime_version() -> dict:
     paths = [
         "backtest/evidence.py", "backtest/engine.py", "backtest/strategy.py",
         "backtest/dynamic_daily.py", "backtest/native_minute.py", "backtest/minute_limit.py",
-        "backtest/matrix.py", "backtest/fundamentals.py", "backtest/minute_replay.py",
+        "backtest/matrix.py", "backtest/swing_rules.py", "backtest/turtle_fast.py",
+        "backtest/fundamentals.py", "backtest/minute_replay.py",
         "strategy_library.py", "strategy/market_data.py", "backtest/etf_minute.py", "etf_rules.py",
         "backtest/etf_orders.py", "backtest/etf_actions.py", "services/etf_distributions.py", "services/etf_depth.py",
         "strategy/engine.py", "strategy/scoring.py", "indicators/pipeline.py",
@@ -606,6 +1071,64 @@ def runtime_version() -> dict:
         "polars": pl.__version__, "numpy": np.__version__,
         "code_sha256": json_digest(files), "code_files": files,
     }
+
+
+def _audit_cache_dir(data_dir: Path) -> Path:
+    return Path(data_dir) / "backtest_evidence_cache"
+
+
+def _load_matrix_audit_cache(data_dir: Path, key: str) -> dict | None:
+    path = _audit_cache_dir(data_dir) / f"{key}.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("schema") != _AUDIT_CACHE_SCHEMA or payload.get("key") != key:
+        return None
+    report = payload.get("report")
+    if not isinstance(report, dict) or report.get("status") not in {"passed", "failed"}:
+        return None
+    return report
+
+
+def _save_matrix_audit_cache(data_dir: Path, key: str, report: dict) -> None:
+    if report.get("status") not in {"passed", "failed"}:
+        return
+    directory = _audit_cache_dir(data_dir)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{key}.json"
+        payload = {
+            "schema": _AUDIT_CACHE_SCHEMA,
+            "key": key,
+            "created_at": datetime.now(UTC).isoformat(),
+            "report": report,
+        }
+        # 原子写入，避免并发 worker 看到半个 JSON 文件。
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{key}.", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, default=str)
+            os.replace(tmp_name, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        files = sorted(
+            (item for item in directory.glob("*.json") if item.is_file()),
+            key=lambda item: item.stat().st_mtime,
+        )
+        for stale in files[:-_AUDIT_CACHE_MAX_FILES]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+    except OSError as exc:
+        logger.warning("save matrix audit cache failed: %s", exc)
 
 
 class EvidenceRecorder:
@@ -659,18 +1182,47 @@ class EvidenceRecorder:
             if frame is not None:
                 self.record_frame(name, frame)
 
-    def check_matrix(self, market, signals, evaluate) -> None:
+    def matrix_audit_cache_key(self, matrix_fingerprint: dict, cache_context: dict | None) -> str:
+        return json_digest({
+            "schema": _AUDIT_CACHE_SCHEMA,
+            "audit": "matrix_signals_v1",
+            "samples": _MATRIX_SAMPLES,
+            "start": str(self.config.start),
+            "end": str(self.config.end),
+            "strategy_id": self.config.strategy_id,
+            "definition": self.definitions.get("sha256"),
+            "children": self.children,
+            "runtime": self.runtime.get("code_sha256"),
+            "matrix": matrix_fingerprint.get("sha256"),
+            "context": cache_context or {},
+        })
+
+    def check_matrix(
+        self, market, signals, evaluate, *,
+        cache_context: dict | None = None, parallel: dict | None = None,
+    ) -> None:
         if not self.audit_future_leak:
             self.datasets["daily_matrix"] = _matrix_summary(market)
             return
         self.datasets["daily_matrix"] = fingerprint_matrix(market)
-        self.reports.append({
-            "scope": "daily_signals",
-            **audit_matrix(
-                market, signals, evaluate, start=str(self.config.start), end=str(self.config.end),
-                cancel_event=self.cancel_event,
-            ),
-        })
+        cache_key = None
+        report = None
+        if cache_context is not None:
+            cache_key = self.matrix_audit_cache_key(self.datasets["daily_matrix"], cache_context)
+            cached = _load_matrix_audit_cache(self.data_dir, cache_key)
+            if cached is not None:
+                report = {**cached, "cached": True}
+        if report is None:
+            report = {
+                "scope": "daily_signals",
+                **audit_matrix(
+                    market, signals, evaluate, start=str(self.config.start), end=str(self.config.end),
+                    cancel_event=self.cancel_event, parallel=parallel,
+                ),
+            }
+            if cache_key is not None:
+                _save_matrix_audit_cache(self.data_dir, cache_key, report)
+        self.reports.append(report)
 
     def check_panel(self, baseline, evaluate) -> None:
         if not self.audit_future_leak:

@@ -443,3 +443,44 @@ def test_turtle_scaled_execution_reports_progress_and_honors_cancel():
     cancel.set()
     cancelled = simulate_scaled(matrix, config, "turtle", {}, cancel_event=cancel, options=_quiet())
     assert cancelled.stats.get("error") == "cancelled"
+
+
+@pytest.mark.skipif(not __import__("app.backtest.turtle_fast", fromlist=["_HAS_NUMBA"])._HAS_NUMBA, reason="numba unavailable")
+def test_turtle_fast_signals_match_reference_implementation():
+    """Numba signal kernel must preserve ``replay_turtle`` entry/exit semantics."""
+    from app.backtest.turtle_fast import replay_turtle_signals
+
+    rng = np.random.default_rng(20261229)
+    rows, cols = 180, 6
+    close = 10.0 + np.cumsum(rng.normal(0.0, 0.18, (rows, cols)), axis=0)
+    close = np.maximum(close, 1.0)
+    open_ = close * (1.0 + rng.normal(0.0, 0.008, (rows, cols)))
+    high = np.maximum(open_, close) * (1.0 + rng.uniform(0.0, 0.03, (rows, cols)))
+    low = np.minimum(open_, close) * (1.0 - rng.uniform(0.0, 0.03, (rows, cols)))
+    close[40, 2] = np.nan
+    open_[41, 2] = np.nan
+    tradable = rng.random((rows, cols)) > 0.03
+    limit_up = rng.random((rows, cols)) < 0.02
+    limit_down = rng.random((rows, cols)) < 0.02
+
+    scenarios = [
+        {"params": {}, "fill": "open_t+1"},
+        {"params": {"use_ma_filter": False, "max_additions": None}, "fill": "open_t+1"},
+        {"params": {"max_additions": 0, "base_position_amount": 50_000}, "fill": "close_t",
+         "initial_cash": 200_000.0, "max_positions": 3, "max_exposure_pct": 0.8},
+        {"params": {"n_exit": 10, "exit_atr": 2.5}, "fill": "open_t+1",
+         "buy_cost_pct": 0.001, "sell_cost_pct": 0.0015, "max_positions": 1},
+    ]
+    for scenario in scenarios:
+        expected = replay_turtle(
+            open_, high, low, close,
+            tradable=tradable, limit_up=limit_up, limit_down=limit_down,
+            **scenario,
+        )
+        actual = replay_turtle_signals(
+            open_, high, low, close,
+            tradable=tradable, limit_up=limit_up, limit_down=limit_down,
+            **scenario,
+        )
+        np.testing.assert_array_equal(actual.entry, expected.entry)
+        np.testing.assert_array_equal(actual.exit, expected.exit)

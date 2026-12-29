@@ -7,7 +7,8 @@
 import numpy as np
 
 from app.backtest.matrix import MarketDataMatrix, SignalMatrix, make_signal_matrix
-from app.backtest.swing_rules import TURTLE_DEFAULTS, replay_turtle
+from app.backtest.swing_rules import TURTLE_DEFAULTS
+from app.backtest.turtle_fast import replay_turtle_signals
 
 META = {
     "id": "turtle_channel",
@@ -60,7 +61,7 @@ class TurtleChannelMatrixStrategy:
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
         merged = {**TURTLE_DEFAULTS, **params}
-        book = replay_turtle(
+        book = replay_turtle_signals(
             market.open, market.high, market.low, market.close,
             params=merged,
             tradable=market.tradable,
