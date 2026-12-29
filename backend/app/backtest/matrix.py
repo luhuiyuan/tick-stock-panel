@@ -376,16 +376,25 @@ def load_market_data_matrix_from_parquet(
         pa.schema([("date", pa.date32())]),
         flavor="hive",
     )
-    dataset = pads.dataset(
-        str(root),
-        format="parquet",
-        partitioning=partitioning,
-    )
-    _validate_matrix_dataset_schema(dataset)
+
+    def build_dataset() -> pads.Dataset:
+        dataset = pads.dataset(
+            str(root),
+            format="parquet",
+            partitioning=partitioning,
+        )
+        _validate_matrix_dataset_schema(dataset)
+        return dataset
+
+    def validate_cached_source_schema() -> None:
+        # 缓存命中时 dataset 只用于发现全目录 schema；用最新分区文件做一次
+        # 轻量校验，避免每次扫描 4892 个 parquet 做 schema discovery。
+        if not _validate_matrix_parquet_file_schema(root, effective_end):
+            _validate_matrix_dataset_schema(build_dataset())
 
     if cache_root is None:
         return _build_market_data_matrix_from_dataset(
-            dataset,
+            build_dataset(),
             effective_start,
             effective_end,
             requested_fields,
@@ -421,6 +430,7 @@ def load_market_data_matrix_from_parquet(
     )
     if covering is not None:
         path, status = covering
+        validate_cached_source_schema()
         try:
             market = _load_market_data_matrix_cache(path, cache_status=status)
             return _slice_and_project_market_data_matrix(
@@ -449,6 +459,7 @@ def load_market_data_matrix_from_parquet(
         source_generation,
     )
     if (cache_path / "manifest.json").exists():
+        validate_cached_source_schema()
         market = _load_market_data_matrix_cache(cache_path, cache_status="exact")
         return _slice_and_project_market_data_matrix(
             market,
@@ -458,7 +469,7 @@ def load_market_data_matrix_from_parquet(
         )
 
     _build_market_data_matrix_cache_from_dataset(
-        dataset,
+        build_dataset(),
         root,
         cache_path,
         build_start,
@@ -490,12 +501,30 @@ def load_market_data_matrix_from_parquet(
     )
 
 
-def _validate_matrix_dataset_schema(dataset: pads.Dataset) -> None:
-    available = set(dataset.schema.names)
+def _validate_matrix_column_names(names: Sequence[str]) -> None:
+    available = set(names)
     required = {"symbol", "date", "open", "high", "low", "close", "volume"}
     missing = required - available
     if missing:
         raise ValueError(f"matrix parquet missing columns: {sorted(missing)}")
+
+
+def _validate_matrix_dataset_schema(dataset: pads.Dataset) -> None:
+    _validate_matrix_column_names(dataset.schema.names)
+
+
+def _validate_matrix_parquet_file_schema(root: Path, day: date) -> bool:
+    path = root / f"date={day.isoformat()}" / "part.parquet"
+    if not path.is_file():
+        return False
+    try:
+        import pyarrow.parquet as pq
+
+        schema = pq.read_schema(path)
+    except (OSError, pa.ArrowException):
+        return False
+    _validate_matrix_column_names(schema.names)
+    return True
 
 
 def _normalize_matrix_cache_fields(

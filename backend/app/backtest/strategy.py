@@ -39,6 +39,7 @@ from app.backtest.engine import (
     MatcherConfig,
     SimResult,
     SimulationOptions,
+    history_load_dates,
     history_load_start,
     loss_cooldown_enabled,
 )
@@ -1317,8 +1318,19 @@ class StrategyBacktestService:
             requested_forward_bars=full_horizon_days,
             max_disk_bytes=settings.backtest_matrix_cache_max_mb * 1024 * 1024,
         )
-        load_start = history_load_start(self.engine, first.start, first.asset_type, feature_plan.warmup_bars)
-        coverage_start = history_load_start(self.engine, first.start, first.asset_type, cache_profile.warmup_bars)
+        shared_history_dates = (
+            history_load_dates(self.engine, first.start, first.asset_type)
+            if feature_plan.warmup_bars > 1 or cache_profile.warmup_bars > 1
+            else None
+        )
+        load_start = history_load_start(
+            self.engine, first.start, first.asset_type, feature_plan.warmup_bars,
+            partition_dates=shared_history_dates,
+        )
+        coverage_start = history_load_start(
+            self.engine, first.start, first.asset_type, cache_profile.warmup_bars,
+            partition_dates=shared_history_dates,
+        )
         load_end = first.end
         coverage_end = first.end
         if first.mode == "full":
@@ -1929,6 +1941,19 @@ class StrategyBacktestService:
         matrix_data_cache_timing_ms: Mapping[str, float] = {}
 
         # 加载 warmup + 正式区间。矩阵策略的 warmup 由协议解析，不再依赖策略名称。
+        history_dates_cache: dict[tuple[date, str], list[date] | None] = {}
+
+        def history_load_start_for(start_date: date, asset_type: str, bars: int) -> date:
+            dates = None
+            if bars > 1:
+                key = (start_date, asset_type)
+                if key not in history_dates_cache:
+                    history_dates_cache[key] = history_load_dates(self.engine, start_date, asset_type)
+                dates = history_dates_cache[key]
+            return history_load_start(
+                self.engine, start_date, asset_type, bars, partition_dates=dates,
+            )
+
         shared = prepared or prepared_panel
         if snapshot is not None:
             load_start = snapshot.scope.start
@@ -1936,8 +1961,8 @@ class StrategyBacktestService:
             warmup_bars = feature_plan.warmup_bars
             if weekly_timeframe:
                 warmup_bars = required_daily_bars(weekly_timeframe, warmup_bars)
-            load_start = shared.load_start if shared is not None else history_load_start(
-                self.engine, config.start, config.asset_type, warmup_bars,
+            load_start = shared.load_start if shared is not None else history_load_start_for(
+                config.start, config.asset_type, warmup_bars,
             )
 
         # 全量模式: entries 只在正式区间触发, exits 需要 end 之后的尾部数据继续执行策略卖点。
@@ -2034,7 +2059,9 @@ class StrategyBacktestService:
                             requested_forward_bars=profile_forward,
                             max_disk_bytes=settings.backtest_matrix_cache_max_mb * 1024 * 1024,
                         )
-                        coverage_start = history_load_start(self.engine, config.start, config.asset_type, cache_profile.warmup_bars)
+                        coverage_start = history_load_start_for(
+                            config.start, config.asset_type, cache_profile.warmup_bars,
+                        )
                         coverage_end = config.end
                         if config.mode == "full":
                             coverage_end = config.end + timedelta(

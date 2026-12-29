@@ -412,7 +412,7 @@ def test_direct_parquet_matrix_reports_actionable_error_when_enriched_is_empty(t
         )
 
 
-def test_direct_parquet_matrix_matches_panel_builder_and_reuses_mmap(tmp_path):
+def test_direct_parquet_matrix_matches_panel_builder_and_reuses_mmap(tmp_path, monkeypatch):
     market_root = tmp_path / "kline_daily_enriched"
     days = (date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4))
     rows = []
@@ -502,6 +502,15 @@ def test_direct_parquet_matrix_matches_panel_builder_and_reuses_mmap(tmp_path):
     for name in field_columns:
         np.testing.assert_array_equal(actual.field(name), expected.field(name))
 
+    dataset_calls = 0
+    original_dataset = matrix_module.pads.dataset
+
+    def counting_dataset(*args, **kwargs):
+        nonlocal dataset_calls
+        dataset_calls += 1
+        return original_dataset(*args, **kwargs)
+
+    monkeypatch.setattr(matrix_module.pads, "dataset", counting_dataset)
     cached = load_market_data_matrix_from_parquet(
         market_root,
         days[0],
@@ -514,6 +523,7 @@ def test_direct_parquet_matrix_matches_panel_builder_and_reuses_mmap(tmp_path):
     assert isinstance(cached.close, np.memmap)
     assert not cached.close.flags.writeable
     np.testing.assert_array_equal(cached.close, actual.close)
+    assert dataset_calls == 0
 
     latest_path = market_root / f"date={days[-1].isoformat()}" / "part.parquet"
     latest = pl.read_parquet(latest_path).with_columns(
@@ -534,6 +544,7 @@ def test_direct_parquet_matrix_matches_panel_builder_and_reuses_mmap(tmp_path):
     target_asset = refreshed.symbols.index("000001.SZ")
     assert refreshed.close[-1, target_asset] == pytest.approx(12.5)
     assert len(list(cache_root.glob("v*-*"))) == 2
+    assert dataset_calls == 1
 
 
 def test_collect_parquet_axes_stringifies_numeric_symbols(tmp_path):
@@ -640,7 +651,7 @@ def test_matrix_cold_build_reports_axis_scan_breakdown(tmp_path, caplog):
                and "unique_ms=" in record.message for record in caplog.records)
 
 
-def test_covering_matrix_cache_reuses_wider_dates_and_fields(tmp_path):
+def test_covering_matrix_cache_reuses_wider_dates_and_fields(tmp_path, monkeypatch):
     market_root = tmp_path / "kline_daily_enriched"
     days = [date(2024, 1, 2) + timedelta(days=offset) for offset in range(4)]
     rows = []
@@ -676,6 +687,15 @@ def test_covering_matrix_cache_reuses_wider_dates_and_fields(tmp_path):
         instruments=instruments,
         cache_root=cache_root,
     )
+    dataset_calls = 0
+    original_dataset = matrix_module.pads.dataset
+
+    def counting_dataset(*args, **kwargs):
+        nonlocal dataset_calls
+        dataset_calls += 1
+        return original_dataset(*args, **kwargs)
+
+    monkeypatch.setattr(matrix_module.pads, "dataset", counting_dataset)
     narrow = load_market_data_matrix_from_parquet(
         market_root,
         days[1],
@@ -687,6 +707,7 @@ def test_covering_matrix_cache_reuses_wider_dates_and_fields(tmp_path):
 
     assert broad.cache_status == "built"
     assert narrow.cache_status == "covering"
+    assert dataset_calls == 0
     assert narrow.cache_path == broad.cache_path
     assert narrow.timestamp_labels == tuple(value.isoformat() for value in days[1:3])
     assert set(narrow.fields) == {"raw_close"}

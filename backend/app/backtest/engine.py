@@ -61,15 +61,33 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def history_load_start(engine, start: date, asset_type: str, bars: int, *, minimum_days: int = 120) -> date:
+def history_load_dates(engine, start: date, asset_type: str) -> list[date] | None:
+    """一次回测内复用的已发布分区日期枚举（截止 start 前一自然日）。"""
+    data_dir = getattr(getattr(getattr(engine, "repo", None), "store", None), "data_dir", None)
+    if data_dir is None:
+        return None
+    from app.services.mining_preflight import enriched_partition_dates
+
+    return enriched_partition_dates(data_dir, asset_type, end=start - timedelta(days=1))
+
+
+def history_load_start(
+    engine,
+    start: date,
+    asset_type: str,
+    bars: int,
+    *,
+    minimum_days: int = 120,
+    partition_dates: list[date] | None = None,
+) -> date:
     """保留既有最小预取范围; 长假或分区稀疏时按真实交易日向前取足。"""
     fallback = start - timedelta(days=max(minimum_days, int(bars * 1.6)))
     data_dir = getattr(getattr(getattr(engine, "repo", None), "store", None), "data_dir", None)
     if bars <= 1 or data_dir is None:
         return fallback
-    from app.services.mining_preflight import enriched_partition_dates
-
-    dates = enriched_partition_dates(data_dir, asset_type, end=start - timedelta(days=1))
+    dates = partition_dates
+    if dates is None:
+        dates = history_load_dates(engine, start, asset_type)
     return min(fallback, dates[max(0, len(dates) - bars)]) if dates else fallback
 
 

@@ -65,14 +65,17 @@ def enriched_partition_dates(
 ) -> list[date]:
     """枚举已发布策略行情文件的日期，不扫描行情行。"""
     dates: set[date] = set()
-    for partition in (data_dir / enriched_dirname(asset_type)).glob("date=*"):
+    root = data_dir / enriched_dirname(asset_type)
+    # 直接匹配 part.parquet，避免先 glob 目录再逐个 is_file() 触发几千次
+    # 额外 stat；Windows 大分区目录下差异尤其明显。
+    for path in root.glob("date=*/part.parquet"):
         try:
-            day = date.fromisoformat(partition.name.removeprefix("date="))
+            day = date.fromisoformat(path.parent.name.removeprefix("date="))
         except ValueError:
             continue
         if (start is not None and day < start) or (end is not None and day > end):
             continue
-        if (partition / "part.parquet").is_file():
+        if path.is_file():
             dates.add(day)
     return sorted(dates)
 
