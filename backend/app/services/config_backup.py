@@ -17,7 +17,8 @@ import json
 import logging
 import re
 import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -715,6 +716,7 @@ def _write_payload(target: Path, payload: bytes) -> None:
 def apply_archive(
     data: bytes, *, allow_overwrite: bool = False, categories: Iterable[str] | None = None,
     data_dir: Path | str | None = None,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """把备份写入本机。categories 只导入勾选的类别 (None=全部); 文件类默认冲突
     跳过; 偏好/密钥 merge。逐条容错, 单条失败不影响其余条目, 结果按类别汇总。
@@ -732,6 +734,28 @@ def apply_archive(
     reload_hints = {key: False for key in _RELOAD_HINT_KEYS}
     prefs_payload: dict | None = None
     secrets_payload: dict | None = None
+    progress_total = len(entries)
+    progress_done = 0
+
+    def _report_progress(detail: str) -> None:
+        if progress_cb is None:
+            return
+        percent = (
+            round(progress_done * 100.0 / progress_total, 1)
+            if progress_total else 100.0
+        )
+        progress_cb({
+            "phase": "applying_archive",
+            "current": progress_done,
+            "total": progress_total,
+            "percent": percent,
+            "detail": detail[:200],
+        })
+
+    def _advance_progress(entry: _Entry) -> None:
+        nonlocal progress_done
+        progress_done += 1
+        _report_progress(f"{_CATEGORY_LABELS.get(entry.category, entry.category)}: {entry.target.name}")
 
     def _result(category: str) -> dict[str, Any]:
         return results.setdefault(
@@ -739,6 +763,8 @@ def apply_archive(
             {"key": category, "label": _CATEGORY_LABELS[category],
              "imported": 0, "skipped_conflict": 0, "failed": []},
         )
+
+    _report_progress("准备写入配置")
 
     # 第一遍: 截断读全部条目 + 冲突过滤 + 偏好/密钥提取。
     # 策略条目先攒批 — 同目录 _*.py 依赖要进主文件的 import 白名单
@@ -757,6 +783,7 @@ def apply_archive(
                 payload = _read_entry(zf, entry.name, limit=_file_limit(entry.name))
             except (ConfigBackupError, zipfile.BadZipFile) as e:
                 _result(entry.category)["failed"].append({"file": entry.name, "error": str(e)})
+                _advance_progress(entry)
                 continue
             if entry.category == "preferences":
                 prefs_payload = _validate_preferences(payload)
@@ -769,6 +796,7 @@ def apply_archive(
                 continue
             if entry.target.exists() and not allow_overwrite:
                 _result(entry.category)["skipped_conflict"] += 1
+                _advance_progress(entry)
                 continue
             if entry.category == "strategies":
                 try:
@@ -777,6 +805,7 @@ def apply_archive(
                     _result("strategies")["failed"].append(
                         {"file": entry.name, "error": f"策略文件不是有效 UTF-8: {e}"}
                     )
+                    _advance_progress(entry)
             elif entry.category == "position_policies":
                 try:
                     policy_codes[entry] = payload.decode("utf-8")
@@ -784,6 +813,7 @@ def apply_archive(
                     _result("position_policies")["failed"].append(
                         {"file": entry.name, "error": f"仓位策略文件不是有效 UTF-8: {e}"}
                     )
+                    _advance_progress(entry)
             else:
                 plain_entries.append((entry, payload))
 
@@ -800,8 +830,10 @@ def apply_archive(
                 _write_payload(entry.target, code.encode("utf-8"))
             except (ConfigBackupError, ValueError, SyntaxError, OSError) as e:
                 _result("strategies")["failed"].append({"file": entry.name, "error": str(e)})
+                _advance_progress(entry)
                 continue
             _result("strategies")["imported"] += 1
+            _advance_progress(entry)
             reload_hints["strategies"] = True
 
     # 仓位策略: 与策略同一信任模型 — 安全校验 + 结构解析 + 合成冒烟三关全过才写盘
@@ -815,13 +847,16 @@ def apply_archive(
                 _result("position_policies")["failed"].append(
                     {"file": entry.name, "error": "; ".join(check["issues"])}
                 )
+                _advance_progress(entry)
                 continue
             try:
                 _write_payload(entry.target, code.encode("utf-8"))
             except OSError as e:
                 _result("position_policies")["failed"].append({"file": entry.name, "error": str(e)})
+                _advance_progress(entry)
                 continue
             _result("position_policies")["imported"] += 1
+            _advance_progress(entry)
         _pp.invalidate_cache()
 
     if paper_entries:
@@ -832,39 +867,57 @@ def apply_archive(
             for entry, payload in paper_entries:
                 if entry.target.exists() and not allow_overwrite:
                     paper_result["skipped_conflict"] += 1
+                    _advance_progress(entry)
                     continue
                 try:
                     _validate_payload(entry, payload)
                     _write_payload(entry.target, payload)
                 except (ValueError, OSError) as exc:
                     paper_result["failed"].append({"file": entry.name, "error": str(exc)})
+                    _advance_progress(entry)
                     continue
                 paper_result["imported"] += 1
+                _advance_progress(entry)
 
-    for entry, payload in plain_entries:
-        try:
-            _validate_payload(entry, payload)
-            if entry.category == "strategy_pool":
-                from app.services import strategy_pool
+    has_definitions = any(
+        entry.category in ("custom_signals", "custom_factors")
+        for entry, _ in plain_entries
+    )
+    # ext_data 配置导入会改变可用扩展字段，含该类别时保持逐条重算语义。
+    has_ext_data = any(entry.category == "ext_data" for entry, _ in plain_entries)
+    if has_definitions and not has_ext_data:
+        from app.definitions import definition_smoke_batch
 
-                strategy_pool.restore_snapshot(json.loads(payload), allow_overwrite=allow_overwrite)
-            elif entry.category == "watchlist":
-                from app.services import watchlist
+        smoke_scope = definition_smoke_batch()
+    else:
+        smoke_scope = nullcontext()
+    with smoke_scope:
+        for entry, payload in plain_entries:
+            try:
+                _validate_payload(entry, payload)
+                if entry.category == "strategy_pool":
+                    from app.services import strategy_pool
 
-                with watchlist.external_write():
+                    strategy_pool.restore_snapshot(json.loads(payload), allow_overwrite=allow_overwrite)
+                elif entry.category == "watchlist":
+                    from app.services import watchlist
+
+                    with watchlist.external_write():
+                        _write_payload(entry.target, payload)
+                else:
                     _write_payload(entry.target, payload)
-            else:
-                _write_payload(entry.target, payload)
-        except (ConfigBackupError, ValueError, OSError, UnicodeDecodeError) as e:
-            _result(entry.category)["failed"].append({"file": entry.name, "error": str(e)})
-            continue
-        _result(entry.category)["imported"] += 1
-        if entry.category in reload_hints:
-            reload_hints[entry.category] = True
-        # 导入即冒烟 (P4): 信号/因子落盘后立刻静态冒烟, 结果随导入返回 —
-        # 导入完成即知道定义能不能算, 不用等回测报错才发现。
-        if entry.category in ("custom_signals", "custom_factors"):
-            _result(entry.category).setdefault("smoke", []).append(_smoke_entry(entry, payload))
+            except (ConfigBackupError, ValueError, OSError, UnicodeDecodeError) as e:
+                _result(entry.category)["failed"].append({"file": entry.name, "error": str(e)})
+                _advance_progress(entry)
+                continue
+            _result(entry.category)["imported"] += 1
+            if entry.category in reload_hints:
+                reload_hints[entry.category] = True
+            # 导入即冒烟 (P4): 信号/因子落盘后立刻静态冒烟, 结果随导入返回 —
+            # 导入完成即知道定义能不能算, 不用等回测报错才发现。
+            if entry.category in ("custom_signals", "custom_factors"):
+                _result(entry.category).setdefault("smoke", []).append(_smoke_entry(entry, payload))
+            _advance_progress(entry)
 
     # auth.json 是外部写入的凭证文件, 进程内密码/会话缓存需要重读。
     if results.get("auth", {}).get("imported"):
@@ -879,11 +932,15 @@ def apply_archive(
 
         preferences.save(prefs_payload)
         _result("preferences")["imported"] += 1
+        progress_done += 1
+        _report_progress("偏好设置")
     if secrets_payload is not None:
         from app import secrets_store
 
         secrets_store.save(secrets_payload)
         _result("secrets")["imported"] += 1
+        progress_done += 1
+        _report_progress("密钥")
 
     ui_prefs = prefs_payload.get("ui_prefs") if prefs_payload else None
     has_legacy_pool = isinstance(ui_prefs, dict) and "strategy_pool" in ui_prefs

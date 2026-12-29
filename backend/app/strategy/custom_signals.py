@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from typing import Iterator
 
 import polars as pl
 from tivelo_backtest.research.signals import (  # noqa: F401
@@ -102,14 +105,33 @@ _OP_BUILDERS = {
 }
 
 
+_BATCH_FIELDS_CACHE: ContextVar[
+    tuple[frozenset[str], frozenset[str]] | None
+] = ContextVar("custom_signal_batch_fields", default=None)
+
+
 def _string_ext_fields() -> frozenset[str]:
     """string 扩展字段列名 (概念/行业等); 解析/校验按字段 dtype 分发。"""
+    cached = _BATCH_FIELDS_CACHE.get()
+    if cached is not None:
+        return cached[1]
     try:
         from app.factors.ext_factors import ext_string_fields
 
         return ext_string_fields()
     except Exception:
         return frozenset()
+
+
+def _compute_allowed_fields(string_fields: frozenset[str] | None = None) -> frozenset[str]:
+    from app.factors.registry import all_factors
+
+    strings = _string_ext_fields() if string_fields is None else string_fields
+    return frozenset(
+        ALLOWED_FIELDS
+        | {spec.id for spec in all_factors(include_experimental=True)}
+        | strings
+    )
 
 
 def allowed_fields() -> frozenset[str]:
@@ -122,9 +144,25 @@ def allowed_fields() -> frozenset[str]:
     string 扩展字段 (ext_{表}_{字段}, 概念/行业归属) 只支持 contains/==/!=,
     在帧组装时由 attach_ext_columns 注入, 不注册为因子 (数值口径约束)。
     """
-    from app.factors.registry import all_factors
+    cached = _BATCH_FIELDS_CACHE.get()
+    if cached is not None:
+        return cached[0]
+    return _compute_allowed_fields()
 
-    return frozenset(ALLOWED_FIELDS | {spec.id for spec in all_factors(include_experimental=True)} | _string_ext_fields())
+
+@contextmanager
+def batch_allowed_fields() -> Iterator[None]:
+    """在一个导入批次内只计算一次白名单与扩展字段，供逐条冒烟复用。"""
+    from app.services.ext_data import cache_ext_config_signatures
+
+    with cache_ext_config_signatures():
+        string_fields = _string_ext_fields()
+        allowed = _compute_allowed_fields(string_fields)
+        token = _BATCH_FIELDS_CACHE.set((allowed, string_fields))
+        try:
+            yield
+        finally:
+            _BATCH_FIELDS_CACHE.reset(token)
 
 
 def materialize_factor_columns(

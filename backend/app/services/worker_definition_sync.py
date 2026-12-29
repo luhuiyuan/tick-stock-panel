@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -110,13 +111,32 @@ def _manifest_entries(manifest: dict[str, Any]) -> list[tuple[str, int, str]]:
     return entries
 
 
+def _manifest_matches_local(root: Path, revision: str, entries: list[tuple[str, int, str]]) -> bool:
+    state = _load_state(root)
+    state_files = state.get("files") if isinstance(state.get("files"), dict) else {}
+    return (
+        state.get("revision") == revision
+        and len(state_files) == len(entries)
+        and all(
+            isinstance(state_files.get(rel), dict)
+            and state_files[rel].get("size") == size
+            and state_files[rel].get("sha256") == sha
+            and _local_size_matches(root, rel, size)
+            for rel, size, sha in entries
+        )
+    )
+
+
 def sync_worker_definitions(
     *, cloud_url: str, token: str, data_dir: Path | str | None = None,
     sharecode: str | None = None,
+    manifest: dict[str, Any] | None = None,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """把 worker 本机定义同步成云端当前版本 (新增/覆盖/删除云端已移除的定义)。
 
     清单未变化且本机文件大小与状态一致时直接跳过; 变更时下载云端定义归档并落盘校验。
+    progress_cb 仅在确实需要下载/写入时回调, 报告 current/total/percent。
     """
     import httpx
 
@@ -125,44 +145,64 @@ def sync_worker_definitions(
     client = httpx.Client(timeout=httpx.Timeout(120.0, connect=15.0))
     headers = {"Authorization": f"Bearer {token}", "X-Worker-Token": token}
     try:
-        resp = client.get(
-            build_worker_url(base, "/api/workers/definitions/manifest", sharecode, token),
-            headers=headers,
-        )
-        resp.raise_for_status()
-        manifest = resp.json()
+        if manifest is None:
+            resp = client.get(
+                build_worker_url(base, "/api/workers/definitions/manifest", sharecode, token),
+                headers=headers,
+            )
+            resp.raise_for_status()
+            manifest = resp.json()
         revision = str(manifest.get("revision") or "")
         if not revision:
             raise WorkerSyncError("策略定义清单缺少 revision")
         entries = _manifest_entries(manifest)
-        state = _load_state(root)
-        state_files = state.get("files") if isinstance(state.get("files"), dict) else {}
 
-        fast_match = (
-            state.get("revision") == revision
-            and len(state_files) == len(entries)
-            and all(
-                isinstance(state_files.get(rel), dict)
-                and state_files[rel].get("size") == size
-                and state_files[rel].get("sha256") == sha
-                and _local_size_matches(root, rel, size)
-                for rel, size, sha in entries
-            )
-        )
-        if fast_match:
+        if _manifest_matches_local(root, revision, entries):
             return {
                 "revision": revision, "downloaded": 0, "removed": 0, "files": len(entries),
             }
 
+        total = len(entries)
+
+        def emit_progress(
+            current: int, total_count: int, percent: float, detail: str,
+        ) -> None:
+            if progress_cb is not None:
+                progress_cb({
+                    "phase": "syncing_definitions",
+                    "current": int(current),
+                    "total": int(total_count),
+                    "percent": round(float(percent), 1),
+                    "detail": detail[:200],
+                })
+
+        emit_progress(0, total, 0.0, "下载策略定义")
         resp = client.get(
             build_worker_url(base, "/api/workers/definitions/archive", sharecode, token),
             headers=headers,
         )
         resp.raise_for_status()
+
+        archive_progress_cb = None
+        if progress_cb is not None:
+            def archive_progress_cb(update: dict[str, Any]) -> None:
+                current = int(update.get("current") or 0)
+                total_count = int(update.get("total") or total)
+                raw_percent = update.get("percent")
+                percent = (
+                    float(raw_percent) if raw_percent is not None
+                    else (current * 100.0 / total_count if total_count else 0.0)
+                )
+                emit_progress(
+                    current, total_count, percent,
+                    str(update.get("detail") or "写入策略定义"),
+                )
+
         try:
             applied = config_backup.apply_archive(
                 resp.content, allow_overwrite=True,
                 categories=DEFINITION_CATEGORIES, data_dir=root,
+                progress_cb=archive_progress_cb,
             )
         except config_backup.ConfigBackupError as exc:
             raise WorkerSyncError(f"策略定义归档无效: {exc}") from exc
@@ -202,6 +242,7 @@ def sync_worker_definitions(
             "files": {rel: {"size": size, "sha256": sha} for rel, size, sha in entries},
             "updated_at": time.time(),
         }, ensure_ascii=False), mode=0o600)
+        emit_progress(total, total, 100.0, "策略定义同步完成")
         logger.info(
             "worker definitions synced: revision=%s files=%d removed=%d",
             revision[:12], len(entries), removed,

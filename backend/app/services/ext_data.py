@@ -8,9 +8,11 @@ import json
 import logging
 import re
 import threading
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from datetime import date, datetime
 from pathlib import Path
+from typing import Iterator
 from typing import Literal
 
 import anyio
@@ -531,9 +533,12 @@ class ExtConfig:
 # iterdir + 逐 config.json read_text+parse 纯重复; 以配置目录的
 # (目录名, mtime_ns, size) 签名失效 (新增/编辑/删除配置都会改变签名)。
 _load_all_cache: dict[str, tuple[tuple, list[ExtConfig]]] = {}
+_EXT_SIGNATURE_CACHE: ContextVar[dict[str, tuple | None] | None] = ContextVar(
+    "ext_config_signature_cache", default=None,
+)
 
 
-def _ext_config_dir_signature(base: Path) -> tuple | None:
+def _scan_ext_config_dir_signature(base: Path) -> tuple | None:
     """配置目录下所有 config.json 的 (目录名, mtime_ns, size) 签名; 出错返回 None (禁用缓存)。"""
     try:
         sig = []
@@ -545,6 +550,26 @@ def _ext_config_dir_signature(base: Path) -> tuple | None:
         return tuple(sig)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _ext_config_dir_signature(base: Path) -> tuple | None:
+    override = _EXT_SIGNATURE_CACHE.get()
+    if override is None:
+        return _scan_ext_config_dir_signature(base)
+    key = str(base)
+    if key not in override:
+        override[key] = _scan_ext_config_dir_signature(base)
+    return override[key]
+
+
+@contextmanager
+def cache_ext_config_signatures() -> Iterator[None]:
+    """在批量任务内缓存 ext_data 配置目录签名，避免每个定义重复 stat。"""
+    token = _EXT_SIGNATURE_CACHE.set({})
+    try:
+        yield
+    finally:
+        _EXT_SIGNATURE_CACHE.reset(token)
 
 
 class ExtConfigStore:

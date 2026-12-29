@@ -386,18 +386,40 @@ def _sync_definitions_with_heartbeat(
     client: WorkerCloudClient, data_dir: Path, *,
     cloud_url: str, token: str, sharecode: str,
 ) -> dict[str, Any]:
-    progress = {
+    progress_lock = threading.Lock()
+    progress: dict[str, Any] = {
         "phase": "syncing_definitions", "current": 0, "total": 0,
         "percent": 0.0, "detail": "同步策略定义",
     }
+    started = threading.Event()
     stop_hb = threading.Event()
 
+    def progress_cb(msg: dict[str, Any]) -> None:
+        with progress_lock:
+            for key in ("phase", "current", "total", "percent", "detail"):
+                if key in msg:
+                    progress[key] = msg[key]
+            progress["phase"] = "syncing_definitions"
+            snapshot = dict(progress)
+            first = not started.is_set()
+        if first:
+            started.set()
+            _set_status(
+                data_dir, state="syncing", activity="syncing_definitions",
+                activity_progress=snapshot,
+            )
+
     def heartbeat_loop() -> None:
+        while not started.is_set():
+            if stop_hb.wait(0.05):
+                return
         while not stop_hb.wait(HEARTBEAT_SECONDS):
+            with progress_lock:
+                snapshot = dict(progress)
             try:
                 _post_heartbeat(
                     client, data_dir, activity="syncing_definitions",
-                    activity_progress=dict(progress),
+                    activity_progress=snapshot,
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("worker definitions heartbeat failed: %s", exc)
@@ -409,6 +431,7 @@ def _sync_definitions_with_heartbeat(
     try:
         return sync_worker_definitions(
             cloud_url=cloud_url, token=token, data_dir=data_dir, sharecode=sharecode,
+            progress_cb=progress_cb,
         )
     finally:
         stop_hb.set()
@@ -792,14 +815,8 @@ def _worker_loop(data_dir: Path) -> None:
                             continue
                 if _STOP.is_set():
                     break
-                # 任务依赖本机策略/信号/因子定义: 每次领取前先与云端对齐定义。
-                _set_status(
-                    data_dir, state="syncing", activity="syncing_definitions",
-                    activity_progress={
-                        "phase": "syncing_definitions", "current": 0, "total": 0,
-                        "percent": 0.0, "detail": "同步策略定义",
-                    },
-                )
+                # 任务依赖本机策略/信号/因子定义: 每次领取前先查 manifest；
+                # 仅 revision/本机文件确实变化时才进入 syncing_definitions 状态。
                 try:
                     _sync_definitions_with_heartbeat(
                         client, data_dir, cloud_url=cloud_url, token=token, sharecode=sharecode,

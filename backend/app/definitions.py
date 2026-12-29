@@ -20,7 +20,9 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -215,15 +217,41 @@ def definition_dependencies(kind: str, definition: dict) -> frozenset[str]:
 _ALWAYS_LOADED_COLUMNS = frozenset({"symbol", "date"})
 
 
-def _known_input_columns() -> frozenset[str]:
-    """定义可引用的全部输入列 (依赖可解析性判据): enriched 存储/指标列 ∪
-    注册表因子 ∪ 字符串扩展字段。"""
+_BATCH_KNOWN_COLUMNS: ContextVar[frozenset[str] | None] = ContextVar(
+    "definition_batch_known_columns", default=None,
+)
+
+
+def _compute_known_input_columns() -> frozenset[str]:
     from app.indicators.pipeline import ENRICHED_STORAGE_COLS, INDICATOR_COLUMNS
     from app.strategy import custom_signals
 
     return frozenset(
         set(ENRICHED_STORAGE_COLS) | set(INDICATOR_COLUMNS) | set(custom_signals.allowed_fields())
     )
+
+
+def _known_input_columns() -> frozenset[str]:
+    """定义可引用的全部输入列 (依赖可解析性判据): enriched 存储/指标列 ∪
+    注册表因子 ∪ 字符串扩展字段。"""
+    cached = _BATCH_KNOWN_COLUMNS.get()
+    if cached is not None:
+        return cached
+    return _compute_known_input_columns()
+
+
+@contextmanager
+def definition_smoke_batch() -> Iterator[None]:
+    """一次批量导入冒烟共享 allowed_fields / known columns / ext_data 签名。"""
+    from app.strategy import custom_signals
+
+    with custom_signals.batch_allowed_fields():
+        known = _compute_known_input_columns()
+        token = _BATCH_KNOWN_COLUMNS.set(known)
+        try:
+            yield
+        finally:
+            _BATCH_KNOWN_COLUMNS.reset(token)
 
 
 class _IssueCapture(logging.Handler):

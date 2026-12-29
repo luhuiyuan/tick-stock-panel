@@ -177,14 +177,20 @@ def test_definition_sync_sends_heartbeat_while_running(tmp_path, monkeypatch):
     started = threading.Event()
     release = threading.Event()
     activities: list[str] = []
+    progress_seen: list[dict] = []
 
-    def fake_sync(**_kwargs):
+    def fake_sync(*, progress_cb=None, **_kwargs):
+        progress_cb({
+            "phase": "syncing_definitions", "current": 3, "total": 10,
+            "percent": 30.0, "detail": "写入策略定义",
+        })
         started.set()
         assert release.wait(2)
-        return {"revision": "r", "downloaded": 0, "removed": 0, "files": 0}
+        return {"revision": "r", "downloaded": 10, "removed": 0, "files": 10}
 
-    def fake_heartbeat(client, data_dir, *, activity, **kwargs):
+    def fake_heartbeat(client, data_dir, *, activity, activity_progress=None, **kwargs):
         activities.append(activity)
+        progress_seen.append(dict(activity_progress or {}))
         return {}
 
     monkeypatch.setattr(worker_runtime, "HEARTBEAT_SECONDS", 0.01)
@@ -203,6 +209,11 @@ def test_definition_sync_sends_heartbeat_while_running(tmp_path, monkeypatch):
     release.set()
     worker.join(timeout=2)
     assert activities and set(activities) == {"syncing_definitions"}
+    assert any(
+        item.get("current") == 3 and item.get("total") == 10
+        and item.get("percent") == 30.0
+        for item in progress_seen
+    )
 
 
 def test_manifest_and_sync_state(tmp_path):
@@ -609,15 +620,33 @@ def test_worker_definitions_auto_sync(client, tmp_path, monkeypatch):
 
     monkeypatch.setattr(httpx, "Client", FakeClient)
     worker_data = tmp_path / "worker-data"
-    first = sync_worker_definitions(cloud_url="http://testserver", token=token, data_dir=worker_data)
+    first_progress: list[dict] = []
+    first = sync_worker_definitions(
+        cloud_url="http://testserver", token=token, data_dir=worker_data,
+        progress_cb=first_progress.append,
+    )
     assert first["downloaded"] == 2 and first["removed"] == 0
+    assert first_progress[0]["phase"] == "syncing_definitions"
+    assert first_progress[0]["current"] == 0 and first_progress[0]["total"] == 2
+    assert first_progress[0]["percent"] == 0.0
+    assert first_progress[-1]["current"] == 2 and first_progress[-1]["total"] == 2
+    assert first_progress[-1]["percent"] == 100.0
+    assert [item["current"] for item in first_progress] == sorted(
+        item["current"] for item in first_progress
+    )
+    assert any(0 < item["percent"] < 100.0 for item in first_progress)
     worker_strat = worker_data / "strategies" / "custom" / "custom_demo.py"
     assert worker_strat.read_text(encoding="utf-8") == strat.read_text(encoding="utf-8")
     assert (worker_data / "user_data" / "custom_signals" / "sig_demo.json").is_file()
     assert (worker_data / "worker" / "definitions_state.json").is_file()
 
-    second = sync_worker_definitions(cloud_url="http://testserver", token=token, data_dir=worker_data)
+    second_progress: list[dict] = []
+    second = sync_worker_definitions(
+        cloud_url="http://testserver", token=token, data_dir=worker_data,
+        progress_cb=second_progress.append,
+    )
     assert second["downloaded"] == 0 and second["removed"] == 0
+    assert second_progress == []
 
     # 云端修改策略并删除信号；worker 本地多出的定义也会被移除
     strat.write_text(
@@ -929,3 +958,182 @@ def test_dispatch_target_covers_all_job_kinds(tmp_path, monkeypatch):
     for kind in ("strategy", "robust_optimize", "walkforward", "mcp_research",
                  "signal_assessment", "signal_scan", "agent_research"):
         assert remote_dispatch.dispatch_for_job(kind) == "remote"
+
+
+
+def test_definition_sync_fast_match_does_not_download_archive_or_emit_progress(
+    tmp_path, monkeypatch,
+):
+    import httpx
+
+    from app.services.worker_definition_sync import (
+        build_definition_manifest,
+        sync_worker_definitions,
+    )
+
+    root = tmp_path / "worker-data"
+    strategy = root / "strategies" / "custom" / "demo.py"
+    strategy.parent.mkdir(parents=True)
+    strategy.write_text("# demo\n", encoding="utf-8")
+    manifest = build_definition_manifest(root)
+    # 写入与云端清单一致的本地状态, 模拟首次同步已完成。
+    state = root / "worker" / "definitions_state.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({
+        "revision": manifest["revision"],
+        "files": {item["path"]: {"size": item["size"], "sha256": item["sha256"]}
+                  for item in manifest["files"]},
+    }), encoding="utf-8")
+
+    manifest_gets = 0
+    archive_gets = 0
+
+    class FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get(self, url, headers=None, **kwargs):
+            nonlocal manifest_gets, archive_gets
+            if "/definitions/manifest" in url:
+                manifest_gets += 1
+                return FakeResp(manifest)
+            if "/definitions/archive" in url:
+                archive_gets += 1
+                raise AssertionError("revision 未变时不应下载 archive")
+            raise AssertionError(url)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    events: list[dict] = []
+    for _ in range(3):
+        result = sync_worker_definitions(
+            cloud_url="https://cloud.example", token="tok", data_dir=root,
+            progress_cb=events.append,
+        )
+        assert result["downloaded"] == 0 and result["removed"] == 0
+    assert manifest_gets == 3
+    assert archive_gets == 0
+    assert events == []
+
+
+def test_worker_loop_unchanged_definitions_stay_idle_and_keep_claiming(tmp_path, monkeypatch):
+    import threading
+
+    from app.services.worker_definition_sync import build_definition_manifest
+
+    root = tmp_path / "data"
+    worker_runtime.save_runtime_config(
+        mode="worker", cloud_url="https://cloud.example", data_dir=root,
+    )
+    (root / "worker" / "node.json").write_text(json.dumps({
+        "node_id": "n1", "name": "desk", "cloud_url": "https://cloud.example", "sharecode": "",
+    }), encoding="utf-8")
+    (root / "worker" / "credentials.json").write_text(json.dumps({
+        "node_id": "n1", "token": "tok",
+    }), encoding="utf-8")
+    (root / "worker" / "sync_state.json").write_text(
+        json.dumps({"revision": "data-rev", "files": {}}), encoding="utf-8",
+    )
+    strategy = root / "strategies" / "custom" / "demo.py"
+    strategy.parent.mkdir(parents=True)
+    strategy.write_text("# demo\n", encoding="utf-8")
+    manifest = build_definition_manifest(root)
+    (root / "worker" / "definitions_state.json").write_text(json.dumps({
+        "revision": manifest["revision"],
+        "files": {item["path"]: {"size": item["size"], "sha256": item["sha256"]}
+                  for item in manifest["files"]},
+    }), encoding="utf-8")
+
+    stop = threading.Event()
+    claims: list[dict] = []
+    definition_manifest_gets = 0
+    archive_gets = 0
+    status_updates: list[dict] = []
+
+    class FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            self.token = None
+
+        def get(self, path, headers=None, **kwargs):
+            nonlocal definition_manifest_gets, archive_gets
+            if path.startswith("https://cloud.example"):
+                path = path[len("https://cloud.example"):].split("?", 1)[0]
+            if path.startswith("/api/workers/data/manifest"):
+                return FakeResp({"revision": "data-rev"})
+            if path.startswith("/api/workers/definitions/manifest"):
+                definition_manifest_gets += 1
+                return FakeResp(manifest)
+            if path.startswith("/api/workers/definitions/archive"):
+                archive_gets += 1
+                raise AssertionError("revision 未变时不应下载 archive")
+            raise AssertionError(path)
+
+        def post(self, path, payload=None):
+            if path.startswith("/api/workers/tasks/claim"):
+                claims.append(payload or {})
+                if len(claims) >= 2:
+                    stop.set()
+                return {}
+            raise AssertionError(path)
+
+        def close(self):
+            pass
+
+    def fake_sync_data(**_kwargs):
+        return {"downloaded": 0}
+
+    def fake_heartbeat(*_args, **_kwargs):
+        return {"status": "enabled", "protocol_ok": True}
+
+    original_set_status = worker_runtime._set_status
+
+    def record_status(data_dir, **updates):
+        status_updates.append(dict(updates))
+        return original_set_status(data_dir, **updates)
+
+    monkeypatch.setattr(worker_runtime, "_STOP", stop)
+    monkeypatch.setattr(worker_runtime, "POLL_SECONDS", 0.01)
+    import httpx
+
+    monkeypatch.setattr(worker_runtime, "WorkerCloudClient", FakeClient)
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    monkeypatch.setattr(worker_runtime, "_register_if_needed", lambda *a, **k: None)
+    monkeypatch.setattr(worker_runtime, "_sync_with_heartbeat", fake_sync_data)
+    monkeypatch.setattr(worker_runtime, "_post_heartbeat", fake_heartbeat)
+    monkeypatch.setattr(worker_runtime, "_set_status", record_status)
+    monkeypatch.setattr(worker_runtime, "settings", worker_runtime.settings)
+    monkeypatch.setattr(worker_runtime.settings, "data_dir", root)
+
+    worker_runtime._worker_loop(root)
+
+    assert len(claims) == 2
+    assert definition_manifest_gets == 2
+    assert archive_gets == 0
+    syncing_defs = [
+        update for update in status_updates
+        if update.get("activity") == "syncing_definitions"
+        or (update.get("activity_progress") or {}).get("phase") == "syncing_definitions"
+    ]
+    assert syncing_defs == []
