@@ -261,3 +261,37 @@ def test_desktop_backtest_wheel_must_match_backend_lock(monkeypatch):
         wheel.sha256 = "0" * 64
         with pytest.raises(ValueError, match=r"uv\.lock"):
             verify(wheel, lock)
+
+
+
+def test_python_bytecode_cache_is_ignored_and_tree_reused(tmp_path, wheel):
+    store = tmp_path / "store"
+    tree = version_tree(store, *wheel)
+    cache = tree / "tivelo_data/io/__pycache__"
+    cache.mkdir()
+    (cache / "read.cpython-312.pyc").write_bytes(b"bytecode")
+    (tree / "tivelo_data/__pycache__").mkdir()
+    (tree / "tivelo_data/io/stale.pyc").write_bytes(b"top-level bytecode")
+
+    reused = version_tree(store, *wheel)
+    assert reused == tree
+    assert (cache / "read.cpython-312.pyc").read_bytes() == b"bytecode"
+
+
+def test_unknown_paths_are_still_rejected_alongside_bytecode_cache(tmp_path, wheel):
+    store = tmp_path / "store"
+    tree = version_tree(store, *wheel)
+    cache = tree / "tivelo_data/__pycache__"
+    cache.mkdir()
+    (cache / "read.cpython-312.pyc").write_bytes(b"bytecode")
+
+    unknown_dir = tree / "tivelo_data/unknown_dir"
+    unknown_dir.mkdir()
+    with pytest.raises(ValueError, match="未声明路径"):
+        version_tree(store, *wheel)
+    unknown_dir.rmdir()
+
+    unknown_file = tree / "tivelo_data/io/unknown.pyo"
+    unknown_file.write_bytes(b"unknown")
+    with pytest.raises(ValueError, match="目录内容发生变化"):
+        version_tree(store, *wheel)

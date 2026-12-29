@@ -190,6 +190,8 @@ class DesktopStore:
         if any(name.replace("-", "_") in sys.modules for name in ENGINES):
             raise ValueError("进程已加载引擎，切换版本需要新的进程")
         sys.dont_write_bytecode = True
+        # 子进程/worker 通过环境继承，避免它们在挂载后再次写入 __pycache__。
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
         sys.path[:0] = list(map(str, paths.values()))
         return paths
 

@@ -27,6 +27,9 @@ import time
 import traceback
 from typing import BinaryIO
 
+# 引擎版本目录按 wheel 字节摘要严格校验；任何进程导入前都禁止生成 __pycache__。
+sys.dont_write_bytecode = True
+
 logger = logging.getLogger(__name__)
 
 _APP_NAME = "TSP"

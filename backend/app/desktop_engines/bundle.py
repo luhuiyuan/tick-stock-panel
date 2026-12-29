@@ -210,12 +210,23 @@ def _version_state(
             try:
                 info = path.lstat()
                 if is_directory:
+                    if name == "__pycache__":
+                        # Python 导入引擎时可能生成 __pycache__；忽略其内容并停止下钻。
+                        if _redirected(info) or not stat.S_ISDIR(info.st_mode):
+                            raise ValueError("引擎版本目录含未声明路径")
+                        subdirs.remove(name)
+                        continue
                     if (
                         key not in expected_dirs
                         or _redirected(info)
                         or not stat.S_ISDIR(info.st_mode)
                     ):
                         raise ValueError("引擎版本目录含未声明路径")
+                    continue
+                if name.endswith(".pyc"):
+                    # 只忽略普通字节码文件，链接/重解析点仍按异常内容拒绝。
+                    if _redirected(info) or not stat.S_ISREG(info.st_mode):
+                        raise ValueError("引擎版本目录内容发生变化")
                     continue
                 if (
                     key not in files
