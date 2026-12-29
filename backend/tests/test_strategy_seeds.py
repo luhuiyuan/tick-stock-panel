@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from app.strategy.strategy_seeds import (
     BASE_T_MARKER,
     BASE_T_SEED_FILES,
@@ -231,18 +233,25 @@ def test_deleted_turtle_copy_is_not_resurrected_by_migration(tmp_path):
     assert (custom / TURTLE_FAST_MARKER).exists()
 
 
-def _previous_volume_pullback_seed_text() -> str:
+_VOLUME_PULLBACK_LEGACY_FIXTURES = (
+    "volume_peak_pullback_legacy_dixi.py",
+    "volume_peak_pullback_legacy.py",
+)
+
+
+def _previous_volume_pullback_seed_text(filename: str) -> str:
     return (
-        Path(__file__).resolve().parent / "fixtures" / "volume_peak_pullback_legacy.py"
+        Path(__file__).resolve().parent / "fixtures" / filename
     ).read_text(encoding="utf-8")
 
 
-def test_old_bundled_volume_pullback_runtime_copy_migrates_to_fix(tmp_path):
-    """旧安装的运行副本与旧种子一致时升级到逐日过滤版本，并兼容 Windows CRLF。"""
+@pytest.mark.parametrize("fixture", _VOLUME_PULLBACK_LEGACY_FIXTURES)
+def test_old_bundled_volume_pullback_runtime_copy_migrates_to_fix(tmp_path, fixture):
+    """两份已知内置旧副本（含真实存量低吸文案版）均升级到逐日过滤版本，并兼容 CRLF。"""
     seed_missing_builtins(tmp_path)
     custom = tmp_path / "strategies" / "custom"
     (custom / VOLUME_PULLBACK_FIX_MARKER).unlink()
-    old = _previous_volume_pullback_seed_text()
+    old = _previous_volume_pullback_seed_text(fixture)
     (custom / "volume_peak_pullback.py").write_bytes(
         old.replace("\n", "\r\n").encode("utf-8")
     )
@@ -255,15 +264,34 @@ def test_old_bundled_volume_pullback_runtime_copy_migrates_to_fix(tmp_path):
     assert (custom / VOLUME_PULLBACK_FIX_MARKER).exists()
 
 
-def test_customized_volume_pullback_copy_is_not_overwritten_by_migration(tmp_path):
+@pytest.mark.parametrize("fixture", _VOLUME_PULLBACK_LEGACY_FIXTURES)
+def test_customized_volume_pullback_copy_is_not_overwritten_by_migration(tmp_path, fixture):
     seed_missing_builtins(tmp_path)
     custom = tmp_path / "strategies" / "custom"
     (custom / VOLUME_PULLBACK_FIX_MARKER).unlink()
-    custom_text = _previous_volume_pullback_seed_text() + "# 用户自定义参数\n"
+    custom_text = _previous_volume_pullback_seed_text(fixture) + "# 用户自定义参数\n"
     (custom / "volume_peak_pullback.py").write_text(custom_text, encoding="utf-8")
 
     assert seed_missing_builtins(tmp_path) == 0
     assert (custom / "volume_peak_pullback.py").read_text(encoding="utf-8") == custom_text
+    assert (custom / VOLUME_PULLBACK_FIX_MARKER).exists()
+
+
+def test_volume_pullback_migration_retries_install_with_legacy_migrated_zero_marker(tmp_path):
+    """旧 marker 写入 migrated: 0 的安装升级到新 marker 后会重新尝试迁移。"""
+    seed_missing_builtins(tmp_path)
+    custom = tmp_path / "strategies" / "custom"
+    (custom / VOLUME_PULLBACK_FIX_MARKER).unlink()
+    (custom / ".seeded_volume_pullback_fix_v1").write_text(
+        "migrated: 0\n", encoding="utf-8",
+    )
+    old = _previous_volume_pullback_seed_text("volume_peak_pullback_legacy_dixi.py")
+    (custom / "volume_peak_pullback.py").write_text(old, encoding="utf-8")
+
+    assert seed_missing_builtins(tmp_path) == 1
+    assert (custom / "volume_peak_pullback.py").read_text(encoding="utf-8") == (
+        SEEDS_DIR / "volume_peak_pullback.py"
+    ).read_text(encoding="utf-8")
     assert (custom / VOLUME_PULLBACK_FIX_MARKER).exists()
 
 

@@ -41,8 +41,12 @@ TURTLE_FAST_MARKER = ".seeded_turtle_fast_v1"
 _TURTLE_FAST_PREVIOUS_SHA256 = frozenset({
     "19b2c23ebc6871c4567156e7267166e9a9254ea4d257feae698c0776ec85cf85",
 })
-VOLUME_PULLBACK_FIX_MARKER = ".seeded_volume_pullback_fix_v1"
+VOLUME_PULLBACK_FIX_MARKER = ".seeded_volume_pullback_fix_v2"
+# 历史版本写入用户运行目录的放量双峰策略内容哈希（按统一换行后计算）。
+# 两个版本仅 description/tags 文案不同（低吸/低接），旧逻辑均为 group_by().tail()。
+# 只有与已知内置旧版本完全一致才迁移，用户改过的副本保留不动。
 _VOLUME_PULLBACK_FIX_PREVIOUS_SHA256 = frozenset({
+    "78c484b5c01b03ef69a5fbaee6fc11d5ee22ee7b2513beaf01b0a06eb3b6230d",
     "39f59bd2cf81a78bd6fbb6d759237a73b387fab619d0033a18187755a9e0bfa4",
 })
 BASE_T_SEED_FILES = frozenset({
