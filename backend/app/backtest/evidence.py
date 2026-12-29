@@ -41,7 +41,7 @@ from app.backtest.shared_research import HAS_SHARED_RESEARCH
 
 _SAMPLES = 3
 _MATRIX_SAMPLES = 2
-_AUDIT_CACHE_SCHEMA = 1
+_AUDIT_CACHE_SCHEMA = 2
 _AUDIT_CACHE_MAX_FILES = 256
 _EXAMPLES = 5
 _RUN_ID = re.compile(r"[0-9a-f]{10,32}\Z")
@@ -1193,6 +1193,10 @@ class EvidenceRecorder:
             "definition": self.definitions.get("sha256"),
             "children": self.children,
             "runtime": self.runtime.get("code_sha256"),
+            # 冻结包内没有 .py 源文件，code_sha256 在版本间可能相同；应用版本
+            # 与是否冻结一起绑定缓存键，升级后不会复用旧版审计结果。
+            "application": self.runtime.get("application"),
+            "frozen": bool(getattr(sys, "frozen", False)),
             "matrix": matrix_fingerprint.get("sha256"),
             "context": cache_context or {},
         })

@@ -447,7 +447,16 @@ jobs:
           assert set(result["prices"]) == {"qfq", "hfq"}
           assert all(price["filled_orders"] > 0 for price in result["prices"].values())
           assert "daily.report" in result["workbench"]["stages"]
-          print("Packaged data engine, both free price views and the workbench run passed")
+          assert result["turtle"]["loaded"] is True
+          assert result["turtle"]["numba"] is True
+          assert result["turtle"]["matches_reference"] is True
+          assert result["turtle"]["warm_ms"] < 1000
+          print(
+              "Packaged data engine, both free price views, the workbench run and "
+              f"turtle fast path passed (first={result['turtle']['first_ms']}ms, "
+              f"warm={result['turtle']['warm_ms']}ms, "
+              f"reference={result['turtle']['reference_ms']}ms)"
+          )
           if protected:
               assert (executable.parent / "data/tivelo-desktop/combinations.sqlite3").is_file()
               assert all(path.read_bytes() == content for path, content in protected.items()), "Installed upgrade changed legacy data"

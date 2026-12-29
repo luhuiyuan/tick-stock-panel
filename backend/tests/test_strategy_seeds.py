@@ -20,6 +20,7 @@ from app.strategy.strategy_seeds import (
     SEEDS_DIR,
     SWING_MARKER,
     SWING_SEED_FILES,
+    TURTLE_FAST_MARKER,
     YYD_CENTER_MARKER,
     YYD_CENTER_SEED_FILES,
     seed_missing_builtins,
@@ -177,3 +178,53 @@ def test_seeded_strategy_metadata_avoids_action_directives(tmp_path):
         text = f"{desc} {tags}"
         for word in banned:
             assert word not in text, f"{meta.get('id')} 包含操作导向文案: {word}"
+
+
+def _previous_turtle_seed_text() -> str:
+    new_text = (SEEDS_DIR / "turtle_channel.py").read_text(encoding="utf-8")
+    old_text = new_text.replace(
+        "from app.backtest.swing_rules import TURTLE_DEFAULTS\n"
+        "from app.backtest.turtle_fast import replay_turtle_signals",
+        "from app.backtest.swing_rules import TURTLE_DEFAULTS, replay_turtle",
+    ).replace("book = replay_turtle_signals(", "book = replay_turtle(")
+    assert old_text != new_text
+    return old_text
+
+
+def test_old_bundled_turtle_runtime_copy_migrates_to_fast_path(tmp_path):
+    """旧安装的运行副本与旧种子一致时升级到快路径，并兼容 Windows CRLF。"""
+    seed_missing_builtins(tmp_path)
+    custom = tmp_path / "strategies" / "custom"
+    (custom / TURTLE_FAST_MARKER).unlink()
+    old = _previous_turtle_seed_text()
+    (custom / "turtle_channel.py").write_bytes(old.replace("\n", "\r\n").encode("utf-8"))
+
+    assert seed_missing_builtins(tmp_path) == 1
+    assert (custom / "turtle_channel.py").read_text(encoding="utf-8") == (
+        SEEDS_DIR / "turtle_channel.py"
+    ).read_text(encoding="utf-8")
+    assert "replay_turtle_signals" in (custom / "turtle_channel.py").read_text(encoding="utf-8")
+    assert (custom / TURTLE_FAST_MARKER).exists()
+
+
+def test_customized_turtle_copy_is_not_overwritten_by_migration(tmp_path):
+    seed_missing_builtins(tmp_path)
+    custom = tmp_path / "strategies" / "custom"
+    (custom / TURTLE_FAST_MARKER).unlink()
+    custom_text = _previous_turtle_seed_text() + "# 用户自定义参数\n"
+    (custom / "turtle_channel.py").write_text(custom_text, encoding="utf-8")
+
+    assert seed_missing_builtins(tmp_path) == 0
+    assert (custom / "turtle_channel.py").read_text(encoding="utf-8") == custom_text
+    assert (custom / TURTLE_FAST_MARKER).exists()
+
+
+def test_deleted_turtle_copy_is_not_resurrected_by_migration(tmp_path):
+    seed_missing_builtins(tmp_path)
+    custom = tmp_path / "strategies" / "custom"
+    (custom / TURTLE_FAST_MARKER).unlink()
+    (custom / "turtle_channel.py").unlink()
+
+    assert seed_missing_builtins(tmp_path) == 0
+    assert not (custom / "turtle_channel.py").exists()
+    assert (custom / TURTLE_FAST_MARKER).exists()

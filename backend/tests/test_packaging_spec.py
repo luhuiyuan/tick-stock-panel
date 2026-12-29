@@ -69,3 +69,12 @@ def test_installer_deploys_dotnet_config_beside_executable():
     setting = config.find("./runtime/loadFromRemoteSources")
     assert setting is not None
     assert setting.get("enabled") == "true"
+
+
+def test_spec_bundles_turtle_fast_and_numba_runtime():
+    """动态加载的种子依赖 turtle_fast；Numba 快路径需要 numba/llvmlite 随包。"""
+    assert '"app.backtest.turtle_fast"' in SPEC_CODE
+    assert 'for pkg in ("numba", "llvmlite")' in SPEC_CODE
+    excludes = SPEC_CODE.split("excludes = [", 1)[1].split("]", 1)[0]
+    assert '"numba"' not in excludes
+    assert '"llvmlite"' not in excludes

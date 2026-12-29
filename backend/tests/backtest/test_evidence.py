@@ -858,3 +858,34 @@ def test_dynamic_retries_when_generation_bumps_mid_read(service_factory, tmp_pat
     assert result.stats.get("execution_price_basis") == "raw_daily"
     assert state["drifts"] == 1
     assert state["checks"] >= 2
+
+
+def test_matrix_audit_cache_key_tracks_application_version(service_factory, tmp_path, monkeypatch):
+    import app.backtest.evidence as bt_evidence
+
+    original_runtime = bt_evidence.runtime_version
+    version = {"app": "0.0.1-test"}
+
+    def runtime():
+        return {**original_runtime(), "application": version["app"]}
+
+    calls = 0
+    original_audit = bt_evidence.audit_matrix
+
+    def counting(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_audit(*args, **kwargs)
+
+    monkeypatch.setattr(bt_evidence, "runtime_version", runtime)
+    monkeypatch.setattr(bt_evidence, "audit_matrix", counting)
+    service = service_factory()
+    first = service.run_with_evidence(_config())
+    assert calls == 1
+    assert first.evidence["lookahead"]["reports"][0].get("cached") is not True
+
+    version["app"] = "0.0.2-test"
+    second = service.run_with_evidence(_config())
+    assert calls == 2
+    assert second.evidence["lookahead"]["reports"][0].get("cached") is not True
+    assert len(list((tmp_path / "backtest_evidence_cache").glob("*.json"))) == 2

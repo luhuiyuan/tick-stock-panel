@@ -72,17 +72,33 @@ for pkg in ("_polars_runtime_32", "_polars_runtime_compat"):
 # Polars 新 ABI 运行时由加载器选择，需显式收集子模块。
 hiddenimports += collect_submodules("polars")
 
+# 策略种子是运行时按路径加载的数据文件，PyInstaller 静态分析看不到
+# turtle_channel.py 里的 turtle_fast 导入；同时 Numba 快路径需要 numba /
+# llvmlite 的 Python 模块、元数据和原生库一起进入冻结包。
+hiddenimports.append("app.backtest.turtle_fast")
+for pkg in ("numba", "llvmlite"):
+    if find_spec(pkg) is not None:
+        numba_datas, numba_binaries, numba_hidden = collect_all(pkg)
+        datas += numba_datas
+        binaries += numba_binaries
+        hiddenimports += numba_hidden
+
 # ── 内置可选插件 (app/plugins/*) ─────────────────────────────────────
 # loader._load_builtin_plugins() 在文件系统扫 <_internal>/app/plugins/*/plugin.yaml,
 # entry 又是 importlib 字符串动态导入 — 两条链路静态分析都看不见, 必须双声明:
 # datas 把清单 yaml 落盘 (frozen 下 plugins_dir() 恰好解析到 _internal/app/plugins),
 # hiddenimports 把 provider/client 塞进 PYZ。
 # 桌面包收纳全部内置插件 (fuyao / qatdx / eltdx / akshare)。
-_PLUGIN_NAMES = ("fuyao", "qatdx", "eltdx", "akshare")
-for _plugin_name in _PLUGIN_NAMES:
+_BUILTIN_PLUGINS = (
+    ("fuyao", "app/plugins/fuyao"),
+    ("qatdx", "app/plugins/qatdx"),
+    ("eltdx", "app/plugins/eltdx"),
+    ("akshare", "app/plugins/akshare"),
+)
+for _plugin_name, _plugin_dest in _BUILTIN_PLUGINS:
     datas += [(
         str(ROOT / "backend" / "app" / "plugins" / _plugin_name / "plugin.yaml"),
-        f"app/plugins/{_plugin_name}",
+        _plugin_dest,
     )]
 # qatdx 的 pytdx 源码按文件系统路径加载: availability() 检查
 # <client.py 所在目录>/vendor/pytdx/hq.py, client._import_api() 把该目录插入
@@ -219,8 +235,6 @@ datas += [(str(ROOT / "backend" / "app" / "strategy" / "prompts"), "app/strategy
 
 # ── 排除桌面运行不需要的分析与开发依赖 ──────────────────
 excludes = [
-    "numba",
-    "llvmlite",
     "matplotlib",
     "plotly",
     "ipywidgets",

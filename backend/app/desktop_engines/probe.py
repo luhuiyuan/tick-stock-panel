@@ -109,6 +109,96 @@ def synthetic_inputs(root, fixture):
     return snapshot, request_data
 
 
+def _turtle_runtime_check():
+    """Load the packaged turtle seed and confirm the Numba fast path is active."""
+    import importlib.util
+    import time
+    from types import MappingProxyType
+
+    import numpy as np
+
+    from app.backtest import turtle_fast
+    from app.backtest.matrix import MarketDataMatrix
+    from app.backtest.swing_rules import TURTLE_DEFAULTS, replay_turtle
+    from app.strategy.strategy_seeds import SEEDS_DIR
+
+    seed_path = SEEDS_DIR / "turtle_channel.py"
+    if not seed_path.is_file():
+        raise ValueError(f"packaged turtle seed is missing: {seed_path}")
+    spec = importlib.util.spec_from_file_location("_tsp_turtle_seed_check", seed_path)
+    if spec is None or spec.loader is None:
+        raise ValueError("cannot load packaged turtle seed")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    strategy = getattr(module, "MATRIX_STRATEGY", None)
+    if strategy is None:
+        raise ValueError("packaged turtle seed has no MATRIX_STRATEGY")
+
+    rng = np.random.default_rng(77)
+    rows, cols = 80, 4
+    close = np.maximum(10.0 + np.cumsum(rng.normal(0.0, 0.18, (rows, cols)), axis=0), 1.0)
+    open_ = close * (1.0 + rng.normal(0.0, 0.008, (rows, cols)))
+    high = np.maximum(open_, close) * (1.0 + rng.uniform(0.0, 0.03, (rows, cols)))
+    low = np.minimum(open_, close) * (1.0 - rng.uniform(0.0, 0.03, (rows, cols)))
+    volume = rng.uniform(1e5, 2e5, (rows, cols))
+    tradable = rng.random((rows, cols)) > 0.03
+    limit_up = rng.random((rows, cols)) < 0.02
+    limit_down = rng.random((rows, cols)) < 0.02
+    timestamps = np.arange(rows, dtype=np.int64) * 86400000
+    labels = tuple(f"2024-{i // 28 + 1:02d}-{i % 28 + 1:02d}" for i in range(rows))
+    symbols = tuple(f"S{i:04d}" for i in range(cols))
+    market = MarketDataMatrix(
+        timestamps=timestamps,
+        timestamp_labels=labels,
+        session_ids=np.zeros(rows, np.int64),
+        symbols=symbols,
+        names=tuple(f"S{i}" for i in range(cols)),
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=volume,
+        tradable=tradable,
+        limit_up_locked=limit_up,
+        limit_down_locked=limit_down,
+        fields=MappingProxyType({}),
+    )
+
+    began = time.perf_counter()
+    actual = strategy.compute_signals(market, {})
+    first_ms = (time.perf_counter() - began) * 1000.0
+    began = time.perf_counter()
+    strategy.compute_signals(market, {})
+    warm_ms = (time.perf_counter() - began) * 1000.0
+    began = time.perf_counter()
+    reference = replay_turtle(
+        open_, high, low, close,
+        params=TURTLE_DEFAULTS,
+        tradable=tradable,
+        limit_up=limit_up,
+        limit_down=limit_down,
+        initial_cash=1.0e12,
+        fill="open_t+1",
+        max_positions=max(len(symbols), 1),
+        max_exposure_pct=1.0,
+    )
+    reference_ms = (time.perf_counter() - began) * 1000.0
+    matches = (
+        np.array_equal(actual.entry.astype(bool), reference.entry.astype(bool))
+        and np.array_equal(actual.exit.astype(bool), reference.exit.astype(bool))
+    )
+    if not matches:
+        raise ValueError("packaged turtle seed fast signals differ from reference")
+    return {
+        "loaded": True,
+        "numba": bool(getattr(turtle_fast, "_HAS_NUMBA", False)),
+        "matches_reference": matches,
+        "first_ms": round(first_ms, 2),
+        "warm_ms": round(warm_ms, 2),
+        "reference_ms": round(reference_ms, 2),
+    }
+
+
 def run(fixture, expected, paths, dependencies):
     # A frozen fallback import must never pass as the candidate wheel.
     import tivelo_backtest
@@ -156,11 +246,13 @@ def run(fixture, expected, paths, dependencies):
                 "lock_id": lock.lock_id,
             }
         workbench = _workbench_replay(root, portable, root / "run-qfq", results["qfq"]["lock_id"])
+    turtle = _turtle_runtime_check()
     return {
         "datasets": len(snapshot.contents.datasets),
         "snapshot": snapshot.snapshot_id,
         "prices": results,
         "workbench": workbench,
+        "turtle": turtle,
         "runtime": runtime.reference.model_dump(mode="json"),
         "packages": [p.model_dump(mode="json") for p in runtime.packages],
     }
