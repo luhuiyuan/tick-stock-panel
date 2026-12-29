@@ -387,9 +387,11 @@ def load_market_data_matrix_from_parquet(
         return dataset
 
     def validate_cached_source_schema() -> None:
-        # 缓存命中时 dataset 只用于发现全目录 schema；用最新分区文件做一次
-        # 轻量校验，避免每次扫描 4892 个 parquet 做 schema discovery。
-        if not _validate_matrix_parquet_file_schema(root, effective_end):
+        # 缓存命中时 dataset 只用于发现全目录 schema；用 ≤ effective_end 的
+        # 最后一个已发布交易日分区做轻量校验，避免每次由周末/非交易日触发
+        # 回退到全量 dataset schema discovery。
+        latest_day = _last_published_partition_date(root, effective_end)
+        if latest_day is None or not _validate_matrix_parquet_file_schema(root, latest_day):
             _validate_matrix_dataset_schema(build_dataset())
 
     if cache_root is None:
@@ -511,6 +513,29 @@ def _validate_matrix_column_names(names: Sequence[str]) -> None:
 
 def _validate_matrix_dataset_schema(dataset: pads.Dataset) -> None:
     _validate_matrix_column_names(dataset.schema.names)
+
+
+def _last_published_partition_date(root: Path, end: date) -> date | None:
+    """返回 ≤ end 且实际存在 part.parquet 的最后一个分区日期。"""
+    candidates: list[date] = []
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                name = entry.name
+                if not name.startswith("date="):
+                    continue
+                try:
+                    day = date.fromisoformat(name.removeprefix("date="))
+                except ValueError:
+                    continue
+                if day <= end:
+                    candidates.append(day)
+    except OSError:
+        return None
+    for day in sorted(candidates, reverse=True):
+        if (root / f"date={day.isoformat()}" / "part.parquet").is_file():
+            return day
+    return None
 
 
 def _validate_matrix_parquet_file_schema(root: Path, day: date) -> bool:

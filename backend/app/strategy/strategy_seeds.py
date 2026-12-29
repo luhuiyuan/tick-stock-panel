@@ -41,6 +41,10 @@ TURTLE_FAST_MARKER = ".seeded_turtle_fast_v1"
 _TURTLE_FAST_PREVIOUS_SHA256 = frozenset({
     "19b2c23ebc6871c4567156e7267166e9a9254ea4d257feae698c0776ec85cf85",
 })
+VOLUME_PULLBACK_FIX_MARKER = ".seeded_volume_pullback_fix_v1"
+_VOLUME_PULLBACK_FIX_PREVIOUS_SHA256 = frozenset({
+    "39f59bd2cf81a78bd6fbb6d759237a73b387fab619d0033a18187755a9e0bfa4",
+})
 BASE_T_SEED_FILES = frozenset({
     "intraday_base_t_macd.py",
     "intraday_base_t_band.py",
@@ -148,6 +152,41 @@ def _migrate_turtle_fast(data_dir: Path) -> int:
     return written
 
 
+def _migrate_volume_pullback_fix(data_dir: Path) -> int:
+    """把旧版放量双峰策略运行副本切到逐日向量化实现，仅升级未改动的副本。"""
+    from app.strategy.ai_generator import AIStrategyGenerator
+
+    custom_dir = data_dir / "strategies" / "custom"
+    custom_dir.mkdir(parents=True, exist_ok=True)
+    marker = custom_dir / VOLUME_PULLBACK_FIX_MARKER
+    if marker.exists():
+        return 0
+    target = custom_dir / "volume_peak_pullback.py"
+    written = 0
+    if target.is_file():
+        try:
+            existing = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            existing = None
+        if existing is not None and _normalized_text_sha256(existing) in _VOLUME_PULLBACK_FIX_PREVIOUS_SHA256:
+            seed = SEEDS_DIR / "volume_peak_pullback.py"
+            if not seed.is_file():
+                logger.warning("strategy seed volume_peak_pullback.py missing from package")
+                return 0
+            code = seed.read_text(encoding="utf-8")
+            try:
+                AIStrategyGenerator._validate_safety(code)
+            except (ValueError, SyntaxError) as e:
+                logger.warning("strategy seed volume_peak_pullback.py skipped (validation): %s", e)
+                return 0
+            target.write_text(code, encoding="utf-8")
+            written = 1
+    marker.write_text(f"migrated: {written}\n", encoding="utf-8")
+    if written:
+        logger.info("strategy seeds: migrated volume_peak_pullback to rolling history filter")
+    return written
+
+
 def _seed_once(data_dir: Path, filenames: frozenset[str], marker_name: str, label: str) -> int:
     """所有安装类型均补入一批策略一次; 已有同名文件不覆盖, 标记后删除不复活。"""
     custom_dir = data_dir / "strategies" / "custom"
@@ -210,6 +249,7 @@ def seed_missing_builtins(data_dir: Path) -> int:
     - YYD-CENTER 使用独立标记: 新装与升级用户均补齐中枢研究策略一次。
     - SWING 使用独立标记: 新装与升级用户均补齐网格、海龟、布林 RSI、N 字和首板一次。
     - 旧版内置海龟运行副本若内容未被用户修改, 一次性迁移到 turtle_fast 快路径。
+    - 旧版放量双峰运行副本若内容未被用户修改, 一次性迁移到逐日向量化实现。
     - BASE-T 使用独立标记: 新装与升级用户均补齐 MACD 底仓回转和等量对冲一次。
     - DIVERGENCE 使用独立标记: 新装与升级用户均补齐日线三重顶/底背离选股一次。
     - OVERNIGHT-TAIL 使用独立标记: 新装与升级用户均补齐尾盘持股一次。
@@ -248,6 +288,7 @@ def seed_missing_builtins(data_dir: Path) -> int:
     written += _seed_yyd_center(data_dir)
     written += _seed_swing(data_dir)
     written += _migrate_turtle_fast(data_dir)
+    written += _migrate_volume_pullback_fix(data_dir)
     written += _seed_base_t(data_dir)
     written += _seed_divergence(data_dir)
     written += _seed_overnight_tail(data_dir)

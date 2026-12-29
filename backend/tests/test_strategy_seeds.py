@@ -21,6 +21,7 @@ from app.strategy.strategy_seeds import (
     SWING_MARKER,
     SWING_SEED_FILES,
     TURTLE_FAST_MARKER,
+    VOLUME_PULLBACK_FIX_MARKER,
     YYD_CENTER_MARKER,
     YYD_CENTER_SEED_FILES,
     seed_missing_builtins,
@@ -228,3 +229,50 @@ def test_deleted_turtle_copy_is_not_resurrected_by_migration(tmp_path):
     assert seed_missing_builtins(tmp_path) == 0
     assert not (custom / "turtle_channel.py").exists()
     assert (custom / TURTLE_FAST_MARKER).exists()
+
+
+def _previous_volume_pullback_seed_text() -> str:
+    return (
+        Path(__file__).resolve().parent / "fixtures" / "volume_peak_pullback_legacy.py"
+    ).read_text(encoding="utf-8")
+
+
+def test_old_bundled_volume_pullback_runtime_copy_migrates_to_fix(tmp_path):
+    """旧安装的运行副本与旧种子一致时升级到逐日过滤版本，并兼容 Windows CRLF。"""
+    seed_missing_builtins(tmp_path)
+    custom = tmp_path / "strategies" / "custom"
+    (custom / VOLUME_PULLBACK_FIX_MARKER).unlink()
+    old = _previous_volume_pullback_seed_text()
+    (custom / "volume_peak_pullback.py").write_bytes(
+        old.replace("\n", "\r\n").encode("utf-8")
+    )
+
+    assert seed_missing_builtins(tmp_path) == 1
+    assert (custom / "volume_peak_pullback.py").read_text(encoding="utf-8") == (
+        SEEDS_DIR / "volume_peak_pullback.py"
+    ).read_text(encoding="utf-8")
+    assert "rolling_mean" in (custom / "volume_peak_pullback.py").read_text(encoding="utf-8")
+    assert (custom / VOLUME_PULLBACK_FIX_MARKER).exists()
+
+
+def test_customized_volume_pullback_copy_is_not_overwritten_by_migration(tmp_path):
+    seed_missing_builtins(tmp_path)
+    custom = tmp_path / "strategies" / "custom"
+    (custom / VOLUME_PULLBACK_FIX_MARKER).unlink()
+    custom_text = _previous_volume_pullback_seed_text() + "# 用户自定义参数\n"
+    (custom / "volume_peak_pullback.py").write_text(custom_text, encoding="utf-8")
+
+    assert seed_missing_builtins(tmp_path) == 0
+    assert (custom / "volume_peak_pullback.py").read_text(encoding="utf-8") == custom_text
+    assert (custom / VOLUME_PULLBACK_FIX_MARKER).exists()
+
+
+def test_deleted_volume_pullback_copy_is_not_resurrected_by_migration(tmp_path):
+    seed_missing_builtins(tmp_path)
+    custom = tmp_path / "strategies" / "custom"
+    (custom / VOLUME_PULLBACK_FIX_MARKER).unlink()
+    (custom / "volume_peak_pullback.py").unlink()
+
+    assert seed_missing_builtins(tmp_path) == 0
+    assert not (custom / "volume_peak_pullback.py").exists()
+    assert (custom / VOLUME_PULLBACK_FIX_MARKER).exists()

@@ -7,6 +7,7 @@ import polars as pl
 import pytest
 
 from app.backtest.engine import history_load_dates, history_load_start
+from app.backtest import matrix as matrix_module
 from app.backtest.matrix import load_market_data_matrix_from_parquet
 from app.repository.storage import enriched_partition_dates
 
@@ -82,3 +83,87 @@ def test_cache_hit_still_rejects_missing_source_columns_even_with_generation(tmp
             root, day, day, field_columns=set(), cache_root=cache_root,
             source_generation="generation-a",
         )
+
+
+def _write_week_before_weekend(root) -> list[date]:
+    days = [
+        date(2026, 12, 21),
+        date(2026, 12, 22),
+        date(2026, 12, 23),
+        date(2026, 12, 24),
+        date(2026, 12, 25),
+        date(2026, 12, 28),
+    ]
+    for day in days:
+        _write_partition(root, day)
+    return days
+
+
+def _spy_dataset_calls(monkeypatch) -> list[int]:
+    calls: list[int] = []
+    original = matrix_module.pads.dataset
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(matrix_module.pads, "dataset", counted)
+    return calls
+
+
+def test_exact_cache_hit_with_weekend_end_skips_dataset_scan(tmp_path, monkeypatch):
+    root = tmp_path / "kline_daily_enriched"
+    _write_week_before_weekend(root)
+    cache_root = tmp_path / "matrix_cache"
+    sunday = date(2026, 12, 27)
+    first = load_market_data_matrix_from_parquet(
+        root, date(2026, 12, 21), sunday, field_columns=set(), cache_root=cache_root,
+    )
+    assert first.cache_status == "built"
+    calls = _spy_dataset_calls(monkeypatch)
+    second = load_market_data_matrix_from_parquet(
+        root, date(2026, 12, 21), sunday, field_columns=set(), cache_root=cache_root,
+    )
+    assert second.cache_status == "exact"
+    assert second.timestamp_labels == first.timestamp_labels
+    assert calls == []
+
+
+def test_covering_cache_hit_with_weekend_end_skips_dataset_scan(tmp_path, monkeypatch):
+    root = tmp_path / "kline_daily_enriched"
+    _write_week_before_weekend(root)
+    cache_root = tmp_path / "matrix_cache"
+    broad = load_market_data_matrix_from_parquet(
+        root, date(2026, 12, 21), date(2026, 12, 28),
+        field_columns=set(), cache_root=cache_root,
+    )
+    assert broad.cache_status == "built"
+    calls = _spy_dataset_calls(monkeypatch)
+    narrow = load_market_data_matrix_from_parquet(
+        root, date(2026, 12, 21), date(2026, 12, 27),
+        field_columns=set(), cache_root=cache_root,
+    )
+    assert narrow.cache_status == "covering"
+    assert narrow.timestamp_labels == broad.timestamp_labels[:-1]
+    assert calls == []
+
+
+def test_weekend_end_cache_hit_validates_last_published_partition_schema(tmp_path, monkeypatch):
+    root = tmp_path / "kline_daily_enriched"
+    _write_week_before_weekend(root)
+    cache_root = tmp_path / "matrix_cache"
+    sunday = date(2026, 12, 27)
+    first = load_market_data_matrix_from_parquet(
+        root, date(2026, 12, 21), sunday,
+        field_columns=set(), cache_root=cache_root, source_generation="generation-a",
+    )
+    assert first.cache_status == "built"
+
+    _write_partition(root, date(2026, 12, 25), include_close=False)
+    calls = _spy_dataset_calls(monkeypatch)
+    with pytest.raises(ValueError, match="missing columns"):
+        load_market_data_matrix_from_parquet(
+            root, date(2026, 12, 21), sunday,
+            field_columns=set(), cache_root=cache_root, source_generation="generation-a",
+        )
+    assert calls == []
