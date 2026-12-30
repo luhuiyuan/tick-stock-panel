@@ -173,11 +173,9 @@ def finalize_remote_job(
     result = _json_safe(result if isinstance(result, dict) else {})
     error_message = result.get("error")
     if not error_message and (ctx["locked"] is not None or ctx["assessment_sequence"] is not None):
-        stats = result.get("stats", {})
-        valid_full_report = isinstance(stats, dict) and (
-            stats.get("mode"), stats.get("full_kind"),
-        ) == ("full", "candidate_execution")
-        if not valid_full_report:
+        from app.backtest.performance_selection import is_full_candidate_report
+
+        if not is_full_candidate_report(result.get("stats", {})):
             error_message = "策略初检未返回全量独立执行报告"
     guarded = (
         ctx["assessment_sequence"] if ctx["assessment_sequence"] is not None

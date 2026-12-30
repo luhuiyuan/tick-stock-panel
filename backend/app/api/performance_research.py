@@ -20,7 +20,10 @@ from app.services.local_performance_baseline import (
 from app.services.performance_catalog import BASELINE_GAP, PerformanceCatalog, collect_objects
 from app.services.performance_queue import MAX_CONFIRM, PerformanceQueue, ResearchConflictError
 from app.services.performance_signals import SignalJobs
-from app.services.performance_strategy_jobs import PerformanceStrategyJobs
+from app.services.performance_strategy_jobs import (
+    PerformanceStrategyJobs,
+    strategy_assessment_unavailable_reason,
+)
 from app.services.signal_definition import describe_signal
 from app.services.workload import admit_request
 
@@ -453,6 +456,9 @@ def _assess_entry(kind: str, object_id: str, entry, store, baseline) -> dict:
         return SignalJobs(store).assess(entry, baseline)
     from app.api.backtest_jobs import _daily_data_revisions
 
+    payload = entry[4] if len(entry) > 4 and isinstance(entry[4], dict) else {}
+    if reason := strategy_assessment_unavailable_reason(payload.get("meta")):
+        raise ResearchConflictError(reason)
     earliest = date.fromisoformat(baseline.calendar[0])
     latest = date.fromisoformat(baseline.calendar[-1])
     return PerformanceStrategyJobs(store).assess(

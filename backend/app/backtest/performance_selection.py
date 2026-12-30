@@ -7,6 +7,16 @@ from dataclasses import dataclass
 
 from app.backtest.metrics_schema import CORE
 
+FULL_REPORT_MODE = "full"
+FULL_REPORT_KIND = "candidate_execution"
+
+
+def is_full_candidate_report(stats: object) -> bool:
+    """Shared full-report contract used by local/remote/initial-check guards."""
+    return isinstance(stats, Mapping) and (
+        stats.get("mode"), stats.get("full_kind"),
+    ) == (FULL_REPORT_MODE, FULL_REPORT_KIND)
+
 
 @dataclass(frozen=True)
 class SelectionRules:
@@ -29,7 +39,7 @@ def _metrics(report: Mapping) -> dict | None:
     stats = report.get('stats')
     if report.get('error') or not isinstance(stats, Mapping):
         return None
-    if (stats.get('mode'), stats.get('full_kind')) != ('full', 'candidate_execution'):
+    if not is_full_candidate_report(stats):
         return None
     if not all(key in stats for key in CORE):
         return None

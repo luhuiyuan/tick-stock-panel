@@ -396,7 +396,12 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
                             service, config, task["local_research"], data_dir, _progress, cancel_event,
                         )
                     else:
-                        result = asdict(service.run_with_evidence(config, _progress, cancel_event))
+                        result = asdict(service.run_with_evidence(
+                            config, _progress, cancel_event,
+                            strategy_assessment=(
+                                assessment_version is not None or assessment_fingerprint is not None
+                            ),
+                        ))
                     if not result.get("error"):
                         if assessment_fingerprint is not None and config.strategy_id:
                             from app.services.performance_strategy_jobs import verify_strategy_definition

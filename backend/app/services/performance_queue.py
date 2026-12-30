@@ -351,8 +351,9 @@ class PerformanceQueue:
             if row[0] != "pending":
                 raise ResearchConflictError("只有待审核的达标候选可以批准")
             report = self.store.read_result(research_job) or {}
-            stats = report.get("stats", {})
-            if (stats.get("mode"), stats.get("full_kind")) != ("full", "candidate_execution"):
+            from app.backtest.performance_selection import is_full_candidate_report
+
+            if not is_full_candidate_report(report.get("stats", {})):
                 raise ResearchConflictError("候选缺少可核实的全量研究报告")
             verify_dependencies(data_dir, plan["dependencies"])
             config = _decode_backtest_config(plan["config"])

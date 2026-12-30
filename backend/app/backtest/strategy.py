@@ -1543,13 +1543,24 @@ class StrategyBacktestService:
             sim_encoding=sim_encoding,
         )
 
-    def run_with_evidence(self, config, progress_cb=None, cancel_event=None) -> StrategyBacktestResult:
+    def run_with_evidence(
+        self, config, progress_cb=None, cancel_event=None, *, strategy_assessment: bool = False,
+    ) -> StrategyBacktestResult:
         """正式交互回测启用检查和留档；优化器继续复用轻量 run。"""
         from app.backtest.evidence import EvidenceRecorder, save_evidence
 
         started = time.perf_counter()
         try:
             strategy = self._resolve_strategy_definition(config)
+            if strategy_assessment:
+                from app.services.performance_strategy_jobs import strategy_assessment_unavailable_reason
+
+                if reason := strategy_assessment_unavailable_reason(strategy.meta):
+                    return StrategyBacktestResult(
+                        run_id=uuid.uuid4().hex[:10],
+                        config=self._config_to_dict(config),
+                        error=reason,
+                    )
             if unsupported_backtest_reason(strategy, config.overrides):
                 return self.run(config, progress_cb, cancel_event)
         except ValueError:
@@ -1613,11 +1624,13 @@ class StrategyBacktestService:
         result_policy: BacktestResultPolicy | None = None,
         prepared_panel: PreparedPanelBacktest | None = None,
         evidence=None,
+        *,
+        strategy_assessment: bool = False,
     ) -> StrategyBacktestResult:
         with ExitStack() as replay_scope:
             return self._run(
                 config, progress_cb, cancel_event, prepared, result_policy, prepared_panel, evidence,
-                replay_scope=replay_scope,
+                replay_scope=replay_scope, strategy_assessment=strategy_assessment,
             )
 
     def _run(
@@ -1629,6 +1642,7 @@ class StrategyBacktestService:
         result_policy: BacktestResultPolicy | None = None,
         prepared_panel: PreparedPanelBacktest | None = None,
         evidence=None,
+        strategy_assessment: bool = False,
         *,
         replay_scope: ExitStack,
     ) -> StrategyBacktestResult:
@@ -1656,6 +1670,11 @@ class StrategyBacktestService:
         # 获取策略定义
         try:
             s = self._resolve_strategy_definition(config)
+            if strategy_assessment:
+                from app.services.performance_strategy_jobs import strategy_assessment_unavailable_reason
+
+                if reason := strategy_assessment_unavailable_reason(s.meta):
+                    return _err(reason)
             if reason := unsupported_backtest_reason(s, config.overrides):
                 return _err(reason)
             if s.meta.get("performance_research"):
@@ -2811,10 +2830,11 @@ class StrategyBacktestService:
 
         if result.stats.get("error"):
             return _err(result.stats["error"])
-        if s.source == "research" and (
-            result.stats.get("mode"), result.stats.get("full_kind"),
-        ) != ("full", "candidate_execution"):
-            return _err("研究态策略未产生全量候选独立执行报告")
+        if s.source == "research":
+            from app.backtest.performance_selection import is_full_candidate_report
+
+            if not is_full_candidate_report(result.stats):
+                return _err("研究态策略未产生全量候选独立执行报告")
 
         if dynamic:
             try:

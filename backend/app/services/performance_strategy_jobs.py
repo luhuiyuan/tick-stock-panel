@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,20 @@ STRATEGY_ASSESSMENT_NOTICE = (
 )
 FORMAL_NOTICE = "已使用冻结输入运行正式策略初检；不使用候选研究成绩。"
 STRATEGY_DEFAULT_DAYS = 365 * 3
+SCALED_ASSESSMENT_KINDS = frozenset({"grid", "turtle"})
+
+
+def strategy_assessment_unavailable_reason(meta: Mapping[str, Any] | None) -> str | None:
+    """分批账本策略不具备全量候选独立执行报告契约，不能作为策略初检运行。"""
+    meta = meta if isinstance(meta, Mapping) else {}
+    scaled = str(meta.get("scaled_execution") or "")
+    if scaled not in SCALED_ASSESSMENT_KINDS:
+        return None
+    name = str(meta.get("name") or meta.get("id") or "该策略")
+    return (
+        f"策略「{name}」使用分批账本执行（scaled_execution={scaled}），"
+        "不产出全量候选独立执行报告，暂不支持策略初检；请使用普通策略回测查看结果。"
+    )
 
 
 class PerformanceStrategyJobs:
@@ -42,6 +57,13 @@ class PerformanceStrategyJobs:
     ) -> int:
         """Bound automatic checks; a correction rechecks the same window and retains the old report."""
         PerformanceCatalog(self.store).reconcile(objects, kind="strategy")
+        unavailable = {}
+        for entry in objects:
+            if entry[0] != "strategy":
+                continue
+            payload = entry[4] if len(entry) > 4 and isinstance(entry[4], dict) else {}
+            if reason := strategy_assessment_unavailable_reason(payload.get("meta")):
+                unavailable[entry[1]] = reason
         with self.store.connection() as db:
             rows = db.execute("""SELECT v.sequence,v.object_id,v.fingerprint,v.check_job_id,j.config,
                 j.data_revisions,v.check_baseline,j.state
@@ -66,6 +88,15 @@ class PerformanceStrategyJobs:
             notice = STRATEGY_ASSESSMENT_NOTICE
             job_revisions = revisions
             formal = (formal_inputs or {}).get(object_id)
+            if object_id in unavailable and formal is None:
+                with self.store.connection() as db:
+                    db.execute(
+                        """UPDATE performance_versions SET check_job_id=NULL,
+                               check_baseline='local:strategy:scaled-unsupported', check_reason=?
+                           WHERE sequence=? AND formal_job_id IS NULL""",
+                        (unavailable[object_id], sequence),
+                    )
+                continue
             previous = json.loads(prior_config) if prior_config else {}
             if formal and formal[0] == fingerprint:
                 from app.backtest.snapshot import SnapshotDailySource

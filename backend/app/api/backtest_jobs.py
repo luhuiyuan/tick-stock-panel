@@ -425,11 +425,10 @@ def _run_job(job: dict[str, Any], store: BacktestJobStore) -> None:
         # data revision guard: pin check
         error = result.get("error") if isinstance(result, dict) else getattr(result, "error", None)
         if not error and (locked is not None or assessment_sequence is not None):
+            from app.backtest.performance_selection import is_full_candidate_report
+
             stats = result.get("stats", {}) if isinstance(result, dict) else {}
-            valid_full_report = isinstance(stats, dict) and (
-                stats.get("mode"), stats.get("full_kind"),
-            ) == ("full", "candidate_execution")
-            if not valid_full_report:
+            if not is_full_candidate_report(stats):
                 error = "策略初检未返回全量独立执行报告"
         revisions = job.get("data_revisions") or {}
         if revisions and revisions != _daily_data_revisions():
@@ -1099,9 +1098,17 @@ def retry_job(job_id: str, request: Request):
         return {"job_id": new_job["id"], "status": new_job["state"], "reused": False}
     if job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX):
         from app.api.auth import require_management
-        from app.services.performance_strategy_jobs import PerformanceStrategyJobs
+        from app.services.performance_strategy_jobs import (
+            PerformanceStrategyJobs,
+            strategy_assessment_unavailable_reason,
+        )
 
         require_management(request)
+        engine = getattr(request.app.state, "strategy_engine", None)
+        strategy_id = str((job.get("config") or {}).get("strategy_id") or "")
+        if engine is not None and strategy_id and engine.has(strategy_id):
+            if reason := strategy_assessment_unavailable_reason(engine.get(strategy_id).meta):
+                raise HTTPException(409, reason)
         try:
             return PerformanceStrategyJobs(store).retry(job_id, data_revisions=_daily_data_revisions())
         except ValueError as exc:
