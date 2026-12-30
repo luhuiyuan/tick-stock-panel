@@ -73,13 +73,22 @@ def _collect_signals(data_dir):
                 factors[path.stem] = {k: v for k, v in data.items() if k not in _METADATA}
         except (OSError, ValueError):
             factors[path.stem] = None
+    factor_keys = sorted(factors)
+    cache: dict[str, dict] = {}
 
     def signal_input(signal):
+        # 同一原子信号可能被多个组合信号引用；缓存避免重复构造（输出内容不变）。
+        cached = cache.get(signal["id"])
+        if cached is not None:
+            return cached
         result = {k: v for k, v in signal.items() if k not in _METADATA}
         refs = custom_signals.expr_refs(signal["expr"]) if signal.get("type") == "composite" else set()
         result["atoms"] = {ref: signal_input(signals[ref]) if ref in signals and not signals[ref].get("expr")
                            else None for ref in sorted(refs)}
-        result["factors"] = {key: factors[key] for key in sorted(factors) if f"custom_factor_{key}" in str(result)}
+        # str(result) 只算一次：此前在因子循环里对每个因子重复序列化整棵结果（842 信号 × 507 因子）。
+        text = str(result)
+        result["factors"] = {key: factors[key] for key in factor_keys if f"custom_factor_{key}" in text}
+        cache[signal["id"]] = result
         return result
 
     inputs = {custom_signals.resolve_column(s): signal_input(s) for s in signals.values()}
@@ -198,8 +207,41 @@ class PerformanceCatalog:
             (job_id, baseline, sequence),
         )
 
+    @staticmethod
+    def _entry_digest(entry, active: str | None) -> str:
+        kind, key, name, daily, payload = entry
+        if kind == 'signal' and daily and active:
+            return PerformanceCatalog.signal_fingerprint(entry, active)
+        return _digest([daily, payload])
+
+    def _reconcile_needed(self, entries, kind: str | None) -> bool:
+        """只读预检：库内当前版本与本次目录完全一致时跳过写事务。
+
+        列表接口每次都会 reconcile 全量目录；稳定状态下逐条比对 1000+ 对象、
+        在 BEGIN IMMEDIATE 写事务里占着 SQLite 唯一写锁，会和 worker 心跳等
+        写者互相排队。这里先用只读查询判断有没有任何新增/变更/过期，没有就直接
+        返回，避免每次打开页面都抢一次写锁。
+        """
+        from app.services import preferences
+
+        active = preferences.get_performance_signal_baseline()
+        with self.store.connection() as db:
+            query = "SELECT kind, object_id, fingerprint, name FROM performance_versions WHERE is_current=1"
+            rows = db.execute(query).fetchall() if kind is None else db.execute(query + " AND kind=?", (kind,)).fetchall()
+        current = {(row[0], row[1]): (row[2], row[3]) for row in rows}
+        present = set()
+        for entry in entries:
+            kind_, key, name, daily, payload = entry
+            present.add((kind_, key))
+            existing = current.get((kind_, key))
+            if existing is None or existing[0] != self._entry_digest(entry, active) or existing[1] != name:
+                return True
+        return any(key not in present for key in current)
+
     def reconcile(self, objects, *, kind: str | None = None) -> None:
         entries = [entry for entry in objects if kind is None or entry[0] == kind]
+        if not self._reconcile_needed(entries, kind):
+            return
         now_stamp = datetime.now(UTC).isoformat()
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
