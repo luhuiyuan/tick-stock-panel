@@ -40,6 +40,8 @@ _PROJECT_PREVIEW_LOCK = threading.Lock()
 _PROJECT_PREVIEW_CACHE: dict[str, dict] = {}
 _PROJECT_PREVIEW_LIMIT = 4
 _KIND_BY_CATEGORY = {"strategies": "strategy", "custom_signals": "signal", "custom_factors": "factor", "strategy_overrides": "settings"}
+# minute_filter 执行器 (swing_rules.scan_intraday_base_t) 输出的信号列, 不是信号库定义。
+_MINUTE_FILTER_SIGNAL_OUTPUTS = frozenset({"base_t_buy", "base_t_sell"})
 
 
 class ResourceBundleError(ValueError):
@@ -774,21 +776,45 @@ def _signal_input_refs(definition: dict) -> frozenset[str]:
     return deps
 
 
-def _analyze(resources: dict[str, dict]) -> dict[str, registry.FactorSpec]:
-    """按包内+本机合并快照验证; 预览不执行策略源码、不更改全局注册表。"""
-    data_dir = config_backup._data_dir()
-    local_factors = {f["id"]: f for f in store.load_all(data_dir)}
-    local_signals = _signal_lookup(data_dir)
-    local_strategies: dict[str, list[Path]] = {}
+def _scan_local_strategies(data_dir: Path) -> dict[str, list[Path]]:
+    """本机策略目录 META id → 文件路径 (同一 ID 可能出现在多个来源)。"""
+    result: dict[str, list[Path]] = {}
     for source in ("custom", "ai", "composite"):
         for path in (data_dir / "strategies" / source).glob("*.py"):
             if path.name.startswith(("_", ".")):
                 continue
             try:
                 meta = AIStrategyGenerator._extract_meta(path.read_text(encoding="utf-8"))
-                local_strategies.setdefault(str(meta.get("id")), []).append(path)
+                result.setdefault(str(meta.get("id")), []).append(path)
             except (ValueError, SyntaxError, UnicodeDecodeError):
                 continue
+    return result
+
+
+def _resolve_local_strategy_targets(resources: dict[str, dict], data_dir: Path) -> None:
+    """本机已有同 ID 策略但文件名与 ID 不一致时, 指向本机实际文件。
+
+    导入链路按 META.id 命名落盘 (strategies/<source>/<id>.py), 但历史策略文件
+    可能用别的文件名 (例如种子 crash_day_dip.py 的 META.id 是 lab_crash_day_dip)。
+    仅当同来源目录内存在唯一同 ID 文件时重定向; 跨来源仍按"另一来源"冲突处理。
+    """
+    local: dict[str, list[Path]] | None = None
+    for item in resources.values():
+        if item["kind"] != "strategy" or item["target"].exists():
+            continue
+        if local is None:
+            local = _scan_local_strategies(data_dir)
+        matches = [path for path in local.get(item["id"], []) if path.parent == item["target"].parent]
+        if len(matches) == 1:
+            item["target"] = matches[0]
+
+
+def _analyze(resources: dict[str, dict]) -> dict[str, registry.FactorSpec]:
+    """按包内+本机合并快照验证; 预览不执行策略源码、不更改全局注册表。"""
+    data_dir = config_backup._data_dir()
+    local_factors = {f["id"]: f for f in store.load_all(data_dir)}
+    local_signals = _signal_lookup(data_dir)
+    local_strategies = _scan_local_strategies(data_dir)
     for item in resources.values():
         item.update(dependencies=[], issues=[], local_dependencies=[])
     # 包内信号 id→定义映射: 复合信号冒烟需解析其引用的原子(可能尚未落入本机)。
@@ -831,127 +857,134 @@ def _analyze(resources: dict[str, dict]) -> dict[str, registry.FactorSpec]:
             except (ValueError, TypeError, KeyError) as exc:
                 if f"factor:{fid}" in resources:
                     resources[f"factor:{fid}"]["issues"].append(str(exc))
-        from app.services.timeframe_data import MTF_ALIGNED_COLUMNS
-        known = definitions._known_input_columns() | {"symbol", "date"} | set(MTF_ALIGNED_COLUMNS)
-        signal_keys = dict(local_signals)
-        for item in resources.values():
-            if item["kind"] == "signal":
-                doc = _json(item["payload"])
-                signal_keys[doc["id"]] = doc
-                signal_keys[custom_signals.resolve_column(doc)] = doc
-                signal_keys[custom_signals.intraday_column_name(doc["id"])] = doc
+        with definitions.definition_smoke_batch():
+            from app.services.timeframe_data import MTF_ALIGNED_COLUMNS
+            known = definitions._known_input_columns() | {"symbol", "date"} | set(MTF_ALIGNED_COLUMNS)
+            signal_keys = dict(local_signals)
+            for item in resources.values():
+                if item["kind"] == "signal":
+                    doc = _json(item["payload"])
+                    signal_keys[doc["id"]] = doc
+                    signal_keys[custom_signals.resolve_column(doc)] = doc
+                    signal_keys[custom_signals.intraday_column_name(doc["id"])] = doc
 
-        resolving_local: set[tuple[str, str]] = set()
+            resolving_local: set[tuple[str, str]] = set()
 
-        def field(
-            item: dict,
-            ref: str,
-            *,
-            is_signal: bool = False,
-            self_produced: set[str] | None = None,
-        ) -> None:
-            signal = _match_signal(ref, signal_keys) if is_signal or ref.startswith(("csg_", "csgi_", "signal_")) else None
-            if signal is not None:
-                key = f"signal:{signal['id']}"
-            elif ref in factors:
-                key = f"factor:{ref}"
-            elif ref in known or (not is_signal and self_produced and ref in self_produced):
-                return
-            else:
-                item["issues"].append(f"缺少依赖: {ref}")
-                return
-            if key in resources:
-                item["dependencies"].append(key)
-            else:
-                item["local_dependencies"].append(key)
-                marker = (item["key"], key)
-                if marker in resolving_local:
+            def field(
+                item: dict,
+                ref: str,
+                *,
+                is_signal: bool = False,
+                self_produced: set[str] | None = None,
+            ) -> None:
+                signal = _match_signal(ref, signal_keys) if is_signal or ref.startswith(("csg_", "csgi_", "signal_")) else None
+                if signal is not None:
+                    key = f"signal:{signal['id']}"
+                elif ref in factors:
+                    key = f"factor:{ref}"
+                elif ref in known or (not is_signal and self_produced and ref in self_produced):
                     return
-                resolving_local.add(marker)
-                try:
-                    if signal is not None:
-                        doc = {**signal, "enabled": True}
-                        custom_signals.validate(doc)
-                        for dep in _signal_input_refs(doc):
-                            field(item, dep)
-                    elif ref in factors:
-                        if ref not in checked:
-                            raise ValueError(f"本机依赖因子不可用: {ref}")
-                        for dep in _factor_refs(factors[ref]):
-                            field(item, dep)
-                except (ValueError, TypeError, KeyError) as exc:
-                    item["issues"].append(str(exc))
-                finally:
-                    resolving_local.remove(marker)
+                else:
+                    item["issues"].append(f"缺少依赖: {ref}")
+                    return
+                if key in resources:
+                    item["dependencies"].append(key)
+                else:
+                    item["local_dependencies"].append(key)
+                    marker = (item["key"], key)
+                    if marker in resolving_local:
+                        return
+                    resolving_local.add(marker)
+                    try:
+                        if signal is not None:
+                            doc = {**signal, "enabled": True}
+                            custom_signals.validate(doc)
+                            for dep in _signal_input_refs(doc):
+                                field(item, dep)
+                        elif ref in factors:
+                            if ref not in checked:
+                                raise ValueError(f"本机依赖因子不可用: {ref}")
+                            for dep in _factor_refs(factors[ref]):
+                                field(item, dep)
+                    except (ValueError, TypeError, KeyError) as exc:
+                        item["issues"].append(str(exc))
+                    finally:
+                        resolving_local.remove(marker)
 
-        for item in resources.values():
-            kind, payload = item["kind"], item["payload"]
-            try:
-                for ref in item["inputs"]:
-                    field(item, ref)
-                if kind == "factor":
-                    for ref in _factor_refs(_json(payload)):
+            for item in resources.values():
+                kind, payload = item["kind"], item["payload"]
+                try:
+                    for ref in item["inputs"]:
                         field(item, ref)
-                elif kind == "signal":
-                    doc = {**_json(payload), "enabled": True}
-                    custom_signals.validate(doc)
-                    for ref in _signal_input_refs(doc):
-                        field(item, ref)
-                    # 复合信号引用原子; 冒烟目录里原子可能尚未落本机, definition_dependencies
-                    # 用的本机 catalog 解析不到 → 依赖为空。显式把 expr 引用的原子登记为
-                    # signal 依赖, 使闭包能带上原子(及其因子)。
-                    if doc.get("type") == "composite" and doc.get("expr"):
-                        for aid in sorted(custom_signals.expr_refs(doc["expr"])):
-                            field(item, aid, is_signal=True)
-                    smoke = definitions.smoke_definition("signal", doc, catalog=bundle_signal_catalog)
-                    item["issues"].extend(i["message"] for i in smoke["issues"])
-                elif kind in ("strategy", "code"):
-                    code = payload.decode("utf-8-sig")
-                    helpers = [i for i in resources.values() if i["kind"] == "code" and i["target"].parent == item["target"].parent]
-                    dep_names = frozenset(i["target"].stem for i in helpers) | frozenset(p.stem for p in item["target"].parent.glob("_*.py"))
-                    config_backup._validate_strategy_code(code, is_dependency=kind == "code", dep_names=dep_names)
-                    values = _literals(code)
-                    metadata = values.get("META")
-                    native_signals = values.get("EXECUTION_BACKEND", metadata.get("execution_backend") if isinstance(metadata, dict) else None) == "matrix_native"
-                    factor_refs, signal_refs = _strategy_refs_from_code(code, include_signal_outputs=not native_signals)
-                    produced = _strategy_produced_columns(code)
-                    for helper in helpers:
-                        produced.update(_strategy_produced_columns(helper["payload"].decode("utf-8-sig")))
-                    for ref in factor_refs:
-                        field(item, ref, self_produced=produced)
-                    for ref in signal_refs:
-                        field(item, ref, is_signal=True)
-                    if kind == "code":
-                        continue
-                    meta = AIStrategyGenerator._extract_meta(code)
-                    item["dependencies"].extend(i["key"] for i in helpers)
-                    settings_key = f"settings:{item['id']}"
-                    override = _json(resources[settings_key]["payload"]) if settings_key in resources else {}
-                    if settings_key in resources:
-                        item["dependencies"].append(settings_key)
-                    for ref in override.get("scoring") or {}:
-                        field(item, str(ref), self_produced=produced)
-                    for ref in _condition_refs(override.get("overlay_filter") or []):
-                        field(item, ref, self_produced=produced)
-                    for ref in ([] if native_signals else [*(override.get("entry_signals") or []), *(override.get("exit_signals") or [])]):
-                        field(item, str(ref), is_signal=True)
-                    children = override.get("children") or values.get("META", {}).get("children") or []
-                    for child in children:
-                        sid = child["strategy_id"]
-                        key = f"strategy:{sid}"
-                        if key in resources:
-                            item["dependencies"].append(key)
-                        elif not any((data_dir / "strategies" / source / f"{sid}.py").is_file() for source in ("custom", "ai", "composite")):
-                            item["issues"].append(f"缺少子策略: {sid}")
-                    # ID 全局唯一, 不允许以不同来源路径绕过冲突检测。
-                    if any(path != item["target"] for path in local_strategies.get(item["id"], [])):
-                        item["issues"].append("本机同 ID 策略位于另一来源，请先处理已有策略")
-                elif kind == "settings":
-                    config_backup._validate_json_object(payload, what="策略调参")
-            except (ValueError, SyntaxError, TypeError, KeyError, UnicodeDecodeError) as exc:
-                item["issues"].append(str(exc))
-            item["dependencies"] = sorted(set(item["dependencies"]))
-            item["issues"] = list(dict.fromkeys(item["issues"]))
+                    if kind == "factor":
+                        for ref in _factor_refs(_json(payload)):
+                            field(item, ref)
+                    elif kind == "signal":
+                        doc = {**_json(payload), "enabled": True}
+                        custom_signals.validate(doc)
+                        for ref in _signal_input_refs(doc):
+                            field(item, ref)
+                        # 复合信号引用原子; 冒烟目录里原子可能尚未落本机, definition_dependencies
+                        # 用的本机 catalog 解析不到 → 依赖为空。显式把 expr 引用的原子登记为
+                        # signal 依赖, 使闭包能带上原子(及其因子)。
+                        if doc.get("type") == "composite" and doc.get("expr"):
+                            for aid in sorted(custom_signals.expr_refs(doc["expr"])):
+                                field(item, aid, is_signal=True)
+                        smoke = definitions.smoke_definition("signal", doc, catalog=bundle_signal_catalog)
+                        item["issues"].extend(i["message"] for i in smoke["issues"])
+                    elif kind in ("strategy", "code"):
+                        code = payload.decode("utf-8-sig")
+                        helpers = [i for i in resources.values() if i["kind"] == "code" and i["target"].parent == item["target"].parent]
+                        dep_names = frozenset(i["target"].stem for i in helpers) | frozenset(p.stem for p in item["target"].parent.glob("_*.py"))
+                        config_backup._validate_strategy_code(code, is_dependency=kind == "code", dep_names=dep_names)
+                        values = _literals(code)
+                        metadata = values.get("META")
+                        backend = values.get("EXECUTION_BACKEND", metadata.get("execution_backend") if isinstance(metadata, dict) else None)
+                        native_signals = backend == "matrix_native"
+                        factor_refs, signal_refs = _strategy_refs_from_code(code, include_signal_outputs=not native_signals)
+                        if backend == "minute_filter":
+                            # 分钟扫描执行器 (swing_rules) 产出的信号列不是信号库输入。
+                            signal_refs = [ref for ref in signal_refs if ref not in _MINUTE_FILTER_SIGNAL_OUTPUTS]
+                        produced = _strategy_produced_columns(code)
+                        for helper in helpers:
+                            produced.update(_strategy_produced_columns(helper["payload"].decode("utf-8-sig")))
+                        for ref in factor_refs:
+                            field(item, ref, self_produced=produced)
+                        for ref in signal_refs:
+                            field(item, ref, is_signal=True)
+                        if kind == "code":
+                            continue
+                        meta = AIStrategyGenerator._extract_meta(code)
+                        item["dependencies"].extend(i["key"] for i in helpers)
+                        settings_key = f"settings:{item['id']}"
+                        override = _json(resources[settings_key]["payload"]) if settings_key in resources else {}
+                        if settings_key in resources:
+                            item["dependencies"].append(settings_key)
+                        for ref in override.get("scoring") or {}:
+                            field(item, str(ref), self_produced=produced)
+                        for ref in _condition_refs(override.get("overlay_filter") or []):
+                            field(item, ref, self_produced=produced)
+                        for ref in ([] if native_signals else [*(override.get("entry_signals") or []), *(override.get("exit_signals") or [])]):
+                            if backend == "minute_filter" and str(ref) in _MINUTE_FILTER_SIGNAL_OUTPUTS:
+                                continue
+                            field(item, str(ref), is_signal=True)
+                        children = override.get("children") or values.get("META", {}).get("children") or []
+                        for child in children:
+                            sid = child["strategy_id"]
+                            key = f"strategy:{sid}"
+                            if key in resources:
+                                item["dependencies"].append(key)
+                            elif not any((data_dir / "strategies" / source / f"{sid}.py").is_file() for source in ("custom", "ai", "composite")):
+                                item["issues"].append(f"缺少子策略: {sid}")
+                        # ID 全局唯一, 不允许以不同来源路径绕过冲突检测。
+                        if any(path != item["target"] for path in local_strategies.get(item["id"], [])):
+                            item["issues"].append("本机同 ID 策略位于另一来源，请先处理已有策略")
+                    elif kind == "settings":
+                        config_backup._validate_json_object(payload, what="策略调参")
+                except (ValueError, SyntaxError, TypeError, KeyError, UnicodeDecodeError) as exc:
+                    item["issues"].append(str(exc))
+                item["dependencies"] = sorted(set(item["dependencies"]))
+                item["issues"] = list(dict.fromkeys(item["issues"]))
         return {fid: snapshot[fid] for fid in checked}
 
 
@@ -981,6 +1014,7 @@ def _closure(resources: dict[str, dict], selected: list[str]) -> list[str]:
 
 def _inspect(uploads: list[tuple[str, bytes]]) -> tuple[dict, dict[str, dict], dict[str, registry.FactorSpec]]:
     resources, roots = _read_uploads(uploads)
+    _resolve_local_strategy_targets(resources, config_backup._data_dir())
     specs = _analyze(resources)
     revision_parts = []
     revision_parts.extend((f"upload:{name}", _hash(payload)) for name, payload in uploads)

@@ -720,3 +720,38 @@ def test_strategy_self_produced_scoring_columns_are_not_missing_dependencies(env
     assert "缺少依赖: missing_col" in item["issues"]
     assert "缺少依赖: uf_missing" in item["issues"]
     assert "缺少依赖: convergence" not in item["issues"]
+
+
+def test_local_strategy_with_legacy_filename_is_reused_by_stable_id(env, tmp_path, monkeypatch):
+    """本机同 ID 策略文件名与 META.id 不一致时, 同内容导入应按已安装复用。"""
+    original = env[0] / "strategies/custom/custom_a.py"
+    original.rename(original.with_name("older_filename.py"))
+    env[1].reload()
+    blob = export(env, [ROOTS[0]])
+    preview = inspect(blob)
+    entry = next(e for e in preview["entries"] if e["key"] == "strategy:custom_a")
+    assert entry["action"] == "reuse"
+    assert not entry["issues"]
+
+
+def test_minute_filter_executor_outputs_are_not_missing_signal_dependencies(tmp_path, monkeypatch):
+    """minute_filter 执行器产出的 base_t_buy/base_t_sell 不是信号库依赖, 真实信号仍须存在。"""
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    code = '''import polars as pl
+META = {"id": "base_t_probe", "name": "底仓做T", "description": "d", "tags": [],
+        "asset_types": ["stock"], "timeframes": ["1m"], "scoring": {}}
+EXECUTION_BACKEND = "minute_filter"
+ENTRY_SIGNALS = ["base_t_buy"]
+EXIT_SIGNALS = ["base_t_sell"]
+def filter_minute_history(df: pl.DataFrame, params: dict) -> pl.DataFrame:
+    return df
+'''
+    preview = resource_bundle.inspect_resources([("base_t_probe.py", code.encode())])
+    entry = next(e for e in preview["entries"] if e["key"] == "strategy:base_t_probe")
+    assert not entry["issues"]
+    assert entry["dependencies"] == []
+
+    bad = code.replace('ENTRY_SIGNALS = ["base_t_buy"]', 'ENTRY_SIGNALS = ["csgi_missing"]')
+    bad_preview = resource_bundle.inspect_resources([("base_t_probe.py", bad.encode())])
+    bad_entry = next(e for e in bad_preview["entries"] if e["key"] == "strategy:base_t_probe")
+    assert any("缺少依赖" in issue for issue in bad_entry["issues"])
