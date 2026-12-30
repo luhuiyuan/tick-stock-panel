@@ -71,7 +71,7 @@ const HINTS = {
   name: '信号或策略的名称、计算版本号与行情周期；点击名称可在右侧快看中查看该版本详情。',
   assessment: '该计算版本最近一次初检任务的状态（已完成 / 样本不足 / 数据不足 / 仅支持手动 / 运行中）。初检不做达标判定，只给出触发后的绝对涨跌统计；统计区间由页面上方设置的数据区间去掉指标预热段后得出。',
   research: '该版本的独立复核（扫参）任务状态，与初检分别排队执行，慢但更严格。',
-  actions: '单行操作：快看（右侧详情）、初检（提交一次初检任务）、确认扫参（提交参数扫描任务）。',
+  actions: '单行操作：快看（右侧详情）、初检（提交一次初检任务）、确认扫参（提交参数扫描任务）。勾选名称前的复选框可选中多行，再点击工具栏的「初检所选」批量发起初检。',
 } as const
 
 const PCT = new Set(['mean', 'up_share', 'down_share', 'up_avg', 'down_avg', 'avg_return', 'median_return', 'win_rate',
@@ -474,6 +474,7 @@ export function PerformanceResearch() {
   }
   const [researchDetail, setResearchDetail] = useState<{ id: string; name: string } | null>(null)
   const [selected, setSelected] = useState<string[]>([])
+  const [assessSelected, setAssessSelected] = useState<string[]>([])
   const [scanMessage, setScanMessage] = useState('')
   const [assessMessage, setAssessMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -494,11 +495,14 @@ export function PerformanceResearch() {
       setBusy(false)
     }
   }
-  async function assessBatch() {
-    if (tab === 'candidate' || rows.length === 0) return
-    const targets = rows.map(row => row.id)
+  async function assessBatch(targetRows?: Row[]) {
+    if (tab === 'candidate') return
+    const chosen = targetRows ?? rows
+    if (chosen.length === 0) return
+    const targets = chosen.map(row => row.id)
     const note = tab === 'strategy' ? '策略初检为全市场回测，任务在队列中串行执行，可能耗时较长。' : ''
-    if (!window.confirm(`将提交当前筛选的 ${targets.length} 个${LABEL[tab]}初检任务（已有任务在运行的会复用）。${note}确定继续？`)) return
+    const scope = targetRows ? `所选 ${targets.length} 个` : `当前筛选的 ${targets.length} 个`
+    if (!window.confirm(`将提交${scope}${LABEL[tab]}初检任务（已有任务在运行的会复用）。${note}确定继续？`)) return
     setBusy(true)
     setAssessMessage('')
     try {
@@ -514,6 +518,7 @@ export function PerformanceResearch() {
       }
       setAssessMessage(`${parts.join('，')}，可在回测任务池查看进度。`)
       applyAssess(tab, result.results ?? [])
+      if (targetRows) setAssessSelected([])
       setRevision(n => n + 1)
     } catch (error) {
       setAssessMessage(error instanceof Error ? error.message : '批量初检提交失败')
@@ -589,11 +594,28 @@ export function PerformanceResearch() {
   const page = Math.min(total, filter.page)
   const visible = sorted.slice((page - 1) * size, page * size)
   const cols = tab === 'candidate' ? [] : COLS[tab].filter(([key]) => tab === 'signal' || strategyCols.includes(key))
+  // 多选只对当前筛选结果生效：筛选后不可见的已选项不计入提交。
+  const selectedRows = rows.filter(row => assessSelected.includes(row.id))
+  const visibleIds = visible.map(row => row.id)
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every(id => assessSelected.includes(id))
+  const someVisibleSelected = visibleIds.some(id => assessSelected.includes(id))
+  const allCheckRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (allCheckRef.current) allCheckRef.current.indeterminate = someVisibleSelected && !allVisibleSelected
+  }, [someVisibleSelected, allVisibleSelected])
+  function toggleAssess(id: string, checked: boolean) {
+    setAssessSelected(prev => checked ? [...prev, id] : prev.filter(value => value !== id))
+  }
+  function toggleVisibleAssess(checked: boolean) {
+    setAssessSelected(prev => checked
+      ? [...prev, ...visibleIds.filter(id => !prev.includes(id))]
+      : prev.filter(id => !visibleIds.includes(id)))
+  }
   return <main className="flex h-full min-h-0 min-w-0 flex-col">
     <PageHeader className="shrink-0" title="回测表现" subtitle="信号 / 策略 / 候选" right={<Link to="/backtest-tasks" className={button}>回测任务池</Link>} />
     <nav aria-label="表现分类" className="flex shrink-0 gap-5 border-b border-border px-4 sm:px-5">{(Object.keys(LABEL) as Tab[]).map(kind =>
       <button type="button" key={kind} aria-pressed={tab === kind} className={`border-b-2 px-1 py-2.5 text-sm ${tab === kind ? 'border-accent font-semibold text-accent' : 'border-transparent text-muted hover:text-foreground'}`}
-        onClick={() => { setTab(kind); setAssessMessage(''); setScanMessage('') }}>{LABEL[kind]}</button>)}</nav>
+        onClick={() => { setTab(kind); setAssessMessage(''); setScanMessage(''); setAssessSelected([]) }}>{LABEL[kind]}</button>)}</nav>
     {/* 工具栏里的下拉弹框（基准区间 / 列设置）要盖住下方 sticky 表头，这一层必须高于 thead 的 z-20。 */}
     <div className="relative z-40 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border/60 px-4 py-2 text-xs text-muted sm:px-5">
       {tab !== 'candidate' && <>
@@ -655,9 +677,11 @@ export function PerformanceResearch() {
             </label>)}
           </fieldset>
         </details>}
+        {tab !== 'candidate' && selectedRows.length > 0 && <button type="button" className={button} disabled={loading || busy}
+          onClick={() => void assessBatch(selectedRows)}>初检所选（{selectedRows.length}）</button>}
         {tab !== 'candidate' && <button type="button" className={button} disabled={loading || busy || rows.length === 0}
           onClick={() => void assessBatch()}>批量初检（{rows.length}）</button>}
-        <button type="button" className={button} disabled={loading || busy} onClick={() => { adjust({ page: 1 }); setSelected([]); setRevision(n => n + 1) }}><RefreshCw size={14} className={loading && data ? 'animate-spin' : undefined} />刷新</button>
+        <button type="button" className={button} disabled={loading || busy} onClick={() => { adjust({ page: 1 }); setSelected([]); setAssessSelected([]); setRevision(n => n + 1) }}><RefreshCw size={14} className={loading && data ? 'animate-spin' : undefined} />刷新</button>
       </div>
     </div>
     {tab !== 'candidate' && (assessMessage || (tab === 'signal' && scanMessage)) && <p className="shrink-0 px-4 py-2 text-sm sm:px-5" role="status">{assessMessage || scanMessage}</p>}
@@ -681,14 +705,21 @@ export function PerformanceResearch() {
           <div className="min-h-0 flex-1 overflow-auto">
             <table className="w-full table-fixed whitespace-nowrap text-left text-sm" aria-label={`${LABEL[tab]}回测表现`}>
               <colgroup>
-                <col style={{ width: 144 }} />
+                <col style={{ width: 176 }} />
                 {cols.map(([key]) => <col key={key} style={{ width: tab === 'signal' ? SIGNAL_COL_WIDTH[key] ?? 96 : 104 }} />)}
                 <col style={{ width: 104 }} />
                 <col style={{ width: 68 }} />
                 <col style={{ width: 160 }} />
               </colgroup>
               <thead className="sticky top-0 z-20 border-b border-border bg-elevated text-[11px] text-muted"><tr>
-                <th scope="col" className="sticky left-0 z-30 bg-elevated px-3 py-2.5 font-medium">{LABEL[tab]}名称<FieldHint text={HINTS.name} /></th>
+                <th scope="col" className="sticky left-0 z-30 bg-elevated px-3 py-2.5 font-medium">
+                  <div className="flex items-start gap-2">
+                    <input ref={allCheckRef} type="checkbox" className="mt-0.5 accent-accent" aria-label={`全选本页${LABEL[tab]}`}
+                      checked={allVisibleSelected} disabled={busy || visible.length === 0}
+                      onChange={event => toggleVisibleAssess(event.target.checked)} />
+                    <span className="min-w-0">{LABEL[tab]}名称<FieldHint text={HINTS.name} /></span>
+                  </div>
+                </th>
                 {cols.map(([key, label, hint]) => {
                   const active = filter.sortKey === key
                   return <th scope="col" className="px-2 py-2.5 text-right font-medium" key={key}
@@ -710,14 +741,21 @@ export function PerformanceResearch() {
               </tr></thead>
               <tbody className="divide-y divide-border/60">{visible.map(row => <tr className="group hover:bg-elevated/50" key={row.id}>
                 <th className="sticky left-0 z-10 bg-base px-3 py-2 font-normal" scope="row">
-                  <Link to={path(row.kind, row.id, row.version)} target="_blank" rel="noreferrer"
-                    className="block max-w-36 truncate text-left font-medium hover:text-accent hover:underline sm:max-w-64" title={`${row.name}（在新标签页打开）`}>{row.name}</Link>
-                  <span className="mt-0.5 block text-xs tabular-nums text-muted" title={stamp(row.created_at)}>#{row.version} · {row.timeframe === 'daily' ? '日线' : '分钟'}</span>
-                  {row.research_state && row.research_state.state !== 'idle' && (
-                    <span className="mt-1 block" title={row.research_state.locked ? `锁定原因：${row.research_state.lock_reason || '未填写'}` : undefined}>
-                      <StrategyStateBadge state={row.research_state} />
-                    </span>
-                  )}
+                  <div className="flex items-start gap-2">
+                    <input type="checkbox" className="mt-1 shrink-0 accent-accent" aria-label={`选择 ${row.name} 发起初检`}
+                      checked={assessSelected.includes(row.id)} disabled={busy}
+                      onChange={event => toggleAssess(row.id, event.target.checked)} />
+                    <div className="min-w-0 flex-1">
+                      <Link to={path(row.kind, row.id, row.version)} target="_blank" rel="noreferrer"
+                        className="block max-w-36 truncate text-left font-medium hover:text-accent hover:underline sm:max-w-64" title={`${row.name}（在新标签页打开）`}>{row.name}</Link>
+                      <span className="mt-0.5 block text-xs tabular-nums text-muted" title={stamp(row.created_at)}>#{row.version} · {row.timeframe === 'daily' ? '日线' : '分钟'}</span>
+                      {row.research_state && row.research_state.state !== 'idle' && (
+                        <span className="mt-1 block" title={row.research_state.locked ? `锁定原因：${row.research_state.lock_reason || '未填写'}` : undefined}>
+                          <StrategyStateBadge state={row.research_state} />
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </th>
                 {cols.map(([key]) => {
                   const metric = row.metrics?.[key]
