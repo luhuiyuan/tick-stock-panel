@@ -37,6 +37,18 @@ P311_FACTORS = (
 )
 P311_TARGET = "csg_p311_limit_pullback_lian_yin_buy"
 P311_EXIT = "csg_p311_break_signal_low_exit"
+P267_FACTORS = (
+    "uf_p267_recent_board_le2_10",
+    "uf_p055_vol_ratio_prev",
+)
+P267_TARGET = "csg_p267_limit_pullback_buy"
+P267_EXIT = "csg_p236_break_ma10_exit"
+P219_FACTORS = (
+    "uf_p208_first_board_flag",
+    "uf_p055_vol_ratio_prev",
+)
+P219_TARGET = "csg_p219_first_board_shrink_pullback_buy"
+P219_EXIT = "csg_p118_exit_below_ma5"
 
 
 def _install_snapshot_defs(
@@ -136,6 +148,36 @@ def test_p311_composite_post_limit_signal_materializes_custom_factors(tmp_path, 
     )
 
 
+def test_p267_pre_signal_with_indirect_limit_factor_materialized_post_limit(tmp_path, monkeypatch):
+    """signal 不直接引用 limit_up_price，但引用依赖它的 Python 自定义因子。
+
+    完整依赖闭包应把该信号归入 post-limit 组，并在判定价/连板列产出后物化因子，
+    最终生成 csg_p267_limit_pullback_buy。
+    """
+    _assert_signal_materialized(
+        monkeypatch, tmp_path,
+        factors=P267_FACTORS,
+        signal_globs=("p267_limit_pullback_buy.json", "p236_break_ma10_exit.json"),
+        strategy_file="p267_limit_pullback.py",
+        target=P267_TARGET,
+        post_targets=(),
+        pre_targets=(P267_EXIT,),
+    )
+
+
+def test_p219_pre_signal_with_indirect_limit_factor_materialized_post_limit(tmp_path, monkeypatch):
+    """P219: pre signal 引用依赖 limit_up_price 的 Python 自定义因子 uf_p208_first_board_flag。"""
+    _assert_signal_materialized(
+        monkeypatch, tmp_path,
+        factors=P219_FACTORS,
+        signal_globs=("p219_first_board_shrink_pullback_buy.json", "p118_exit_below_ma5.json"),
+        strategy_file="p219_first_board_shrink_pullback.py",
+        target=P219_TARGET,
+        post_targets=(),
+        pre_targets=(P219_EXIT,),
+    )
+
+
 @pytest.mark.parametrize(
     ("factor_names", "signal_globs", "strategy_file", "strategy_id", "target", "exit_col"),
     [
@@ -143,6 +185,10 @@ def test_p311_composite_post_limit_signal_materializes_custom_factors(tmp_path, 
          "p305_four_signals_reverse_check.py", "p305_four_signals_reverse_check", P305_TARGET, P305_EXIT),
         (P311_FACTORS, ("p311_*.json",),
          "p311_limit_pullback_lian_yin.py", "p311_limit_pullback_lian_yin", P311_TARGET, P311_EXIT),
+        (P267_FACTORS, ("p267_limit_pullback_buy.json", "p236_break_ma10_exit.json"),
+         "p267_limit_pullback.py", "p267_limit_pullback", P267_TARGET, P267_EXIT),
+        (P219_FACTORS, ("p219_first_board_shrink_pullback_buy.json", "p118_exit_below_ma5.json"),
+         "p219_first_board_shrink_pullback.py", "p219_first_board_shrink_pullback", P219_TARGET, P219_EXIT),
     ],
 )
 def test_snapshot_strategy_load_panel_for_backtest_prepares_all_signal_columns(

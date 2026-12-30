@@ -714,6 +714,8 @@ LIMIT_SIGNAL_OUTPUTS: frozenset[str] = frozenset({
 
 _LIMIT_PRICE_COLUMNS = frozenset({"limit_up_price", "limit_down_price",
                                    "strict_close_limit", "strict_broken_limit", "strict_limit_streak"})
+# 信号或其引用的自定义因子只有在 compute_limit_signals 产出这些列后才能物化。
+_LIMIT_DEPENDENCY_COLUMNS = _LIMIT_PRICE_COLUMNS | LIMIT_SIGNAL_OUTPUTS
 
 INDICATOR_COLUMNS: frozenset[str] = frozenset(
     col for col in _ALL_INDICATOR_COLS if not col.startswith("_")
@@ -742,33 +744,63 @@ def get_signal_dependencies() -> dict[str, frozenset[str]]:
     }
 
 
+def _expand_signal_dependency_closure(
+    deps: dict[str, frozenset[str]],
+) -> dict[str, frozenset[str]]:
+    """把信号根依赖沿注册表因子依赖链展开到基础列（含 limit_up_price 等）。
+
+    信号表达式引用自定义/复合因子时, 根列只出现因子 id; 该因子本身可能依赖
+    limit_up_price/consecutive_limit_ups。只看直接根列会把这类信号误判为 pre,
+    导致 compute_signals 阶段因子物化失败且后续不会补物化。
+    """
+    from app.factors.registry import all_factors, factor_dependencies
+
+    factor_ids = {spec.id for spec in all_factors(include_experimental=True)}
+    cache: dict[str, frozenset[str]] = {}
+    out: dict[str, frozenset[str]] = {}
+    for name, roots in deps.items():
+        expanded: set[str] = set(roots)
+        for root in roots:
+            if root not in factor_ids:
+                continue
+            if root not in cache:
+                try:
+                    cache[root] = factor_dependencies([root])
+                except Exception:  # noqa: BLE001 — 损坏定义不阻断其他信号拆分
+                    cache[root] = frozenset()
+            expanded.update(cache[root])
+        out[name] = frozenset(expanded)
+    return out
+
+
 def _split_custom_exprs_by_limit_deps(
     exprs: dict[str, pl.Expr],
 ) -> tuple[dict[str, pl.Expr], dict[str, pl.Expr]]:
-    """按根依赖是否含涨跌停判定价列, 把自定义信号表达式拆成 (前置, 后置)。
+    """按完整依赖闭包是否含涨跌停运行期列, 把自定义信号表达式拆成 (前置, 后置)。
 
-    后置组必须在 compute_limit_signals 产出 limit_*_price 列之后注入。
+    后置组必须在 compute_limit_signals 产出 limit_*_price / 连板等列之后注入。
     """
     from app.strategy import custom_signals
 
+    deps = _expand_signal_dependency_closure(
+        custom_signals.expression_dependencies(exprs),
+    )
     pre: dict[str, pl.Expr] = {}
     post: dict[str, pl.Expr] = {}
     for name, expr in exprs.items():
-        roots = custom_signals.expression_dependencies({name: expr})[name]
-        (post if roots & _LIMIT_PRICE_COLUMNS else pre)[name] = expr
+        roots = deps.get(name, frozenset())
+        (post if roots & _LIMIT_DEPENDENCY_COLUMNS else pre)[name] = expr
     return pre, post
 
 
 def _needed_references_limit_prices(needed: set[str]) -> bool:
-    """请求列里是否有自定义信号(定义)的根依赖引用涨跌停判定价。"""
+    """请求列里是否有自定义信号(定义)通过完整依赖闭包引用涨跌停运行期列。"""
     from app.strategy import custom_signals
 
     deps = custom_signals.expression_dependencies(_get_custom_signal_exprs())
-    for name in needed:
-        dep = deps.get(name)
-        if dep and (dep & _LIMIT_PRICE_COLUMNS):
-            return True
-    return False
+    selected = {name: deps[name] for name in needed if name in deps}
+    expanded = _expand_signal_dependency_closure(selected)
+    return any(bool(roots & _LIMIT_DEPENDENCY_COLUMNS) for roots in expanded.values())
 
 def compute_signals(
     df: pl.DataFrame,
@@ -890,14 +922,26 @@ def compute_limit_signals(
     if df.is_empty():
         return df
 
-    want = set(LIMIT_SIGNAL_OUTPUTS) if needed is None else set(needed) & set(LIMIT_SIGNAL_OUTPUTS)
-    # 请求里可能含自定义信号列 (signal_limit_* 等), 其根依赖引用判定价列 →
-    # 也需要计算价格。仅显式输出为空且无信号引用时短路返回。
+    requested_needed = set(needed) if needed is not None else None
+    # 请求里可能含自定义信号列 (signal_limit_* 等) 或其因子间接依赖涨跌停列 →
+    # 也需要计算对应输出。仅显式输出为空且无信号引用时短路返回。
     from app.strategy.strict_signal_data import EVENT_FIELDS
-    strict_event_needed = needed is not None and bool(set(needed) & EVENT_FIELDS)
+    strict_event_needed = requested_needed is not None and bool(requested_needed & EVENT_FIELDS)
     needed_limit_signals = (
-        include_custom_signals and needed is not None and _needed_references_limit_prices(set(needed))
+        include_custom_signals
+        and requested_needed is not None
+        and _needed_references_limit_prices(requested_needed)
     ) or strict_event_needed
+    resolved_needed = (
+        _expand_limit_needed(requested_needed)
+        if include_custom_signals and requested_needed is not None and needed_limit_signals
+        else requested_needed
+    )
+    want = (
+        set(LIMIT_SIGNAL_OUTPUTS)
+        if resolved_needed is None
+        else resolved_needed & set(LIMIT_SIGNAL_OUTPUTS)
+    )
     if not want and not needed_limit_signals:
         return df
 
@@ -1169,9 +1213,10 @@ def compute_limit_signals(
                 from app.strategy.strict_signal_data import EVENT_FIELDS
 
                 deps = custom_signals.expression_dependencies(selected)
-                roots = set().union(*deps.values()) if deps else set()
+                expanded = _expand_signal_dependency_closure(deps)
+                roots = set().union(*expanded.values()) if expanded else set()
                 factor_ids = {spec.id for spec in all_factors(include_experimental=True)}
-                needs_strict_facts = any(fields & EVENT_FIELDS for fields in deps.values())
+                needs_strict_facts = bool(roots & EVENT_FIELDS)
                 needs_factor_columns = bool(roots & factor_ids)
                 if needs_strict_facts or needs_factor_columns:
                     from app.services.trading_day import cached_trading_calendar
@@ -1191,15 +1236,17 @@ def compute_limit_signals(
 
 
 def _expand_limit_needed(needed: set[str] | None) -> set[str] | None:
-    """按需信号集合 → 涨跌停计算需要的输出 (补上信号根依赖里的判定价/连板列)。"""
+    """按需信号集合 → 涨跌停计算需要的输出 (含因子依赖闭包里的判定价/连板列)。"""
     if needed is None:
         return None
     from app.strategy import custom_signals
 
     deps = custom_signals.expression_dependencies(_get_custom_signal_exprs())
+    selected = {name: deps[name] for name in needed if name in deps}
+    expanded = _expand_signal_dependency_closure(selected)
     roots: set[str] = set()
-    for name in needed:
-        roots |= deps.get(name, frozenset())
+    for values in expanded.values():
+        roots |= values
     return set(needed) | (roots & LIMIT_SIGNAL_OUTPUTS)
 
 
