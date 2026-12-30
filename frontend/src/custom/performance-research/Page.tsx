@@ -679,8 +679,6 @@ export function PerformanceResearch() {
         </details>}
         {tab !== 'candidate' && selectedRows.length > 0 && <button type="button" className={button} disabled={loading || busy}
           onClick={() => void assessBatch(selectedRows)}>初检所选（{selectedRows.length}）</button>}
-        {tab !== 'candidate' && <button type="button" className={button} disabled={loading || busy || rows.length === 0}
-          onClick={() => void assessBatch()}>批量初检（{rows.length}）</button>}
         <button type="button" className={button} disabled={loading || busy} onClick={() => { adjust({ page: 1 }); setSelected([]); setAssessSelected([]); setRevision(n => n + 1) }}><RefreshCw size={14} className={loading && data ? 'animate-spin' : undefined} />刷新</button>
       </div>
     </div>
