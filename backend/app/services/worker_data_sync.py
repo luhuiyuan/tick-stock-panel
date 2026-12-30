@@ -258,10 +258,48 @@ def _manifest_local_path(root: Path, rel: str) -> Path:
     """清单内 parquet 相对路径校验后直接拼到已解析 root，避免逐条 Path.resolve。"""
     if not isinstance(rel, str) or not rel or rel.startswith("/") or rel.startswith("\\") or ".." in Path(rel).parts:
         raise WorkerSyncError("非法同步路径")
-    first = PurePosixPath(rel).parts[0] if PurePosixPath(rel).parts else ""
-    if first not in SYNC_TABLE_ROOTS:
+    parts = PurePosixPath(rel).parts
+    if not parts or parts[0] not in SYNC_TABLE_ROOTS:
         raise WorkerSyncError("非法同步路径")
     return root / rel
+
+
+def _scan_local_parquet_sizes(root: Path) -> dict[str, int]:
+    """使用 os.scandir 遍历固定表根，利用目录项缓存获取文件大小。
+
+    Windows 下 DirEntry.stat() 可复用 FindFirstFile 返回的元数据，避免
+    逐文件 Path.stat() 高昂的 syscall/杀软扫描成本；删除、截断、改名后
+    缺失或大小变化都会在结果中体现。
+    """
+    sizes: dict[str, int] = {}
+    for table in SYNC_TABLE_ROOTS:
+        base = root / table
+        try:
+            base_stat = os.lstat(base)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(base_stat.st_mode):
+            continue
+        stack: list[tuple[Path, str]] = [(base, table)]
+        while stack:
+            directory, prefix = stack.pop()
+            try:
+                with os.scandir(directory) as it:
+                    for entry in it:
+                        rel = f"{prefix}/{entry.name}"
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            st = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if stat.S_ISDIR(st.st_mode):
+                            stack.append((Path(entry.path), rel))
+                        elif stat.S_ISREG(st.st_mode) and entry.name.endswith(".parquet"):
+                            sizes[rel] = st.st_size
+            except OSError:
+                continue
+    return sizes
 
 
 def _load_sync_state(data_dir: Path) -> dict[str, Any]:
@@ -282,8 +320,14 @@ def sync_worker_data(
     *, cloud_url: str, token: str, data_dir: Path | str | None = None,
     manifest: dict[str, Any] | None = None, sharecode: str | None = None,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    verify_local: bool = True,
 ) -> dict[str, Any]:
-    """Download missing/changed files from cloud manifest into DATA_DIR."""
+    """Download missing/changed files from cloud manifest into DATA_DIR.
+
+    verify_local=False 适合“云端 revision 变化后的增量同步”：只处理清单与
+    sync_state 的差异条目，不遍历本地全部文件；本地文件完整性由 verify_local=True
+    的定期审计兜底。直接调用默认会校验本地文件，保留截断/删除检测。
+    """
     import httpx
 
     root = Path(data_dir or settings.data_dir).resolve()
@@ -323,34 +367,8 @@ def sync_worker_data(
             )
         )
 
-        # 先按清单与本地 state 做差分：仅校验本地文件 stat（单次、无 resolve），
-        # 真正需要下载的条目进入 pending；未变化条目不会刷进度条。
-        pending: list[tuple[str, int, str]] = []
-        skipped = 0
-        for rel, size, sha in entries:
-            target = _manifest_local_path(root, rel)
-            cached = state_files.get(rel) if isinstance(state_files.get(rel), dict) else None
-            try:
-                st = target.stat()
-                local_size = st.st_size if stat.S_ISREG(st.st_mode) else -1
-            except OSError:
-                local_size = -1
-            if local_size == size:
-                if cached and cached.get("sha256") == sha and cached.get("size") == size:
-                    new_files[rel] = {"size": size, "sha256": sha}
-                    skipped += 1
-                    continue
-                try:
-                    if _sha256_file(target) == sha:
-                        new_files[rel] = {"size": size, "sha256": sha}
-                        skipped += 1
-                        continue
-                except OSError:
-                    pass
-            pending.append((rel, size, sha))
-
-        total = len(pending) if pending else total_entries
         processed = 0
+        total = total_entries
 
         def report(detail: str) -> None:
             if progress_cb is None:
@@ -365,6 +383,62 @@ def sync_worker_data(
                 })
             except Exception:  # progress must never break sync
                 logger.debug("worker sync progress callback failed", exc_info=True)
+
+        # revision 与 state 完全一致且不要求本地审计：直接复用，不扫本地文件。
+        if not verify_local and state_matches_manifest:
+            processed = total
+            report("数据已是最新，跳过同步")
+            return {
+                "revision": revision, "downloaded": 0, "skipped": total_entries,
+                "files": total_entries, "changed": 0,
+            }
+
+        pending: list[tuple[str, int, str]] = []
+        skipped = 0
+        local_sizes = _scan_local_parquet_sizes(root) if verify_local else None
+        for rel, size, sha in entries:
+            cached = state_files.get(rel) if isinstance(state_files.get(rel), dict) else None
+            cached_matches = bool(
+                cached and cached.get("sha256") == sha and cached.get("size") == size
+            )
+            if verify_local:
+                local_size = local_sizes.get(rel, -1) if local_sizes is not None else -1
+                if local_size != size:
+                    pending.append((rel, size, sha))
+                    continue
+                if cached_matches:
+                    new_files[rel] = {"size": size, "sha256": sha}
+                    skipped += 1
+                    continue
+                target = _manifest_local_path(root, rel)
+                try:
+                    if _sha256_file(target) == sha:
+                        new_files[rel] = {"size": size, "sha256": sha}
+                        skipped += 1
+                        continue
+                except OSError:
+                    pass
+                pending.append((rel, size, sha))
+            else:
+                # 云端条目未变化时信任本地 state；只有云端新增/变化的少量条目
+                # 做本地大小/哈希核对，避免 revision 每次变化都遍历 10075 条。
+                if cached_matches:
+                    new_files[rel] = {"size": size, "sha256": sha}
+                    skipped += 1
+                    continue
+                target = _manifest_local_path(root, rel)
+                try:
+                    st = target.stat()
+                    if stat.S_ISREG(st.st_mode) and st.st_size == size and _sha256_file(target) == sha:
+                        new_files[rel] = {"size": size, "sha256": sha}
+                        skipped += 1
+                        continue
+                except OSError:
+                    pass
+                pending.append((rel, size, sha))
+
+        total = len(pending) if pending else total_entries
+        processed = 0
 
         if not pending:
             if not state_matches_manifest:

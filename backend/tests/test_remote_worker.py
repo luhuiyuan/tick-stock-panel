@@ -556,6 +556,40 @@ def test_worker_incremental_sync(client, tmp_path, monkeypatch):
     assert (worker_data / "worker" / "sync_state.json").exists()
 
 
+def test_worker_claim_requires_fresh_data_revision_when_task_waiting(client, tmp_path):
+    from app.api import workers as workers_api
+
+    reg = client.post("/api/workers/register", json={
+        "name": "desktop", "app_version": "1", "protocol_version": "1", "platform": "linux",
+    }).json()
+    headers = {"Authorization": f"Bearer {reg['token']}"}
+    client.post(f"/api/backtest-workers/nodes/{reg['node_id']}/approve")
+    f = tmp_path / "kline_daily" / "date=2024-01-02" / "part.parquet"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"parquet")
+    manifest = client.get("/api/workers/data/manifest", headers=headers).json()
+    store = workers_api.get_store()
+    job = store.create(
+        request_key="remote-stale-claim", kind="strategy",
+        config={"strategy_id": "s", "symbols": None, "start": "2024-01-01", "end": "2024-01-05"},
+        data_revisions={}, dispatch="remote",
+    )
+    stale = client.post(
+        "/api/workers/tasks/claim", headers=headers, json={"data_revision": "old-revision"},
+    )
+    assert stale.status_code == 200
+    body = stale.json()
+    assert body["needs_sync"] is True
+    assert body["current_manifest_revision"] == manifest["revision"]
+    assert store.get(job["id"])["state"] == "queued"
+
+    fresh = client.post(
+        "/api/workers/tasks/claim", headers=headers, json={"data_revision": manifest["revision"]},
+    )
+    assert fresh.status_code == 200
+    assert fresh.json()["id"] == job["id"]
+
+
 def test_worker_definitions_auto_sync(client, tmp_path, monkeypatch):
     import contextlib
 
@@ -707,6 +741,35 @@ def test_worker_sync_fast_path_skips_when_revision_and_files_match(tmp_path, mon
     assert result["skipped"] == 1 and result["files"] == 1
 
 
+def test_worker_data_sync_fast_path_skips_local_scan_without_audit(tmp_path, monkeypatch):
+    from app.services import worker_data_sync
+
+    root = tmp_path / "data"
+    for i in range(5):
+        rel = f"kline_daily/date=2024-01-0{i+1}/part.parquet"
+        target = root / rel
+        target.parent.mkdir(parents=True)
+        target.write_bytes(f"data-{i}".encode())
+    manifest = worker_data_sync.build_manifest(root)
+    files = {
+        entry["path"]: {"size": entry["size"], "sha256": entry["sha256"]}
+        for table in manifest["tables"].values()
+        for entry in table["files"]
+    }
+    worker_data_sync.write_sync_state(root, revision=manifest["revision"], files=files)
+
+    def unexpected_scan(*_args, **_kwargs):
+        raise AssertionError("revision 与 state 一致且未到本地审计周期时不应扫描本地文件")
+
+    monkeypatch.setattr(worker_data_sync, "_scan_local_parquet_sizes", unexpected_scan)
+    result = worker_data_sync.sync_worker_data(
+        cloud_url="http://unused", token="tok", data_dir=root,
+        manifest=manifest, verify_local=False,
+    )
+    assert result["downloaded"] == 0
+    assert result["skipped"] == 5 and result["files"] == 5 and result["changed"] == 0
+
+
 def test_worker_data_sync_only_downloads_changed_entries_and_reports_them(tmp_path, monkeypatch):
     import contextlib
     import copy
@@ -781,10 +844,15 @@ def test_worker_data_sync_only_downloads_changed_entries_and_reports_them(tmp_pa
         return original_safe_path(root_arg, rel)
 
     monkeypatch.setattr(worker_data_sync, "_safe_local_path", counting_safe_path)
+
+    def unexpected_full_scan(*_args, **_kwargs):
+        raise AssertionError("revision 变化但仅少量条目更新时不应全量扫描本地文件")
+
+    monkeypatch.setattr(worker_data_sync, "_scan_local_parquet_sizes", unexpected_full_scan)
     progress = []
     result = worker_data_sync.sync_worker_data(
         cloud_url="http://unused", token="tok", data_dir=root,
-        manifest=cloud_manifest, progress_cb=progress.append,
+        manifest=cloud_manifest, progress_cb=progress.append, verify_local=False,
     )
     assert result["downloaded"] == 1
     assert result["skipped"] == 39
@@ -1403,9 +1471,10 @@ def test_worker_loop_unchanged_definitions_stay_idle_and_keep_claiming(tmp_path,
     assert len(claims) == 2
     assert definition_manifest_gets == 2
     assert archive_gets == 0
-    # 首轮数据同步完成后不会立刻在下一轮（3 秒后）重复查 manifest / 同步数据。
-    assert data_manifest_gets == 1
-    assert data_sync_calls == 1
+    # 本地 sync_state 的 revision 已与云端一致：首次启动不再为 data 拉 manifest 或全量扫描。
+    assert data_manifest_gets == 0
+    assert data_sync_calls == 0
+    assert claims[0]["data_revision"] == "data-rev"
     # 首轮全量校验 1 个文件，第二轮 revision 未变命中缓存，不再逐文件 stat。
     assert len(local_scan_calls) == 1
     syncing_defs = [
@@ -1414,3 +1483,95 @@ def test_worker_loop_unchanged_definitions_stay_idle_and_keep_claiming(tmp_path,
         or (update.get("activity_progress") or {}).get("phase") == "syncing_definitions"
     ]
     assert syncing_defs == []
+
+def test_worker_loop_throttles_idle_sync_and_syncs_before_claim(tmp_path, monkeypatch):
+    import threading
+    import time as real_time
+    from types import SimpleNamespace
+
+    root = tmp_path / "data"
+    worker_runtime.save_runtime_config(
+        mode="worker", cloud_url="https://cloud.example", data_dir=root,
+    )
+    (root / "worker" / "node.json").write_text(json.dumps({
+        "node_id": "n1", "name": "desk", "cloud_url": "https://cloud.example", "sharecode": "",
+    }), encoding="utf-8")
+    (root / "worker" / "credentials.json").write_text(json.dumps({
+        "node_id": "n1", "token": "tok",
+    }), encoding="utf-8")
+    (root / "worker" / "sync_state.json").write_text(
+        json.dumps({"revision": "rev1", "files": {}}), encoding="utf-8",
+    )
+
+    fake_now = [10.0]
+    fake_time = SimpleNamespace(
+        time=lambda: fake_now[0], strftime=real_time.strftime,
+        gmtime=real_time.gmtime, monotonic=real_time.monotonic,
+    )
+    stop = threading.Event()
+    cloud = {"revision": "rev1"}
+    claim_payloads: list[dict] = []
+    data_manifest_gets = 0
+    sync_calls: list[bool] = []
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            self.token = None
+
+        def get(self, path, headers=None, **kwargs):
+            nonlocal data_manifest_gets
+            if "/api/workers/data/manifest" in path:
+                data_manifest_gets += 1
+                return {"revision": cloud["revision"]}
+            raise AssertionError(path)
+
+        def post(self, path, payload=None):
+            if "/api/workers/tasks/claim" not in path:
+                raise AssertionError(path)
+            claim_payloads.append(dict(payload or {}))
+            count = len(claim_payloads)
+            if count == 1:
+                # 空闲时云端 revision 变化：尚未到 180 秒合并窗口，不应触发同步。
+                cloud["revision"] = "rev2"
+                return {}
+            if count == 2:
+                # 有任务待领取且本地仍为旧 revision，服务端要求先同步。
+                assert claim_payloads[-1]["data_revision"] == "rev1"
+                return {"needs_sync": True, "current_manifest_revision": "rev2"}
+            assert claim_payloads[-1]["data_revision"] == "rev2"
+            stop.set()
+            return {}
+
+        def close(self):
+            pass
+
+    def fake_sync_data(_client, data_dir, *, manifest, verify_local=True, **_kwargs):
+        sync_calls.append(verify_local)
+        (data_dir / "worker" / "sync_state.json").write_text(
+            json.dumps({"revision": manifest["revision"], "files": {}}), encoding="utf-8",
+        )
+        return {"downloaded": 1}
+
+    monkeypatch.setattr(worker_runtime, "time", fake_time)
+    monkeypatch.setattr(worker_runtime, "_STOP", stop)
+    monkeypatch.setattr(worker_runtime, "POLL_SECONDS", 0.01)
+    monkeypatch.setattr(worker_runtime, "WorkerCloudClient", FakeClient)
+    monkeypatch.setattr(worker_runtime, "_register_if_needed", lambda *a, **k: None)
+    monkeypatch.setattr(worker_runtime, "_sync_with_heartbeat", fake_sync_data)
+    monkeypatch.setattr(worker_runtime, "_sync_definitions_with_heartbeat", lambda *a, **k: {})
+    monkeypatch.setattr(
+        worker_runtime, "_post_heartbeat",
+        lambda *a, **k: {
+            "status": "enabled", "protocol_ok": True,
+            "current_manifest_revision": cloud["revision"],
+        },
+    )
+    monkeypatch.setattr(worker_runtime, "settings", worker_runtime.settings)
+    monkeypatch.setattr(worker_runtime.settings, "data_dir", root)
+
+    worker_runtime._worker_loop(root)
+
+    assert [p["data_revision"] for p in claim_payloads] == ["rev1", "rev1", "rev2"]
+    assert data_manifest_gets == 1
+    assert sync_calls == [True]
+

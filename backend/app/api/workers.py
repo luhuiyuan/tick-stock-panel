@@ -251,8 +251,22 @@ def worker_claim_task(request: Request, body: dict[str, Any] | None = None) -> d
     store.expire_worker_leases()
     from app.services.remote_jobs import build_claim_task, finalize_remote_job
 
+    body = body or {}
+    reported_revision = body.get("data_revision")
+    if not isinstance(reported_revision, str) or not reported_revision:
+        reported_revision = None
+    current_revision = current_manifest_revision() if reported_revision else None
     while True:
-        job = store.claim_worker_task(node_id=node["id"], lock_seconds=90)
+        job = store.claim_worker_task(
+            node_id=node["id"], lock_seconds=90,
+            expected_data_revision=reported_revision,
+            current_data_revision=current_revision,
+        )
+        if job is not None and job.get("_needs_sync"):
+            return {
+                "needs_sync": True,
+                "current_manifest_revision": job.get("current_data_revision") or current_revision or "",
+            }
         if job is None:
             return {}
         try:

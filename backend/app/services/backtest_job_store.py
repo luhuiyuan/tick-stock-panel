@@ -1622,8 +1622,17 @@ class BacktestJobStore:
             conn.commit()
         return count
 
-    def claim_worker_task(self, *, node_id: str, lock_seconds: int = 90) -> dict[str, Any] | None:
-        """领取一条可远程执行的任务（所有任务类型均可派发）。"""
+    def claim_worker_task(
+        self, *, node_id: str, lock_seconds: int = 90,
+        expected_data_revision: str | None = None,
+        current_data_revision: str | None = None,
+    ) -> dict[str, Any] | None:
+        """领取一条可远程执行的任务（所有任务类型均可派发）。
+
+        expected_data_revision/current_data_revision 同时提供时，仅当存在可领取
+        的 queued 任务且 worker 数据版本过期才返回 {"_needs_sync": True, ...}，
+        让 worker 先同步再重新领取；没有任务时直接返回 None，不触发空闲同步。
+        """
         at = now()
         lease_until = (datetime.now(UTC) + timedelta(seconds=lock_seconds)).isoformat()
         with self.connection() as conn:
@@ -1646,6 +1655,13 @@ class BacktestJobStore:
             if row is None:
                 conn.rollback()
                 return None
+            if (
+                expected_data_revision
+                and current_data_revision
+                and expected_data_revision != current_data_revision
+            ):
+                conn.rollback()
+                return {"_needs_sync": True, "current_data_revision": current_data_revision}
             job = self._row_to_dict(row)
             cur = conn.execute(
                 "UPDATE jobs SET state='running', started_at=?, worker_id=?, "

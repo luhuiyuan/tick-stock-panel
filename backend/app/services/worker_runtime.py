@@ -36,7 +36,10 @@ WORKER_PROTOCOL_VERSION = "1"
 HEARTBEAT_SECONDS = 10
 LOCK_SECONDS = 90
 POLL_SECONDS = 3
-DATA_MANIFEST_CHECK_SECONDS = 30.0
+# 空闲时最多每 180 秒合并同步一次今日分区；任务领取前由 claim 网关强制校验新鲜度。
+DATA_MANIFEST_CHECK_SECONDS = 180.0
+# 本地文件截断/删除审计周期；使用 os.scandir 目录项缓存，避免逐文件 Path.stat。
+DATA_LOCAL_AUDIT_SECONDS = 300.0
 _STOP = threading.Event()
 _THREAD: threading.Thread | None = None
 _STATUS_LOCK = threading.Lock()
@@ -347,6 +350,7 @@ def _summarize_progress(payload: Any) -> dict[str, Any]:
 def _sync_with_heartbeat(
     client: WorkerCloudClient, data_dir: Path, *,
     cloud_url: str, token: str, sharecode: str, manifest: dict[str, Any],
+    verify_local: bool = True,
 ) -> dict[str, Any]:
     progress_lock = threading.Lock()
     progress: dict[str, Any] = {
@@ -377,6 +381,7 @@ def _sync_with_heartbeat(
         return sync_worker_data(
             cloud_url=cloud_url, token=token, data_dir=data_dir,
             manifest=manifest, sharecode=sharecode, progress_cb=progress_cb,
+            verify_local=verify_local,
         )
     finally:
         stop_hb.set()
@@ -755,8 +760,8 @@ def _worker_loop(data_dir: Path) -> None:
     node = get_local_node(data_dir)
     token = _read_json(_credentials_path(data_dir)).get("token")
     client = WorkerCloudClient(cloud_url, token, sharecode)
-    last_manifest_check = 0.0
-    first_sync = True
+    last_idle_sync = 0.0
+    last_local_audit = time.time()
     _cleanup_sync_temps(data_dir)
     _set_status(
         data_dir, current_job_id=None, current_job_state=None, state="starting", last_error=None,
@@ -787,11 +792,17 @@ def _worker_loop(data_dir: Path) -> None:
                     _STOP.wait(POLL_SECONDS)
                     continue
                 _set_status(data_dir, connected=True, state="idle", last_error=None)
-                if time.time() - last_manifest_check >= DATA_MANIFEST_CHECK_SECONDS:
-                    last_manifest_check = time.time()
+                now = time.time()
+                local_rev = local_data_revision(data_dir)
+                cloud_rev = str(hb.get("current_manifest_revision") or "")
+                stale = bool(cloud_rev and cloud_rev != local_rev)
+                idle_sync_due = stale and (now - last_idle_sync >= DATA_MANIFEST_CHECK_SECONDS)
+                audit_due = now - last_local_audit >= DATA_LOCAL_AUDIT_SECONDS
+                if local_rev is None or idle_sync_due or audit_due:
                     manifest_resp = client.get("/api/workers/data/manifest")
-                    cloud_rev = manifest_resp.get("revision")
-                    if cloud_rev and (cloud_rev != local_data_revision(data_dir) or first_sync):
+                    manifest_rev = str(manifest_resp.get("revision") or "")
+                    manifest_changed = bool(manifest_rev and manifest_rev != local_rev)
+                    if local_rev is None or manifest_changed:
                         _set_status(
                             data_dir, state="syncing", activity="syncing_data",
                             activity_progress={
@@ -803,10 +814,11 @@ def _worker_loop(data_dir: Path) -> None:
                             _sync_with_heartbeat(
                                 client, data_dir, cloud_url=cloud_url, token=token,
                                 sharecode=sharecode, manifest=manifest_resp,
+                                verify_local=audit_due,
                             )
-                            first_sync = False
-                            # 从同步完成时刻重新计时，避免下一轮 3 秒后立刻再次拉 manifest。
-                            last_manifest_check = time.time()
+                            last_idle_sync = time.time()
+                            if audit_due:
+                                last_local_audit = time.time()
                             _set_status(data_dir, activity="idle", activity_progress={})
                         except Exception as exc:  # noqa: BLE001
                             _set_status(
@@ -815,6 +827,19 @@ def _worker_loop(data_dir: Path) -> None:
                             )
                             _STOP.wait(POLL_SECONDS)
                             continue
+                    else:
+                        last_idle_sync = time.time()
+                        if audit_due:
+                            # 云端 revision 未变，仅做本地完整性审计；无缺失时保持 idle 不闪烁。
+                            try:
+                                sync_worker_data(
+                                    cloud_url=cloud_url, token=token, data_dir=data_dir,
+                                    manifest=manifest_resp, sharecode=sharecode,
+                                    verify_local=True,
+                                )
+                                last_local_audit = time.time()
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning("worker local data audit failed: %s", exc)
                 if _STOP.is_set():
                     break
                 # 任务依赖本机策略/信号/因子定义: 每次领取前先查 manifest；
@@ -833,7 +858,37 @@ def _worker_loop(data_dir: Path) -> None:
                     )
                     _STOP.wait(POLL_SECONDS)
                     continue
-                job = client.post("/api/workers/tasks/claim", {})
+                job = client.post(
+                    "/api/workers/tasks/claim",
+                    {"data_revision": local_data_revision(data_dir) or ""},
+                )
+                if job and job.get("needs_sync"):
+                    # 有任务待领取但本地数据版本落后：先同步到云端当前版本再重试领取，
+                    # 空闲时不会因为云端 revision 变化而反复进入 syncing_data。
+                    manifest_resp = client.get("/api/workers/data/manifest")
+                    _set_status(
+                        data_dir, state="syncing", activity="syncing_data",
+                        activity_progress={
+                            "phase": "syncing_data", "current": 0, "total": 0,
+                            "percent": 0.0, "detail": "准备同步数据",
+                        },
+                    )
+                    try:
+                        _sync_with_heartbeat(
+                            client, data_dir, cloud_url=cloud_url, token=token,
+                            sharecode=sharecode, manifest=manifest_resp,
+                            verify_local=True,
+                        )
+                        last_idle_sync = time.time()
+                        last_local_audit = time.time()
+                        _set_status(data_dir, activity="idle", activity_progress={})
+                    except Exception as exc:  # noqa: BLE001
+                        _set_status(
+                            data_dir, state="sync_failed", last_error=str(exc),
+                            activity="error", activity_progress={"phase": "error", "detail": str(exc)[:300]},
+                        )
+                        _STOP.wait(POLL_SECONDS)
+                    continue
                 if job and job.get("id"):
                     _run_claimed_job(client, data_dir, job, token)
                 else:
