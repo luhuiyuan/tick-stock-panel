@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import stat
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
@@ -22,6 +24,11 @@ from app.services.worker_data_sync import WorkerSyncError, build_worker_url
 logger = logging.getLogger(__name__)
 
 DEFINITION_CATEGORIES = config_backup.WORKER_DEFINITION_CATEGORIES
+
+# fast-match 的全量本地校验按 TTL 缓存；目录 mtime/状态文件变化和 revision 变化会立即失效。
+LOCAL_MATCH_TTL_SECONDS = 15.0
+_MATCH_CACHE: dict[str, dict[str, Any]] = {}
+_MATCH_CACHE_LOCK = threading.Lock()
 
 _ALLOWED_DIRS: dict[tuple[str, str], str] = {
     ("strategies", "custom"): ".py",
@@ -63,11 +70,13 @@ def _resolve_target(root: Path, rel: str) -> Path:
 
 
 def _local_size_matches(root: Path, rel: str, size: int) -> bool:
+    """相对路径已由 _validate_rel 校验，直接基于已解析 root 拼路径后单次 stat。"""
+    _validate_rel(rel)
     try:
-        target = _resolve_target(root, rel)
-        return target.is_file() and target.stat().st_size == size
+        st = (root / rel).stat()
     except OSError:
         return False
+    return stat.S_ISREG(st.st_mode) and st.st_size == size
 
 
 def build_definition_manifest(data_dir: Path | str | None = None) -> dict[str, Any]:
@@ -111,20 +120,76 @@ def _manifest_entries(manifest: dict[str, Any]) -> list[tuple[str, int, str]]:
     return entries
 
 
+def _file_signature(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _definition_dirs_signature(root: Path) -> tuple[Any, ...]:
+    """目录级变化（新增/删除文件）无需等 TTL，立即触发全量校验。"""
+    return tuple(
+        (top, sub, _file_signature(root / top / sub))
+        for top, sub in sorted(_ALLOWED_DIRS)
+    )
+
+
+def invalidate_definition_match_cache(root: Path | str | None = None) -> None:
+    """定义落盘后主动失效 fast-match 缓存；不传 root 时清空全部。"""
+    with _MATCH_CACHE_LOCK:
+        if root is None:
+            _MATCH_CACHE.clear()
+            return
+        _MATCH_CACHE.pop(str(Path(root).resolve()), None)
+
+
 def _manifest_matches_local(root: Path, revision: str, entries: list[tuple[str, int, str]]) -> bool:
+    root = Path(root).resolve()
+    cache_key = str(root)
+    state_sig = _file_signature(_state_path(root))
+    dirs_sig = _definition_dirs_signature(root)
+    now = time.monotonic()
+    with _MATCH_CACHE_LOCK:
+        cached = _MATCH_CACHE.get(cache_key)
+        if (
+            cached is not None
+            and cached["revision"] == revision
+            and cached["state_sig"] == state_sig
+            and cached["dirs_sig"] == dirs_sig
+            and now - float(cached["checked_at"]) < LOCAL_MATCH_TTL_SECONDS
+        ):
+            return bool(cached["matched"])
+
     state = _load_state(root)
     state_files = state.get("files") if isinstance(state.get("files"), dict) else {}
-    return (
+    matched = (
         state.get("revision") == revision
         and len(state_files) == len(entries)
-        and all(
-            isinstance(state_files.get(rel), dict)
-            and state_files[rel].get("size") == size
-            and state_files[rel].get("sha256") == sha
-            and _local_size_matches(root, rel, size)
-            for rel, size, sha in entries
-        )
     )
+    if matched:
+        for rel, size, sha in entries:
+            state_entry = state_files.get(rel)
+            if (
+                not isinstance(state_entry, dict)
+                or state_entry.get("size") != size
+                or state_entry.get("sha256") != sha
+                or not _local_size_matches(root, rel, size)
+            ):
+                matched = False
+                break
+    with _MATCH_CACHE_LOCK:
+        if len(_MATCH_CACHE) >= 32 and cache_key not in _MATCH_CACHE:
+            _MATCH_CACHE.clear()
+        _MATCH_CACHE[cache_key] = {
+            "revision": revision,
+            "state_sig": state_sig,
+            "dirs_sig": dirs_sig,
+            "checked_at": now,
+            "matched": matched,
+        }
+    return matched
 
 
 def sync_worker_definitions(
@@ -242,6 +307,7 @@ def sync_worker_definitions(
             "files": {rel: {"size": size, "sha256": sha} for rel, size, sha in entries},
             "updated_at": time.time(),
         }, ensure_ascii=False), mode=0o600)
+        invalidate_definition_match_cache(root)
         emit_progress(total, total, 100.0, "策略定义同步完成")
         logger.info(
             "worker definitions synced: revision=%s files=%d removed=%d",

@@ -648,6 +648,24 @@ def test_worker_definitions_auto_sync(client, tmp_path, monkeypatch):
     assert second["downloaded"] == 0 and second["removed"] == 0
     assert second_progress == []
 
+    # 本机定义被改小/删除时，TTL 到期后仍能识别并重新同步（不能取消本地变更检测）
+    from app.services import worker_definition_sync
+
+    monkeypatch.setattr(worker_definition_sync, "LOCAL_MATCH_TTL_SECONDS", 0.0)
+    original_strategy = worker_strat.read_text(encoding="utf-8")
+    worker_strat.write_text("x", encoding="utf-8")
+    repaired = sync_worker_definitions(
+        cloud_url="http://testserver", token=token, data_dir=worker_data,
+    )
+    assert repaired["downloaded"] == 2
+    assert worker_strat.read_text(encoding="utf-8") == original_strategy
+    worker_strat.unlink()
+    restored = sync_worker_definitions(
+        cloud_url="http://testserver", token=token, data_dir=worker_data,
+    )
+    assert restored["downloaded"] == 2
+    assert worker_strat.read_text(encoding="utf-8") == original_strategy
+
     # 云端修改策略并删除信号；worker 本地多出的定义也会被移除
     strat.write_text(
         'META = {"id": "custom_demo", "name": "demo2", "description": "", "tags": []}\n\n'
@@ -1028,6 +1046,82 @@ def test_definition_sync_fast_match_does_not_download_archive_or_emit_progress(
     assert events == []
 
 
+def _write_ready_definition_state(root):
+    from app.services.worker_definition_sync import build_definition_manifest
+
+    manifest = build_definition_manifest(root)
+    state = root / "worker" / "definitions_state.json"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({
+        "revision": manifest["revision"],
+        "files": {item["path"]: {"size": item["size"], "sha256": item["sha256"]}
+                  for item in manifest["files"]},
+    }), encoding="utf-8")
+    return manifest
+
+
+def test_definition_fast_match_caches_full_local_scan(tmp_path, monkeypatch):
+    from app.services import worker_definition_sync
+
+    root = tmp_path / "worker-data"
+    files = root / "strategies" / "custom"
+    files.mkdir(parents=True)
+    for i in range(25):
+        (files / f"demo_{i}.py").write_text(f"# demo {i}\n", encoding="utf-8")
+    manifest = _write_ready_definition_state(root)
+    worker_definition_sync.invalidate_definition_match_cache(root)
+    entries = worker_definition_sync._manifest_entries(manifest)
+    calls: list[str] = []
+    original = worker_definition_sync._local_size_matches
+
+    def counting(root_arg, rel, size):
+        calls.append(rel)
+        return original(root_arg, rel, size)
+
+    monkeypatch.setattr(worker_definition_sync, "_local_size_matches", counting)
+    monkeypatch.setattr(
+        worker_definition_sync, "_resolve_target",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("fast-match 不应逐条 resolve")),
+    )
+    for _ in range(4):
+        assert worker_definition_sync._manifest_matches_local(
+            root, manifest["revision"], entries,
+        )
+    assert len(calls) == 25
+
+
+def test_definition_fast_match_detects_local_delete_immediately_and_truncate_after_ttl(
+    tmp_path, monkeypatch,
+):
+    from app.services import worker_definition_sync
+
+    root = tmp_path / "worker-data-delete"
+    files = root / "strategies" / "custom"
+    files.mkdir(parents=True)
+    target = files / "demo.py"
+    target.write_text("# demo content\n", encoding="utf-8")
+    manifest = _write_ready_definition_state(root)
+    entries = worker_definition_sync._manifest_entries(manifest)
+    worker_definition_sync.invalidate_definition_match_cache(root)
+    assert worker_definition_sync._manifest_matches_local(root, manifest["revision"], entries)
+    target.unlink()
+    # 目录 mtime 变化，删除无需等 TTL 即可识别。
+    assert not worker_definition_sync._manifest_matches_local(root, manifest["revision"], entries)
+
+    root2 = tmp_path / "worker-data-truncate"
+    files2 = root2 / "strategies" / "custom"
+    files2.mkdir(parents=True)
+    target2 = files2 / "demo.py"
+    target2.write_text("# demo content\n", encoding="utf-8")
+    manifest2 = _write_ready_definition_state(root2)
+    entries2 = worker_definition_sync._manifest_entries(manifest2)
+    worker_definition_sync.invalidate_definition_match_cache(root2)
+    assert worker_definition_sync._manifest_matches_local(root2, manifest2["revision"], entries2)
+    target2.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(worker_definition_sync, "LOCAL_MATCH_TTL_SECONDS", 0.0)
+    assert not worker_definition_sync._manifest_matches_local(root2, manifest2["revision"], entries2)
+
+
 def test_worker_loop_unchanged_definitions_stay_idle_and_keep_claiming(tmp_path, monkeypatch):
     import threading
 
@@ -1055,6 +1149,19 @@ def test_worker_loop_unchanged_definitions_stay_idle_and_keep_claiming(tmp_path,
         "files": {item["path"]: {"size": item["size"], "sha256": item["sha256"]}
                   for item in manifest["files"]},
     }), encoding="utf-8")
+
+    from app.services import worker_definition_sync
+
+    local_scan_calls: list[str] = []
+    original_local_size_matches = worker_definition_sync._local_size_matches
+
+    def counting_local_size_matches(root_arg, rel, size):
+        local_scan_calls.append(rel)
+        return original_local_size_matches(root_arg, rel, size)
+
+    monkeypatch.setattr(
+        worker_definition_sync, "_local_size_matches", counting_local_size_matches,
+    )
 
     stop = threading.Event()
     claims: list[dict] = []
@@ -1131,6 +1238,8 @@ def test_worker_loop_unchanged_definitions_stay_idle_and_keep_claiming(tmp_path,
     assert len(claims) == 2
     assert definition_manifest_gets == 2
     assert archive_gets == 0
+    # 首轮全量校验 1 个文件，第二轮 revision 未变命中缓存，不再逐文件 stat。
+    assert len(local_scan_calls) == 1
     syncing_defs = [
         update for update in status_updates
         if update.get("activity") == "syncing_definitions"
