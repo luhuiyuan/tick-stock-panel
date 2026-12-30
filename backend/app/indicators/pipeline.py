@@ -1164,14 +1164,27 @@ def compute_limit_signals(
         _pre, post = _split_custom_exprs_by_limit_deps(_get_custom_signal_exprs())
         if post:
             selected = {k: v for k, v in post.items() if needed is None or k in needed}
-            from app.strategy.strict_signal_data import EVENT_FIELDS
-            deps = custom_signals.expression_dependencies(selected)
-            if any(fields & EVENT_FIELDS for fields in deps.values()):
-                from app.services.strict_daily_context import attach_limit_facts
-                from app.services.trading_day import cached_trading_calendar
-                df = attach_limit_facts(df, instruments)
-                df = custom_signals.materialize_factor_columns(
-                    df, selected, needed=needed, trading_dates=cached_trading_calendar())
+            if selected:
+                from app.factors.registry import all_factors
+                from app.strategy.strict_signal_data import EVENT_FIELDS
+
+                deps = custom_signals.expression_dependencies(selected)
+                roots = set().union(*deps.values()) if deps else set()
+                factor_ids = {spec.id for spec in all_factors(include_experimental=True)}
+                needs_strict_facts = any(fields & EVENT_FIELDS for fields in deps.values())
+                needs_factor_columns = bool(roots & factor_ids)
+                if needs_strict_facts or needs_factor_columns:
+                    from app.services.trading_day import cached_trading_calendar
+
+                    trading_dates = None
+                    if needs_strict_facts:
+                        from app.services.strict_daily_context import attach_limit_facts
+
+                        df = attach_limit_facts(df, instruments)
+                        trading_dates = cached_trading_calendar()
+                    df = custom_signals.materialize_factor_columns(
+                        df, selected, needed=needed, trading_dates=trading_dates,
+                    )
             df = custom_signals.inject(df, post, needed=needed)
 
     return df
