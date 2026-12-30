@@ -129,17 +129,29 @@ async function get<T>(url: string, signal: AbortSignal): Promise<T> {
   return response.json() as Promise<T>
 }
 
+type ReadState<T> = { url?: string; data?: T; error?: string; loading: boolean }
 function useRead<T>(url: string, revision = 0) {
-  const [result, setResult] = useState<{ data?: T; error?: string; loading: boolean }>({ loading: true })
+  const [result, setResult] = useState<ReadState<T>>({ loading: true })
   useEffect(() => {
     const controller = new AbortController()
-    setResult({ loading: true })
-    get<T>(url, controller.signal).then(data => setResult({ data, loading: false })).catch((e: Error) => {
-      if (!controller.signal.aborted) setResult({ error: e.message, loading: false })
-    })
+    // 同一地址刷新时保留已有数据：请求期间不卸载列表，避免整页空白和滚动位置丢失。
+    setResult(prev => (prev.url === url && prev.data !== undefined
+      ? { url, data: prev.data, loading: true }
+      : { url, loading: true }))
+    get<T>(url, controller.signal)
+      .then(data => setResult({ url, data, loading: false }))
+      .catch((e: Error) => {
+        if (controller.signal.aborted) return
+        setResult(prev => (prev.url === url && prev.data !== undefined
+          ? { url, data: prev.data, error: e.message, loading: false }
+          : { url, error: e.message, loading: false }))
+      })
     return () => controller.abort()
   }, [url, revision])
-  return result
+  // 就地改写已加载数据（例如初检提交后先把该行状态置为排队中），不触发整表刷新。
+  const mutate = (updater: (data: T) => T) => setResult(prev =>
+    prev.data === undefined ? prev : { ...prev, data: updater(prev.data) })
+  return { ...result, mutate }
 }
 
 function value(row: Row, key: string) {
@@ -444,6 +456,22 @@ export function PerformanceResearch() {
     try { localStorage.setItem(COLUMN_KEY_V2, JSON.stringify(next)) } catch { /* Settings remain usable in this session. */ }
   }
   const [revision, setRevision] = useState(0)
+  const { data, error, loading, mutate } = useRead<Catalog>(API, revision)
+  // 提交初检后先把对应行就地改成排队中，再静默刷新校准；避免整表重载和滚动位置重置。
+  function applyAssess(kind: Kind, outcomes: { object_id: string; job_id?: string; status?: string }[]) {
+    const byId = new Map(outcomes.filter(item => item.job_id || item.status).map(item => [item.object_id, item]))
+    if (byId.size === 0) return
+    mutate(catalog => ({
+      ...catalog,
+      objects: catalog.objects.map(item => {
+        const hit = item.kind === kind ? byId.get(item.id) : undefined
+        if (!hit) return item
+        return { ...item,
+          assessment_status: (hit.status ?? 'queued') as Row['assessment_status'],
+          assessment_job_id: hit.job_id ?? item.assessment_job_id }
+      }),
+    }))
+  }
   const [researchDetail, setResearchDetail] = useState<{ id: string; name: string } | null>(null)
   const [selected, setSelected] = useState<string[]>([])
   const [scanMessage, setScanMessage] = useState('')
@@ -458,6 +486,7 @@ export function PerformanceResearch() {
       const result = await response.json()
       if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : '初检提交失败')
       setAssessMessage(result.reused ? `${row.name} 已有初检任务在进行中。` : `已提交 ${row.name} 的初检任务，可在回测任务池查看进度。`)
+      applyAssess(row.kind, [{ object_id: row.id, job_id: result.job_id, status: result.status }])
       setRevision(n => n + 1)
     } catch (error) {
       setAssessMessage(error instanceof Error ? error.message : '初检提交失败')
@@ -484,6 +513,7 @@ export function PerformanceResearch() {
         parts.push(`跳过 ${result.failed} 个${reason ? `（${reason}）` : ''}`)
       }
       setAssessMessage(`${parts.join('，')}，可在回测任务池查看进度。`)
+      applyAssess(tab, result.results ?? [])
       setRevision(n => n + 1)
     } catch (error) {
       setAssessMessage(error instanceof Error ? error.message : '批量初检提交失败')
@@ -508,7 +538,6 @@ export function PerformanceResearch() {
       setBusy(false)
     }
   }
-  const { data, error, loading } = useRead<Catalog>(API, revision)
   const [baselineMessage, setBaselineMessage] = useState('')
   const [baselineBusy, setBaselineBusy] = useState(false)
   async function saveBaseline(form: HTMLFormElement) {
@@ -628,13 +657,14 @@ export function PerformanceResearch() {
         </details>}
         {tab !== 'candidate' && <button type="button" className={button} disabled={loading || busy || rows.length === 0}
           onClick={() => void assessBatch()}>批量初检（{rows.length}）</button>}
-        <button type="button" className={button} disabled={loading || busy} onClick={() => { adjust({ page: 1 }); setSelected([]); setRevision(n => n + 1) }}><RefreshCw size={14} />刷新</button>
+        <button type="button" className={button} disabled={loading || busy} onClick={() => { adjust({ page: 1 }); setSelected([]); setRevision(n => n + 1) }}><RefreshCw size={14} className={loading && data ? 'animate-spin' : undefined} />刷新</button>
       </div>
     </div>
     {tab !== 'candidate' && (assessMessage || (tab === 'signal' && scanMessage)) && <p className="shrink-0 px-4 py-2 text-sm sm:px-5" role="status">{assessMessage || scanMessage}</p>}
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {loading && <p className="py-12 text-center text-sm text-muted" role="status">正在读取回测表现…</p>}
-      {error && <p className="py-12 text-center text-sm text-danger" role="alert">{error}</p>}
+      {loading && !data && <p className="py-12 text-center text-sm text-muted" role="status">正在读取回测表现…</p>}
+      {error && !data && <p className="py-12 text-center text-sm text-danger" role="alert">{error}</p>}
+      {error && data && <p className="shrink-0 border-b border-border/60 px-4 py-2 text-xs text-danger sm:px-5" role="alert">{error}</p>}
       {data && <>
         {data.baseline_gap && <p className="shrink-0 border-b border-border/60 px-4 py-2 text-xs leading-relaxed text-muted sm:px-5">{data.baseline_gap}</p>}
         {data.baseline?.start && <p className="shrink-0 border-b border-border/60 px-4 py-1.5 text-xs text-muted sm:px-5">
