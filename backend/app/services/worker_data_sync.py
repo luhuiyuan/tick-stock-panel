@@ -10,10 +10,11 @@ import hashlib
 import json
 import logging
 import os
+import stat
 import threading
 import time
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
@@ -253,6 +254,16 @@ def _safe_local_path(root: Path, rel: str) -> Path:
     return target
 
 
+def _manifest_local_path(root: Path, rel: str) -> Path:
+    """清单内 parquet 相对路径校验后直接拼到已解析 root，避免逐条 Path.resolve。"""
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or rel.startswith("\\") or ".." in Path(rel).parts:
+        raise WorkerSyncError("非法同步路径")
+    first = PurePosixPath(rel).parts[0] if PurePosixPath(rel).parts else ""
+    if first not in SYNC_TABLE_ROOTS:
+        raise WorkerSyncError("非法同步路径")
+    return root / rel
+
+
 def _load_sync_state(data_dir: Path) -> dict[str, Any]:
     try:
         raw = json.loads(_sync_state_path(data_dir).read_text(encoding="utf-8"))
@@ -299,7 +310,46 @@ def sync_worker_data(
                 if not isinstance(rel, str):
                     continue
                 entries.append((rel, int(entry.get("size") or 0), str(entry.get("sha256") or "")))
-        total = len(entries)
+        total_entries = len(entries)
+        state_matches_manifest = (
+            state.get("revision") == revision
+            and isinstance(state_files, dict)
+            and len(state_files) == total_entries
+            and all(
+                isinstance(state_files.get(rel), dict)
+                and state_files[rel].get("size") == size
+                and state_files[rel].get("sha256") == sha
+                for rel, size, sha in entries
+            )
+        )
+
+        # 先按清单与本地 state 做差分：仅校验本地文件 stat（单次、无 resolve），
+        # 真正需要下载的条目进入 pending；未变化条目不会刷进度条。
+        pending: list[tuple[str, int, str]] = []
+        skipped = 0
+        for rel, size, sha in entries:
+            target = _manifest_local_path(root, rel)
+            cached = state_files.get(rel) if isinstance(state_files.get(rel), dict) else None
+            try:
+                st = target.stat()
+                local_size = st.st_size if stat.S_ISREG(st.st_mode) else -1
+            except OSError:
+                local_size = -1
+            if local_size == size:
+                if cached and cached.get("sha256") == sha and cached.get("size") == size:
+                    new_files[rel] = {"size": size, "sha256": sha}
+                    skipped += 1
+                    continue
+                try:
+                    if _sha256_file(target) == sha:
+                        new_files[rel] = {"size": size, "sha256": sha}
+                        skipped += 1
+                        continue
+                except OSError:
+                    pass
+            pending.append((rel, size, sha))
+
+        total = len(pending) if pending else total_entries
         processed = 0
 
         def report(detail: str) -> None:
@@ -316,40 +366,20 @@ def sync_worker_data(
             except Exception:  # progress must never break sync
                 logger.debug("worker sync progress callback failed", exc_info=True)
 
-        if (
-            state.get("revision") == revision
-            and isinstance(state_files, dict)
-            and len(state_files) == total
-            and all(
-                isinstance(state_files.get(rel), dict)
-                and state_files[rel].get("size") == size
-                and state_files[rel].get("sha256") == sha
-                for rel, size, sha in entries
-            )
-        ):
+        if not pending:
+            if not state_matches_manifest:
+                _save_sync_state(root, {"revision": revision, "files": new_files, "updated_at": time.time()})
             processed = total
             report("数据已是最新，跳过同步")
-            return {"revision": revision, "downloaded": 0, "skipped": total, "files": total}
+            return {
+                "revision": revision, "downloaded": 0, "skipped": skipped, "files": len(new_files),
+                "changed": 0,
+            }
 
         report("准备同步数据")
         downloaded = 0
-        skipped = 0
-        for rel, size, sha in entries:
+        for rel, size, sha in pending:
             target = _safe_local_path(root, rel)
-            cached = state_files.get(rel) if isinstance(state_files.get(rel), dict) else None
-            if target.is_file() and target.stat().st_size == size:
-                if cached and cached.get("sha256") == sha and cached.get("size") == size:
-                    new_files[rel] = {"size": size, "sha256": sha}
-                    skipped += 1
-                    processed += 1
-                    report(rel)
-                    continue
-                if _sha256_file(target) == sha:
-                    new_files[rel] = {"size": size, "sha256": sha}
-                    skipped += 1
-                    processed += 1
-                    report(rel)
-                    continue
             encoded = quote(rel, safe="/")
             tmp = target.with_suffix(target.suffix + ".worker-tmp")
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -373,7 +403,10 @@ def sync_worker_data(
                 tmp.unlink(missing_ok=True)
         _save_sync_state(root, {"revision": revision, "files": new_files, "updated_at": time.time()})
         report("同步数据完成")
-        return {"revision": revision, "downloaded": downloaded, "skipped": skipped, "files": len(new_files)}
+        return {
+            "revision": revision, "downloaded": downloaded, "skipped": skipped,
+            "files": len(new_files), "changed": downloaded,
+        }
     finally:
         client.close()
 

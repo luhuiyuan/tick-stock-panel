@@ -36,6 +36,7 @@ WORKER_PROTOCOL_VERSION = "1"
 HEARTBEAT_SECONDS = 10
 LOCK_SECONDS = 90
 POLL_SECONDS = 3
+DATA_MANIFEST_CHECK_SECONDS = 30.0
 _STOP = threading.Event()
 _THREAD: threading.Thread | None = None
 _STATUS_LOCK = threading.Lock()
@@ -786,7 +787,7 @@ def _worker_loop(data_dir: Path) -> None:
                     _STOP.wait(POLL_SECONDS)
                     continue
                 _set_status(data_dir, connected=True, state="idle", last_error=None)
-                if time.time() - last_manifest_check >= 30.0:
+                if time.time() - last_manifest_check >= DATA_MANIFEST_CHECK_SECONDS:
                     last_manifest_check = time.time()
                     manifest_resp = client.get("/api/workers/data/manifest")
                     cloud_rev = manifest_resp.get("revision")
@@ -804,7 +805,8 @@ def _worker_loop(data_dir: Path) -> None:
                                 sharecode=sharecode, manifest=manifest_resp,
                             )
                             first_sync = False
-                            last_manifest_check = 0.0
+                            # 从同步完成时刻重新计时，避免下一轮 3 秒后立刻再次拉 manifest。
+                            last_manifest_check = time.time()
                             _set_status(data_dir, activity="idle", activity_progress={})
                         except Exception as exc:  # noqa: BLE001
                             _set_status(

@@ -707,6 +707,166 @@ def test_worker_sync_fast_path_skips_when_revision_and_files_match(tmp_path, mon
     assert result["skipped"] == 1 and result["files"] == 1
 
 
+def test_worker_data_sync_only_downloads_changed_entries_and_reports_them(tmp_path, monkeypatch):
+    import contextlib
+    import copy
+    import hashlib
+    from datetime import date, timedelta
+
+    import httpx
+    from urllib.parse import unquote
+
+    from app.services import worker_data_sync
+
+    root = tmp_path / "data"
+    cloud_bytes = {}
+    start = date(2024, 1, 1)
+    for i in range(40):
+        rel = f"kline_daily/date={(start + timedelta(days=i)).isoformat()}/part.parquet"
+        payload = f"old-{i}".encode()
+        target = root / rel
+        target.parent.mkdir(parents=True)
+        target.write_bytes(payload)
+        cloud_bytes[rel] = payload
+    manifest = worker_data_sync.build_manifest(root)
+    state_files = {
+        entry["path"]: {"size": entry["size"], "sha256": entry["sha256"]}
+        for table in manifest["tables"].values()
+        for entry in table["files"]
+    }
+    worker_data_sync.write_sync_state(root, revision=manifest["revision"], files=state_files)
+
+    changed_rel = "kline_daily/date=2024-01-07/part.parquet"
+    changed_bytes = b"new-cloud-partition"
+    cloud_bytes[changed_rel] = changed_bytes
+    cloud_manifest = copy.deepcopy(manifest)
+    for table in cloud_manifest["tables"].values():
+        for entry in table["files"]:
+            if entry["path"] == changed_rel:
+                entry["size"] = len(changed_bytes)
+                entry["sha256"] = hashlib.sha256(changed_bytes).hexdigest()
+    cloud_manifest["revision"] = worker_data_sync._compute_revision(cloud_manifest["tables"])
+
+    streamed = []
+
+    class FakeResp:
+        def __init__(self, payload):
+            self.content = payload
+
+        def raise_for_status(self):
+            pass
+
+        def iter_bytes(self, chunk_size=1024):
+            yield self.content
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        @contextlib.contextmanager
+        def stream(self, method, url, headers=None, **kwargs):
+            rel = unquote(url.split("/api/workers/data/files/", 1)[1])
+            streamed.append(rel)
+            yield FakeResp(cloud_bytes[rel])
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    safe_calls = []
+    original_safe_path = worker_data_sync._safe_local_path
+
+    def counting_safe_path(root_arg, rel):
+        safe_calls.append(rel)
+        return original_safe_path(root_arg, rel)
+
+    monkeypatch.setattr(worker_data_sync, "_safe_local_path", counting_safe_path)
+    progress = []
+    result = worker_data_sync.sync_worker_data(
+        cloud_url="http://unused", token="tok", data_dir=root,
+        manifest=cloud_manifest, progress_cb=progress.append,
+    )
+    assert result["downloaded"] == 1
+    assert result["skipped"] == 39
+    assert result["files"] == 40
+    assert streamed == [changed_rel]
+    # 只有真正需要下载的条目才走带 resolve 的 _safe_local_path。
+    assert safe_calls == [changed_rel]
+    assert (root / changed_rel).read_bytes() == changed_bytes
+    # 进度只围绕本次实际待处理的 1 个文件，不再从 1/40 扫到 40/40。
+    assert progress[0]["total"] == 1
+    assert progress[-1]["total"] == 1 and progress[-1]["percent"] == 100.0
+
+
+def test_worker_data_sync_detects_local_truncated_and_deleted_files(tmp_path, monkeypatch):
+    import contextlib
+
+    import httpx
+    from urllib.parse import unquote
+
+    from app.services import worker_data_sync
+
+    root = tmp_path / "data"
+    paths = [
+        "kline_daily/date=2024-01-02/part.parquet",
+        "kline_daily/date=2024-01-03/part.parquet",
+        "kline_daily/date=2024-01-04/part.parquet",
+    ]
+    cloud_bytes = {}
+    for idx, rel in enumerate(paths):
+        payload = f"cloud-{idx}-payload".encode()
+        cloud_bytes[rel] = payload
+        target = root / rel
+        target.parent.mkdir(parents=True)
+        target.write_bytes(payload)
+    manifest = worker_data_sync.build_manifest(root)
+    state_files = {
+        entry["path"]: {"size": entry["size"], "sha256": entry["sha256"]}
+        for table in manifest["tables"].values()
+        for entry in table["files"]
+    }
+    worker_data_sync.write_sync_state(root, revision=manifest["revision"], files=state_files)
+
+    # revision 未变，但本地一个文件被截断、一个文件被删除。
+    (root / paths[0]).write_bytes(b"x")
+    (root / paths[1]).unlink()
+
+    streamed = []
+
+    class FakeResp:
+        def __init__(self, payload):
+            self.content = payload
+
+        def raise_for_status(self):
+            pass
+
+        def iter_bytes(self, chunk_size=1024):
+            yield self.content
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        @contextlib.contextmanager
+        def stream(self, method, url, headers=None, **kwargs):
+            rel = unquote(url.split("/api/workers/data/files/", 1)[1])
+            streamed.append(rel)
+            yield FakeResp(cloud_bytes[rel])
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    result = worker_data_sync.sync_worker_data(
+        cloud_url="http://unused", token="tok", data_dir=root, manifest=manifest,
+    )
+    assert result["downloaded"] == 2
+    assert result["skipped"] == 1
+    assert set(streamed) == {paths[0], paths[1]}
+    for rel in paths:
+        assert (root / rel).read_bytes() == cloud_bytes[rel]
+
+
 def test_register_reuses_machine_identity_and_keeps_approval(client):
     body = {
         "name": "desktop", "app_version": "1", "protocol_version": "1",
@@ -1166,7 +1326,9 @@ def test_worker_loop_unchanged_definitions_stay_idle_and_keep_claiming(tmp_path,
     stop = threading.Event()
     claims: list[dict] = []
     definition_manifest_gets = 0
+    data_manifest_gets = 0
     archive_gets = 0
+    data_sync_calls = 0
     status_updates: list[dict] = []
 
     class FakeResp:
@@ -1184,11 +1346,12 @@ def test_worker_loop_unchanged_definitions_stay_idle_and_keep_claiming(tmp_path,
             self.token = None
 
         def get(self, path, headers=None, **kwargs):
-            nonlocal definition_manifest_gets, archive_gets
+            nonlocal definition_manifest_gets, data_manifest_gets, archive_gets
             if path.startswith("https://cloud.example"):
                 path = path[len("https://cloud.example"):].split("?", 1)[0]
             if path.startswith("/api/workers/data/manifest"):
-                return FakeResp({"revision": "data-rev"})
+                data_manifest_gets += 1
+                return {"revision": "data-rev"}
             if path.startswith("/api/workers/definitions/manifest"):
                 definition_manifest_gets += 1
                 return FakeResp(manifest)
@@ -1208,7 +1371,9 @@ def test_worker_loop_unchanged_definitions_stay_idle_and_keep_claiming(tmp_path,
         def close(self):
             pass
 
-    def fake_sync_data(**_kwargs):
+    def fake_sync_data(*_args, **_kwargs):
+        nonlocal data_sync_calls
+        data_sync_calls += 1
         return {"downloaded": 0}
 
     def fake_heartbeat(*_args, **_kwargs):
@@ -1238,6 +1403,9 @@ def test_worker_loop_unchanged_definitions_stay_idle_and_keep_claiming(tmp_path,
     assert len(claims) == 2
     assert definition_manifest_gets == 2
     assert archive_gets == 0
+    # 首轮数据同步完成后不会立刻在下一轮（3 秒后）重复查 manifest / 同步数据。
+    assert data_manifest_gets == 1
+    assert data_sync_calls == 1
     # 首轮全量校验 1 个文件，第二轮 revision 未变命中缓存，不再逐文件 stat。
     assert len(local_scan_calls) == 1
     syncing_defs = [
