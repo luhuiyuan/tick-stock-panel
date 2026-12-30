@@ -42,15 +42,15 @@ def entries(preview, kind, action):
 def test_fresh_install_full_snapshot_and_repeat(project):
     tmp, client = project
     preview = get_preview(client)
-    # 快照含 832 自定义信号 + 502 因子 + 171 策略 = 1505 项；
+    # 快照含 835 自定义信号 + 502 因子 + 196 策略 = 1533 项；
     # 31 个种子信号(含复合及其原子)为 seed 复用。
-    assert len(preview["entries"]) == 1505
+    assert len(preview["entries"]) == 1533
     assert len(entries(preview, "signal", "reuse")) == 31
     missing_signals = entries(preview, "signal", "create")
     missing_factors = entries(preview, "factor", "create")
     missing_strategies = entries(preview, "strategy", "create")
-    assert len(missing_signals) == 801 and len(missing_factors) == 502
-    assert len(missing_strategies) == 171
+    assert len(missing_signals) == 804 and len(missing_factors) == 502
+    assert len(missing_strategies) == 196
     assert not any(e["issues"] for e in preview["entries"])
     assert not list((tmp / "user_data/custom_factors").glob("*.json"))
     seeds = {p: p.read_bytes() for p in (tmp / "user_data/custom_signals").glob("*.json")}
@@ -61,11 +61,11 @@ def test_fresh_install_full_snapshot_and_repeat(project):
     latest = get_preview(client)
     response = apply(client, latest, "signal", *(e["id"] for e in missing_signals))
     assert response.status_code == 200, response.text
-    assert response.json()["imported"] == 801
+    assert response.json()["imported"] == 804
     latest = get_preview(client)
     response = apply(client, latest, "strategy", *(e["id"] for e in missing_strategies))
     assert response.status_code == 200, response.text
-    assert response.json()["imported"] == 171
+    assert response.json()["imported"] == 196
     complete = get_preview(client)
     assert all(e["action"] == "reuse" for e in complete["entries"])
     assert all(p.read_bytes() == payload for p, payload in seeds.items())

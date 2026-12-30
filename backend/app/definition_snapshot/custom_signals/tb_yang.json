@@ -1,0 +1,22 @@
+{
+  "id": "tb_yang",
+  "name": "阳线",
+  "kind": "both",
+  "conditions": [
+    {
+      "left": "close",
+      "op": ">",
+      "right": "open",
+      "leftDays": 0,
+      "rightDays": 0
+    }
+  ],
+  "enabled": true,
+  "timeframe": "daily",
+  "data_contract": null,
+  "min_bars": 0,
+  "column": null,
+  "archived": false,
+  "archived_at": null,
+  "created_at": "2026-12-02T20:35:32"
+}
