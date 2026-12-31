@@ -750,6 +750,53 @@ def _upload_failure(client: WorkerCloudClient, job_id: str, error: str, data_rev
     resp.raise_for_status()
 
 
+def _report_reupload_failure(client: WorkerCloudClient, job_id: str, error: str) -> None:
+    try:
+        client.post(f"/api/workers/tasks/{job_id}/reupload-status", {"ok": False, "error": error[:500]})
+    except Exception:  # noqa: BLE001 — 回报失败不阻断 worker 主循环
+        logger.warning("report reupload status failed for %s", job_id, exc_info=True)
+
+
+def _reupload_local_result(client: WorkerCloudClient, data_dir: Path, job_id: str) -> bool:
+    """把本机保存的结果快照重新上传到云端（人工在任务池点击「重新上传结果」后触发）。"""
+    payload = local_worker_result_bytes(data_dir, job_id)
+    if payload is None:
+        logger.warning("reupload skipped for %s: 本机没有结果快照", job_id)
+        _report_reupload_failure(client, job_id, "本机没有该任务的结果快照")
+        return False
+    body = gzip.compress(payload)
+    try:
+        resp = client.http.post(
+            client.url(f"/api/workers/tasks/{job_id}/result?success=true{_revision_query(local_data_revision(data_dir))}"),
+            content=body,
+            headers={**client.headers(), "Content-Type": "application/gzip"},
+            timeout=httpx_timeout(),
+        )
+    except Exception as exc:  # noqa: BLE001 — 网络/服务暂时不可用，保留请求下一轮心跳重试
+        logger.warning("reupload result %s failed, will retry: %s", job_id, exc)
+        return False
+    if resp.status_code >= 500:
+        logger.warning("reupload result %s got HTTP %s, will retry", job_id, resp.status_code)
+        return False
+    if resp.status_code >= 400:
+        detail = (resp.text or "")[:200]
+        logger.warning("reupload result %s rejected: HTTP %s %s", job_id, resp.status_code, detail)
+        _report_reupload_failure(client, job_id, f"云端拒绝重新上传（HTTP {resp.status_code}）")
+        return False
+    logger.info("reupload result %s succeeded", job_id)
+    return True
+
+
+def _handle_reupload_requests(client: WorkerCloudClient, data_dir: Path, job_ids: Any) -> None:
+    if not isinstance(job_ids, list):
+        return
+    for job_id in job_ids:
+        if _STOP.is_set():
+            return
+        if isinstance(job_id, str) and job_id:
+            _reupload_local_result(client, data_dir, job_id)
+
+
 def _worker_loop(data_dir: Path) -> None:
     cfg = get_runtime_config(data_dir)
     cloud_url = cfg["cloud_url"]
@@ -792,6 +839,14 @@ def _worker_loop(data_dir: Path) -> None:
                     _STOP.wait(POLL_SECONDS)
                     continue
                 _set_status(data_dir, connected=True, state="idle", last_error=None)
+                reupload_jobs = hb.get("reupload_jobs")
+                if isinstance(reupload_jobs, list) and reupload_jobs:
+                    _set_status(
+                        data_dir, activity="reuploading_result",
+                        activity_progress={"phase": "reupload_result", "detail": "重新上传结果"},
+                    )
+                    _handle_reupload_requests(client, data_dir, reupload_jobs)
+                    _set_status(data_dir, state="idle", activity="idle", activity_progress={})
                 now = time.time()
                 local_rev = local_data_revision(data_dir)
                 cloud_rev = str(hb.get("current_manifest_revision") or "")

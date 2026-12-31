@@ -174,9 +174,16 @@ class BacktestJobStore:
                 "worker_data_revision TEXT, "
                 "retry_count INTEGER NOT NULL DEFAULT 0, "
                 "research_window TEXT, "
-                "research_window_revealed INTEGER NOT NULL DEFAULT 0"
+                "research_window_revealed INTEGER NOT NULL DEFAULT 0, "
+                "reupload_requested_at TEXT, "
+                "reupload_error TEXT"
                 ")"
             )
+            job_cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+            if "reupload_requested_at" not in job_cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN reupload_requested_at TEXT")
+            if "reupload_error" not in job_cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN reupload_error TEXT")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_dispatch_state "
                 "ON jobs(dispatch, state, created_at)"
@@ -286,6 +293,7 @@ class BacktestJobStore:
             "created_at", "started_at", "finished_at", "duration_ms",
             "dispatch", "worker_id", "worker_lease_until", "worker_heartbeat_at",
             "worker_data_revision", "retry_count", "research_window", "research_window_revealed",
+            "reupload_requested_at", "reupload_error",
         )
         d = dict(zip(keys, row))
         for field in ("config", "progress", "metrics", "data_revisions", "research_window"):
@@ -1689,9 +1697,56 @@ class BacktestJobStore:
             return None
         if data["state"] == "succeeded":
             return {**data, "_idempotent": True}
+        if data["state"] in ("failed", "interrupted") and data.get("reupload_requested_at"):
+            return {**data, "_reupload": True}
         if data["state"] != "running":
             return None
         return data
+
+    def request_reupload(self, job_id: str) -> dict[str, Any] | None:
+        """标记远程任务需要 worker 重新上传本机保存的结果快照。"""
+        at = now()
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "UPDATE jobs SET reupload_requested_at=coalesce(reupload_requested_at, ?), "
+                "reupload_error=NULL WHERE id=? AND dispatch='remote' AND worker_id IS NOT NULL "
+                "AND state IN ('failed', 'interrupted')",
+                (at, job_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return self._row_to_dict(row)
+
+    def pending_reupload_jobs(self, node_id: str, *, limit: int = 5) -> list[str]:
+        """返回该节点待重新上传结果的失败任务（按请求时间先后）。"""
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT id FROM jobs WHERE worker_id=? AND state IN ('failed', 'interrupted') "
+                "AND reupload_requested_at IS NOT NULL "
+                "ORDER BY reupload_requested_at ASC, rowid ASC LIMIT ?",
+                (node_id, max(1, int(limit))),
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def finish_reupload_request(
+        self, job_id: str, node_id: str, *, error: str | None = None,
+    ) -> dict[str, Any] | None:
+        """worker 无法重新上传时清理请求并记录原因（任务保持原失败状态）。"""
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "UPDATE jobs SET reupload_requested_at=NULL, reupload_error=? "
+                "WHERE id=? AND worker_id=? AND reupload_requested_at IS NOT NULL",
+                (error, job_id, node_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return self._row_to_dict(row)
 
     def complete_worker_task(
         self, job_id: str, node_id: str, *, result_path: str | None,
@@ -1712,13 +1767,20 @@ class BacktestJobStore:
             if job["state"] == "succeeded":
                 conn.rollback()
                 return {**job, "_idempotent": True}
-            if job["state"] not in ("running", "cancelling"):
+            reupload = (
+                job["state"] in ("failed", "interrupted")
+                and bool(job.get("reupload_requested_at"))
+            )
+            if job["state"] not in ("running", "cancelling") and not reupload:
                 conn.rollback()
                 return None
             if job["state"] == "cancelling":
                 state, error = "cancelled", "任务已取消"
             duration_ms = None
-            if job.get("started_at"):
+            if reupload and job.get("duration_ms") is not None:
+                # 重新上传保留原执行耗时，不把失败后等待重传的时间算进去。
+                duration_ms = job.get("duration_ms")
+            elif job.get("started_at"):
                 try:
                     duration_ms = int((datetime.fromisoformat(at) - datetime.fromisoformat(job["started_at"])).total_seconds() * 1000)
                 except (TypeError, ValueError):
@@ -1726,7 +1788,8 @@ class BacktestJobStore:
             conn.execute(
                 "UPDATE jobs SET state=?, error=?, result_path=?, metrics=?, finished_at=?, "
                 "duration_ms=?, worker_lease_until=NULL, worker_heartbeat_at=?, "
-                "worker_data_revision=coalesce(?, worker_data_revision) WHERE id=?",
+                "worker_data_revision=coalesce(?, worker_data_revision), "
+                "reupload_requested_at=NULL, reupload_error=NULL WHERE id=?",
                 (state, error, result_path,
                  json.dumps(metrics or {}, ensure_ascii=False, default=str),
                  at, duration_ms, at, data_revision, job_id),

@@ -54,6 +54,8 @@ export interface BacktestJobSummary {
   has_result: boolean
   research?: boolean
   formal_assessment?: boolean
+  reupload_requested_at?: string | null
+  reupload_error?: string | null
   parameter_summary?: BacktestJobParameterSummary | null
   executor?: BacktestExecutor | null
 }
@@ -135,6 +137,9 @@ export const backtestJobs = {
   },
   retry(jobId: string): Promise<{ job_id: string; status: string }> {
     return req(`/api/backtest-jobs/${encodeURIComponent(jobId)}/retry`, { method: 'POST' })
+  },
+  reuploadResult(jobId: string): Promise<{ ok: boolean; message?: string; reupload_requested_at?: string | null }> {
+    return req(`/api/backtest-jobs/${encodeURIComponent(jobId)}/reupload-result`, { method: 'POST' })
   },
   delete(jobId: string): Promise<{ ok: boolean }> {
     return req(`/api/backtest-jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' })

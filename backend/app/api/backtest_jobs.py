@@ -883,6 +883,8 @@ def _public_job(
         "metrics": job.get("metrics"),
         "progress_count": len(job.get("progress") or []),
         "has_result": bool(job.get("result_path")),
+        "reupload_requested_at": job.get("reupload_requested_at"),
+        "reupload_error": job.get("reupload_error"),
         **({"parameter_summary": parameter_summary} if parameter_summary is not None else {}),
         **({"formal_assessment": True} if (job["request_key"].startswith(FORMAL_KEY_PREFIX) or (
             job["request_key"].startswith(STRATEGY_ASSESSMENT_KEY_PREFIX) and FORMAL_INPUT in cfg
@@ -1144,6 +1146,38 @@ def retry_job(job_id: str, request: Request):
         data_revisions=_daily_data_revisions(),
     )
     return {"job_id": new_job["id"], "status": new_job["state"], "reused": False}
+
+
+@router.post("/{job_id}/reupload-result")
+def reupload_result(job_id: str, request: Request):
+    """让远程 worker 把本机保存的结果快照重新上传，挽回因网络/服务重启丢失的已完成结果。"""
+    admit_request(request, COOKIE_NAME)
+    from app.services.worker_runtime import is_worker_mode
+
+    if is_worker_mode():
+        raise HTTPException(409, "当前为 worker 模式，请在云端任务池操作")
+    store = get_store()
+    job = store.get(job_id)
+    if not job or job["kind"] == AGENT_RESEARCH_KIND:
+        raise HTTPException(404, "任务不存在")
+    if job["state"] == "succeeded":
+        return {"ok": False, "message": "任务已成功，无需重新上传结果"}
+    if job["state"] not in ("failed", "interrupted"):
+        raise HTTPException(409, "只有失败或已中断的任务可以重新上传结果")
+    if job.get("dispatch") != "remote" or not job.get("worker_id"):
+        raise HTTPException(409, "只有远程 worker 执行的任务支持重新上传结果")
+    if store.get_worker_node(str(job["worker_id"])) is None:
+        raise HTTPException(409, "执行该任务的 worker 节点已不存在")
+    if job.get("reupload_requested_at"):
+        return {"ok": True, "message": "已请求重新上传，等待 worker 响应", "reupload_requested_at": job["reupload_requested_at"]}
+    updated = store.request_reupload(job_id)
+    if updated is None:
+        raise HTTPException(409, "任务状态已变化，无法请求重新上传")
+    return {
+        "ok": True,
+        "message": "已请求 worker 重新上传本机结果快照，请保持该 worker 在线",
+        "reupload_requested_at": updated.get("reupload_requested_at"),
+    }
 
 
 @router.delete("/{job_id}")

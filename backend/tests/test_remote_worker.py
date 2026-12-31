@@ -299,6 +299,7 @@ def test_worker_runtime_sharecode_parsing_and_client_url(tmp_path, monkeypatch):
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "data_dir", tmp_path)
     monkeypatch.setattr(workers_api, "_STORE", None)
+    monkeypatch.setattr(backtest_jobs, "_store", None)
     monkeypatch.setattr(workers_api, "require_management", lambda request: None)
     workers_api._REGISTER_HITS.clear()
     app = FastAPI()
@@ -1575,3 +1576,145 @@ def test_worker_loop_throttles_idle_sync_and_syncs_before_claim(tmp_path, monkey
     assert data_manifest_gets == 1
     assert sync_calls == [True]
 
+
+
+def test_worker_reupload_failed_job_result_via_button_api(client, tmp_path):
+    reg = client.post("/api/workers/register", json={
+        "name": "desktop", "app_version": "1", "protocol_version": "1", "platform": "linux",
+    }).json()
+    headers = {"Authorization": f"Bearer {reg['token']}"}
+    client.post(f"/api/backtest-workers/nodes/{reg['node_id']}/approve")
+    store = workers_api.get_store()
+    cfg = {"strategy_id": "s", "symbols": None, "start": "2024-01-01", "end": "2024-01-05"}
+    job = store.create(
+        request_key="remote-reupload-api", kind="strategy", config=cfg,
+        data_revisions={}, dispatch="remote",
+    )
+    claim = client.post("/api/workers/tasks/claim", headers=headers, json={})
+    assert claim.status_code == 200 and claim.json()["id"] == job["id"]
+    hb_payload = {"app_version": "1", "protocol_version": "1", "platform": "linux"}
+    # 模拟结果上传时网关 500：worker 上报失败，任务进入 failed
+    fail = client.post(
+        f"/api/workers/tasks/{job['id']}/result?success=false",
+        headers={**headers, "Content-Type": "application/json"},
+        json={"error": "Server error '500 Internal Server Error'"},
+    )
+    assert fail.status_code == 200, fail.text
+    failed = store.get(job["id"])
+    assert failed["state"] == "failed" and "500" in (failed["error"] or "")
+    hb = client.post("/api/workers/heartbeat", headers=headers, json=hb_payload).json()
+    assert "reupload_jobs" not in hb
+
+    # 云端任务池点击「重新上传结果」
+    resp = client.post(f"/api/backtest-jobs/{job['id']}/reupload-result")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ok"] is True
+    requested = store.get(job["id"])
+    assert requested["reupload_requested_at"]
+    hb = client.post("/api/workers/heartbeat", headers=headers, json=hb_payload).json()
+    assert hb["reupload_jobs"] == [job["id"]]
+
+    # worker 从本机快照重新上传成功：failed -> succeeded，清理重传标记并保留原耗时
+    payload = gzip.compress(json.dumps({"stats": {"sharpe": 1.1, "total_return": 0.2}, "config": cfg}).encode())
+    up = client.post(
+        f"/api/workers/tasks/{job['id']}/result?success=true",
+        headers={**headers, "Content-Type": "application/gzip"}, content=payload,
+    )
+    assert up.status_code == 200, up.text
+    done = store.get(job["id"])
+    assert done["state"] == "succeeded"
+    assert done["error"] is None and done["result_path"]
+    assert done["reupload_requested_at"] is None and done["reupload_error"] is None
+    assert done["duration_ms"] == failed["duration_ms"]
+    hb = client.post("/api/workers/heartbeat", headers=headers, json=hb_payload).json()
+    assert "reupload_jobs" not in hb
+
+
+def test_worker_reupload_status_clears_request_with_reason(client):
+    reg = client.post("/api/workers/register", json={
+        "name": "desktop2", "app_version": "1", "protocol_version": "1", "platform": "linux",
+    }).json()
+    headers = {"Authorization": f"Bearer {reg['token']}"}
+    client.post(f"/api/backtest-workers/nodes/{reg['node_id']}/approve")
+    store = workers_api.get_store()
+    job = store.create(
+        request_key="remote-reupload-missing", kind="strategy",
+        config={"strategy_id": "s", "symbols": None, "start": "2024-01-01", "end": "2024-01-05"},
+        data_revisions={}, dispatch="remote",
+    )
+    client.post("/api/workers/tasks/claim", headers=headers, json={})
+    client.post(
+        f"/api/workers/tasks/{job['id']}/result?success=false",
+        headers={**headers, "Content-Type": "application/json"}, json={"error": "boom"},
+    )
+    assert client.post(f"/api/backtest-jobs/{job['id']}/reupload-result").status_code == 200
+    status = client.post(
+        f"/api/workers/tasks/{job['id']}/reupload-status",
+        headers=headers, json={"ok": False, "error": "本机没有该任务的结果快照"},
+    )
+    assert status.status_code == 200, status.text
+    row = store.get(job["id"])
+    assert row["state"] == "failed" and row["error"] == "boom"
+    assert row["reupload_requested_at"] is None
+    assert row["reupload_error"] == "本机没有该任务的结果快照"
+    # 非远程/非失败任务不能请求重传
+    local = store.create(
+        request_key="local-reupload-denied", kind="strategy",
+        config={"strategy_id": "s", "symbols": None, "start": "2024-01-01", "end": "2024-01-05"},
+        data_revisions={},
+    )
+    denied = client.post(f"/api/backtest-jobs/{local['id']}/reupload-result")
+    assert denied.status_code == 409
+
+
+def test_worker_reupload_local_result_posts_snapshot_and_reports_missing(tmp_path):
+    data_dir = tmp_path
+    worker_runtime.save_local_worker_result(
+        data_dir, "job-ok", {"stats": {"sharpe": 1.2}},
+        job={"kind": "strategy", "config": {"strategy_id": "s", "start": "2024-01-01", "end": "2024-01-05"}},
+    )
+    calls = []
+
+    class FakeResp:
+        def __init__(self, status=200, text=""):
+            self.status_code = status
+            self.text = text
+
+    class FakeHttp:
+        def __init__(self, status=200):
+            self.status = status
+
+        def post(self, url, content=None, headers=None, timeout=None, **kwargs):
+            calls.append(("upload", url, content, headers))
+            return FakeResp(self.status)
+
+    class FakeClient:
+        token = "tok"
+
+        def __init__(self, status=200):
+            self.http = FakeHttp(status)
+
+        def url(self, path):
+            return f"https://cloud.example{path}"
+
+        def headers(self):
+            return {"Authorization": "Bearer tok"}
+
+        def post(self, path, payload=None):
+            calls.append(("status", path, payload))
+            return {}
+
+    assert worker_runtime._reupload_local_result(FakeClient(), data_dir, "job-ok") is True
+    assert calls[0][0] == "upload" and "/api/workers/tasks/job-ok/result?success=true" in calls[0][1]
+    assert calls[0][2][:2] == b"\x1f\x8b"
+
+    calls.clear()
+    assert worker_runtime._reupload_local_result(FakeClient(), data_dir, "job-missing") is False
+    assert calls == [("status", "/api/workers/tasks/job-missing/reupload-status", {
+        "ok": False, "error": "本机没有该任务的结果快照",
+    })]
+
+    # 5xx 视为暂时失败：不上报失败原因，留待下一轮心跳重试
+    calls.clear()
+    assert worker_runtime._reupload_local_result(FakeClient(status=503), data_dir, "job-ok") is False
+    assert len(calls) == 1 and calls[0][0] == "upload"

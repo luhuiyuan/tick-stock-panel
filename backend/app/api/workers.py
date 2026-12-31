@@ -164,13 +164,18 @@ def worker_heartbeat(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     )
     updated = store.get_worker_node(node["id"]) or node
     protocol_ok = (body.get("protocol_version") or updated.get("protocol_version")) == WORKER_PROTOCOL_VERSION
-    return {
+    response: dict[str, Any] = {
         "status": updated["status"],
         "protocol_ok": protocol_ok,
         "current_manifest_revision": current_manifest_revision(),
         "task_valid": task.get("task_valid", True),
         "cancel": bool(task.get("cancel", False)),
     }
+    if updated.get("status") == "enabled":
+        pending = store.pending_reupload_jobs(node["id"])
+        if pending:
+            response["reupload_jobs"] = pending
+    return response
 
 
 @worker_router.get("/me")
@@ -380,6 +385,19 @@ async def worker_upload_result(
     if updated is None:
         raise HTTPException(409, "任务已取消或不属于当前 worker")
     return {"ok": True, "status": updated.get("state")}
+
+
+@worker_router.post("/tasks/{job_id}/reupload-status")
+def worker_reupload_status(job_id: str, request: Request, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """worker 无法重新上传结果（本机无快照/云端拒绝）时回报原因并清理请求。"""
+    node = _worker(request)
+    _require_ready(node, allow_disabled=True)
+    body = body or {}
+    error = None if body.get("ok") is True else str(body.get("error") or "worker 无法重新上传结果")[:500]
+    updated = get_store().finish_reupload_request(job_id, node["id"], error=error)
+    if updated is None:
+        raise HTTPException(409, "任务不存在或未请求重新上传")
+    return {"ok": True}
 
 
 @worker_router.get("/tasks/mine")

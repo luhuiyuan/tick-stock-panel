@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { ResearchTasksView } from '@/pages/research/ResearchTasksView'
 import {
   Activity, AlertTriangle, ArrowUpRight, Ban, CalendarRange, CheckCircle2,
-  Clock3, Loader2, Play, RefreshCw, RotateCcw, Search, Trash2, XCircle,
+  Clock3, Loader2, Play, RefreshCw, RotateCcw, Search, Trash2, Upload, XCircle,
 } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { cn } from '@/lib/cn'
@@ -255,13 +255,18 @@ function LegacyBacktestTasks({ readOnly = false }: { readOnly?: boolean }) {
     if (page > maxPage) setPage(maxPage)
   }, [total, pageSize, page])
 
-  const act = async (jobId: string, action: 'cancel' | 'retry' | 'delete') => {
+  const act = async (jobId: string, action: 'cancel' | 'retry' | 'delete' | 'reupload') => {
     if (readOnly) return
     setBusy(jobId + action)
     setNotice(null)
     try {
       if (action === 'cancel') await backtestJobs.cancel(jobId)
       else if (action === 'retry') await backtestJobs.retry(jobId)
+      else if (action === 'reupload') {
+        const res = await backtestJobs.reuploadResult(jobId)
+        if (res.ok) setNotice(res.message ?? '已请求 worker 重新上传结果')
+        else setError(res.message ?? '无法重新上传结果')
+      }
       else await backtestJobs.delete(jobId)
       await load()
     } catch (e) {
@@ -548,6 +553,16 @@ function LegacyBacktestTasks({ readOnly = false }: { readOnly?: boolean }) {
                         {job.error}
                       </div>
                     )}
+                    {job.reupload_requested_at && (
+                      <div className="mt-1 text-[10px] leading-snug text-accent" title={`请求时间 ${new Date(job.reupload_requested_at).toLocaleString('zh-CN', { hour12: false })}`}>
+                        等待 worker 重新上传结果…
+                      </div>
+                    )}
+                    {job.reupload_error && (
+                      <div className="mt-1 line-clamp-2 text-[10px] leading-snug text-danger/80" title={job.reupload_error}>
+                        重传失败：{job.reupload_error}
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2.5">
                     <ExecutorCell executor={job.executor} />
@@ -560,7 +575,7 @@ function LegacyBacktestTasks({ readOnly = false }: { readOnly?: boolean }) {
                     {job.created_at ? new Date(job.created_at).toLocaleString('zh-CN', { hour12: false }) : '—'}
                   </td>
                   <td className="px-3 py-2.5">
-                    <div className="flex items-center justify-end gap-1">
+                    <div className="flex flex-wrap items-center justify-end gap-1">
                       {job.status === 'succeeded' && job.has_result && (
                         <Link to={resultUrl(job)} reloadDocument={job.kind === 'signal_assessment' || job.kind === 'signal_scan'} title="查看结果"
                           className="inline-flex items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-2 py-1 text-xs text-accent hover:bg-accent/20">
@@ -571,6 +586,14 @@ function LegacyBacktestTasks({ readOnly = false }: { readOnly?: boolean }) {
                         <button disabled={busy === job.job_id + 'cancel'} onClick={() => void act(job.job_id, 'cancel')}
                           title="取消" className="inline-flex items-center gap-1 rounded-btn border border-border px-2 py-1 text-xs text-secondary hover:text-danger disabled:opacity-50">
                           <XCircle className="size-3" /> 取消
+                        </button>
+                      )}
+                      {!readOnly && (job.status === 'failed' || job.status === 'interrupted')
+                        && job.executor?.type === 'remote' && !job.reupload_requested_at && (
+                        <button disabled={busy === job.job_id + 'reupload'} onClick={() => void act(job.job_id, 'reupload')}
+                          title="让执行该任务的 worker 把本机保存的结果快照重新上传到云端，无需重跑回测"
+                          className="inline-flex items-center gap-1 rounded-btn border border-border px-2 py-1 text-xs text-secondary hover:text-accent disabled:opacity-50">
+                          <Upload className="size-3" /> 重新上传结果
                         </button>
                       )}
                       {!readOnly && !isActive(job) && (job.kind === 'mcp_research' || !job.research || !job.has_result) && (
@@ -624,7 +647,7 @@ function LegacyBacktestTasks({ readOnly = false }: { readOnly?: boolean }) {
         <div className="flex shrink-0 items-center gap-1.5 text-xs text-muted">
           <Play className="size-3" /> {readOnly
             ? '提示：worker 模式只读；点击「查看结果」会在本机回放云端回传的结果快照。'
-            : '提示：点击「查看结果」会在回测页回放当时的完整结果快照；「重跑」用相同配置生成新任务。'}
+            : '提示：点击「查看结果」会在回测页回放当时的完整结果快照；「重跑」用相同配置生成新任务；失败/中断的远程任务可用「重新上传结果」让 worker 补传本机快照，无需重跑。'}
         </div>
       </main>
     </div>
