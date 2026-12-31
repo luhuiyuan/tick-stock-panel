@@ -568,48 +568,24 @@ def _bootstrap_strategies_and_monitors(
     # 统一异步回测队列: 单 owner 线程驱动 (flock 保证多实例只有一个调度者)
     from app.api.backtest_jobs import start_owner as _start_backtest_owner
     try:
+        import threading
+
         from app.services.formal_performance_baseline import FormalBaselineRelease
-        from app.services.local_performance_baseline import build_local_baseline_with_report
+        from app.services.performance_baseline_state import (
+            ensure_performance_baseline,
+            start_baseline_warmup,
+        )
         from app.services.performance_catalog import PerformanceCatalog, collect_objects
 
         formal_release = FormalBaselineRelease(store.data_dir)
+        app.state.formal_baseline_release = formal_release
+        app.state.performance_baseline_lock = threading.Lock()
         app.state.performance_baseline = None
         app.state.performance_baseline_key = None
         app.state.performance_baseline_report = {'reason': 'not_built'}
 
         def reconcile_performance_checks(job_store):
-            from app.services import preferences
-
-            baseline = formal_release.refresh()
-            app.state.formal_baseline_rejected = formal_release.rejected
-            if baseline is None:
-                start, end = preferences.get_performance_baseline_range()
-                key = (start, end, str(repo.latest_daily_date()))
-                if app.state.performance_baseline_key != key:
-                    from app.services.heavy_job_limiter import HeavyJobLimitTimeoutError, shared_heavy_job_limiter
-
-                    try:
-                        with shared_heavy_job_limiter.slot("normal", timeout=1):
-                            built, report = build_local_baseline_with_report(
-                                store.data_dir, start=start, end=end)
-                    except HeavyJobLimitTimeoutError:
-                        report = {**app.state.performance_baseline_report, 'reason': 'busy'}
-                    except Exception as exc:  # noqa: BLE001 — 数据变化时下轮重试，不拖垮队列
-                        log.warning("本机研究基准构建失败: %s", exc)
-                        report = {**app.state.performance_baseline_report, 'reason': 'build_failed'}
-                    else:
-                        app.state.performance_baseline = built
-                        app.state.performance_baseline_key = key
-                        app.state.performance_baseline_report = report
-                        if built is not None:
-                            log.info("本机研究基准就绪: %s ~ %s, %s 个交易日, 有价覆盖 %s",
-                                        report.get('start'), report.get('end'), report.get('days'),
-                                        report.get('coverage'))
-                        else:
-                            log.warning("本机研究基准不可用: %s (%s ~ %s)",
-                                           report.get('reason'), start, end)
-                baseline = app.state.performance_baseline
-            app.state.verified_signal_baseline = baseline
+            baseline = ensure_performance_baseline(app, build_timeout=1.0)
             objects = list(collect_objects(store.data_dir, strategy_engine))
             # 只同步对象目录, 不自动派发初检回测。
             # 自动派发会让每次进程启动都重新提交全部登记策略的全量回测, 占满唯一的
@@ -634,6 +610,8 @@ def _bootstrap_strategies_and_monitors(
                 research_runner = research_host.make_runner(strategy_engine, repo)
             except Exception:  # noqa: BLE001 — optional research must not disable the existing queue
                 log.exception("研究执行器初始化失败")
+        # 不依赖 owner 锁/队列空闲：启动后立即异步预热基准，接口按需补建也会复用同一锁。
+        start_baseline_warmup(app)
         _start_backtest_owner(reconcile_performance_checks, research_runner=research_runner)
     except Exception:  # noqa: BLE001 — queue failure must not disable the host
         log.error("回测任务队列启动失败，已有功能继续运行", exc_info=True)
@@ -654,6 +632,9 @@ async def _shutdown_runtime(
 
     stop_worker_background()
     stop_resource_history()
+    stop_baseline = getattr(app.state, "performance_baseline_stop", None)
+    if stop_baseline is not None:
+        stop_baseline.set()
     shutdown_owner()
     engine_manager = getattr(app.state, "engine_job_manager", None)
     if engine_manager and not engine_manager.shutdown():

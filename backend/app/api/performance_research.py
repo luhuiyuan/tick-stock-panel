@@ -199,11 +199,18 @@ def update_baseline_settings(body: BaselineRangeIn, request: Request):
     if baseline is None:
         raise HTTPException(400, _WINDOW_REASONS.get(report.get('reason') or '', '基准窗口不可用'))
     preferences.set_performance_baseline_range(start, end)
+    saved_start, saved_end = preferences.get_performance_baseline_range()
+    latest = request.app.state.repo.latest_daily_date()
     request.app.state.performance_baseline = baseline
     request.app.state.verified_signal_baseline = baseline
     request.app.state.performance_baseline_report = report
     request.app.state.performance_baseline_key = (
-        start, end, str(request.app.state.repo.latest_daily_date()))
+        saved_start, saved_end, str(latest))
+    from app.services.performance_baseline_state import save_local_baseline_index
+
+    save_local_baseline_index(
+        data_dir, baseline, report, start=saved_start, end=saved_end,
+        latest_daily_date=latest)
     return {"start": start, "end": end, "baseline": baseline_summary(request)}
 
 
@@ -447,7 +454,22 @@ def _require_assessment_context(request: Request):
         raise HTTPException(503, "策略引擎未初始化")
     baseline = getattr(request.app.state, "verified_signal_baseline", None)
     if baseline is None:
-        raise HTTPException(409, "缺少可用基准：需先发布正式历史基准，或生成可核验的本机研究基准。")
+        # 启动预热未赶上或 owner 线程被锁/长任务占用时，按需补建一次并缓存；
+        # 仍失败才返回 409，同时带上可展示的原因。
+        try:
+            from app.services.performance_baseline_state import ensure_performance_baseline
+
+            baseline = ensure_performance_baseline(request.app, build_timeout=3.0)
+        except Exception:  # noqa: BLE001 — 补建异常不掩盖原始 409 语义
+            logger.exception("按需构建本机研究基准失败")
+            baseline = None
+    if baseline is None:
+        report = getattr(request.app.state, "performance_baseline_report", None) or {}
+        reason = _WINDOW_REASONS.get(report.get("reason") or "")
+        detail = "缺少可用基准：需先发布正式历史基准，或生成可核验的本机研究基准。"
+        if reason:
+            detail = f"{detail}（{reason}）"
+        raise HTTPException(409, detail)
     return engine, baseline
 
 
