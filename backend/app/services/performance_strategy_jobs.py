@@ -22,6 +22,16 @@ STRATEGY_DEFAULT_DAYS = 365 * 3
 SCALED_ASSESSMENT_KINDS = frozenset({"grid", "turtle"})
 
 
+def strategy_assessment_asset_type(meta: Mapping[str, Any] | None) -> str:
+    """策略自动/手动初检使用的资产类型: 优先股票, 仅支持 ETF 时切到 etf。"""
+    meta = meta if isinstance(meta, Mapping) else {}
+    raw = meta.get("asset_types")
+    supported = {str(item) for item in raw} if isinstance(raw, (list, tuple, set)) else {"stock"}
+    if "stock" in supported or "etf" not in supported:
+        return "stock"
+    return "etf"
+
+
 def strategy_assessment_unavailable_reason(meta: Mapping[str, Any] | None) -> str | None:
     """分批账本策略不具备全量候选独立执行报告契约，不能作为策略初检运行。"""
     meta = meta if isinstance(meta, Mapping) else {}
@@ -58,11 +68,14 @@ class PerformanceStrategyJobs:
         """Bound automatic checks; a correction rechecks the same window and retains the old report."""
         PerformanceCatalog(self.store).reconcile(objects, kind="strategy")
         unavailable = {}
+        asset_types = {}
         for entry in objects:
             if entry[0] != "strategy":
                 continue
             payload = entry[4] if len(entry) > 4 and isinstance(entry[4], dict) else {}
-            if reason := strategy_assessment_unavailable_reason(payload.get("meta")):
+            meta = payload.get("meta")
+            asset_types[entry[1]] = strategy_assessment_asset_type(meta)
+            if reason := strategy_assessment_unavailable_reason(meta):
                 unavailable[entry[1]] = reason
         with self.store.connection() as db:
             rows = db.execute("""SELECT v.sequence,v.object_id,v.fingerprint,v.check_job_id,j.config,
@@ -87,6 +100,7 @@ class PerformanceStrategyJobs:
             config = None
             notice = STRATEGY_ASSESSMENT_NOTICE
             job_revisions = revisions
+            expected_asset_type = asset_types.get(object_id, "stock")
             formal = (formal_inputs or {}).get(object_id)
             if object_id in unavailable and formal is None:
                 with self.store.connection() as db:
@@ -98,7 +112,7 @@ class PerformanceStrategyJobs:
                     )
                 continue
             previous = json.loads(prior_config) if prior_config else {}
-            if formal and formal[0] == fingerprint:
+            if formal and formal[0] == fingerprint and expected_asset_type == "stock":
                 from app.backtest.snapshot import SnapshotDailySource
                 from app.services.formal_performance_plans import verify_initial_check_dependencies
 
@@ -120,8 +134,11 @@ class PerformanceStrategyJobs:
                         self._record_no_data(sequence)
                     continue
                 revisions_changed = (json.loads(prior_revisions_raw) if prior_revisions_raw else {}) != job_revisions
+                previous_matches_asset = bool(
+                    previous and previous.get("asset_type", "stock") == expected_asset_type
+                )
                 config = previous if (
-                    previous and FORMAL_INPUT not in previous
+                    previous_matches_asset and FORMAL_INPUT not in previous
                     and (not revisions_changed or not pinned)
                 ) else encode_backtest_config(
                     StrategyBacktestConfig(
@@ -129,6 +146,7 @@ class PerformanceStrategyJobs:
                         start=earliest if exact else max(earliest, latest - timedelta(days=STRATEGY_DEFAULT_DAYS)),
                         end=latest,
                         matching="open_t+1", mode="full", price_basis="qfq",
+                        asset_type=expected_asset_type,
                     ),
                 )
             baseline = self._baseline(sequence, fingerprint, config, job_revisions)
@@ -150,7 +168,7 @@ class PerformanceStrategyJobs:
         prefix = "formal:strategy:" if FORMAL_INPUT in config else "local:strategy:"
         return prefix + hashlib.sha256(material.encode()).hexdigest()
 
-    def retry(self, job_id: str, *, data_revisions: dict[str, str]) -> dict:
+    def retry(self, job_id: str, *, data_revisions: dict[str, str], asset_type: str | None = None) -> dict:
         job = self.store.get(job_id)
         if not job or strategy_assessment_sequence(job["request_key"]) is None:
             raise ValueError("不是策略自动初检任务")
@@ -164,6 +182,8 @@ class PerformanceStrategyJobs:
             raise ValueError("该策略版本已不是当前版本，不能自动重试")
         payload = dict(job["config"])
         formal = payload.get(FORMAL_INPUT)
+        if asset_type is not None and formal is None:
+            payload["asset_type"] = asset_type
         if formal is not None:
             from app.services.formal_performance_plans import verify_initial_check_dependencies
 
@@ -195,7 +215,8 @@ class PerformanceStrategyJobs:
         return {"job_id": retried["id"], "status": retried["state"], "reused": False}
 
     def assess(self, object_id: str, *, earliest: date | None, latest: date | None,
-               data_revisions: dict[str, str] | None = None, exact: bool = False) -> dict:
+               data_revisions: dict[str, str] | None = None, exact: bool = False,
+               asset_type: str = "stock") -> dict:
         """用户在列表上手动发起一次策略初检; 每次新建任务并保留旧报告。"""
         from uuid import uuid4
 
@@ -213,8 +234,9 @@ class PerformanceStrategyJobs:
         if state in ACTIVE:
             return {"job_id": prior_job, "status": state, "reused": True}
         previous = json.loads(prior_config) if prior_config else {}
+        previous_matches_asset = previous.get("asset_type", "stock") == asset_type
         same_window = bool(
-            previous and (FORMAL_INPUT in previous or (
+            previous and previous_matches_asset and (FORMAL_INPUT in previous or (
                 earliest is not None and latest is not None
                 and previous.get('start') == earliest.isoformat()
                 and previous.get('end') == latest.isoformat()
@@ -231,6 +253,7 @@ class PerformanceStrategyJobs:
                 start=earliest if exact else max(earliest, latest - timedelta(days=STRATEGY_DEFAULT_DAYS)),
                 end=latest,
                 matching="open_t+1", mode="full", price_basis="qfq",
+                asset_type=asset_type,
             ))
             revisions = dict(data_revisions or {})
         baseline = self._baseline(sequence, fingerprint, config, revisions)

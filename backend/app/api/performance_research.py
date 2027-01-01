@@ -481,11 +481,14 @@ def _assess_entry(kind: str, object_id: str, entry, store, baseline) -> dict:
     payload = entry[4] if len(entry) > 4 and isinstance(entry[4], dict) else {}
     if reason := strategy_assessment_unavailable_reason(payload.get("meta")):
         raise ResearchConflictError(reason)
+    from app.services.performance_strategy_jobs import strategy_assessment_asset_type
+
     earliest = date.fromisoformat(baseline.calendar[0])
     latest = date.fromisoformat(baseline.calendar[-1])
     return PerformanceStrategyJobs(store).assess(
         object_id, earliest=earliest, latest=latest, exact=True,
         data_revisions=_daily_data_revisions() if earliest and latest else None,
+        asset_type=strategy_assessment_asset_type(payload.get("meta")),
     )
 
 

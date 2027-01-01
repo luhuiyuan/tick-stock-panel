@@ -1102,17 +1102,23 @@ def retry_job(job_id: str, request: Request):
         from app.api.auth import require_management
         from app.services.performance_strategy_jobs import (
             PerformanceStrategyJobs,
+            strategy_assessment_asset_type,
             strategy_assessment_unavailable_reason,
         )
 
         require_management(request)
         engine = getattr(request.app.state, "strategy_engine", None)
         strategy_id = str((job.get("config") or {}).get("strategy_id") or "")
+        asset_type = None
         if engine is not None and strategy_id and engine.has(strategy_id):
-            if reason := strategy_assessment_unavailable_reason(engine.get(strategy_id).meta):
+            meta = engine.get(strategy_id).meta
+            if reason := strategy_assessment_unavailable_reason(meta):
                 raise HTTPException(409, reason)
+            asset_type = strategy_assessment_asset_type(meta)
         try:
-            return PerformanceStrategyJobs(store).retry(job_id, data_revisions=_daily_data_revisions())
+            return PerformanceStrategyJobs(store).retry(
+                job_id, data_revisions=_daily_data_revisions(), asset_type=asset_type,
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
     if job['kind'] in SIGNAL_JOB_KINDS:

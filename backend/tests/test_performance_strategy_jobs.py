@@ -1,3 +1,4 @@
+import json
 from datetime import date
 
 import pytest
@@ -387,3 +388,87 @@ def test_cancelled_assessment_falls_back_to_latest_default_backtest(tmp_path, mo
     assert row["metrics"]["avg_duration"] == 2.0
     assert row["metrics_window"] == {"start": "2026-01-01", "end": "2026-12-07"}
     assert row["metrics_job_id"] == manual["id"]
+
+
+def test_etf_only_strategy_assessment_uses_etf_and_does_not_reuse_stock_config(tmp_path, monkeypatch):
+    from app.backtest.strategy import StrategyBacktestConfig
+    from app.backtest.worker import encode_backtest_config
+    from app.services.performance_strategy_jobs import strategy_assessment_asset_type
+
+    assert strategy_assessment_asset_type({"asset_types": ["etf"]}) == "etf"
+    assert strategy_assessment_asset_type({"asset_types": ["stock", "etf"]}) == "stock"
+    assert strategy_assessment_asset_type({}) == "stock"
+
+    store = BacktestJobStore(tmp_path)
+    catalog = PerformanceCatalog(store)
+    jobs = PerformanceStrategyJobs(store)
+    monkeypatch.setattr("app.backtest.worker.encode_backtest_config", encode_backtest_config)
+    etf_meta = {
+        "source": "v1", "meta": {"asset_types": ["etf"]},
+        "overrides": {}, "signals": {},
+    }
+    objects = [("strategy", "p230", "P230", True, etf_meta)]
+    catalog.reconcile(objects, kind="strategy")
+    row, = catalog.list_current()
+    # 模拟旧代码已经为同一版本登记过股票配置的失败任务。
+    old_config = encode_backtest_config(StrategyBacktestConfig(
+        strategy_id="p230", symbols=None, start=date(2022, 12, 31), end=date(2025, 12, 31),
+        matching="open_t+1", mode="full", price_basis="qfq", asset_type="stock",
+    ))
+    old = store.create(request_key="legacy-stock", kind="strategy", config=old_config)
+    with store.connection() as db:
+        db.execute("UPDATE jobs SET state='failed' WHERE id=?", (old["id"],))
+        db.execute("""UPDATE performance_versions SET check_job_id=?, check_baseline='legacy-stock'
+            WHERE sequence=?""", (old["id"], row["version"]))
+        db.commit()
+
+    assert jobs.reconcile(
+        objects,
+        earliest=date(2021, 1, 1),
+        latest=date(2025, 12, 31),
+        data_revisions={"stock": "r1", "etf": "r1"},
+    ) == 1
+    current = store.next_queued()
+    assert current["id"] != old["id"]
+    assert current["config"]["asset_type"] == "etf"
+
+
+def test_manual_etf_strategy_assessment_creates_etf_job_and_replaces_stock_window(tmp_path):
+    from app.backtest.strategy import StrategyBacktestConfig
+    from app.backtest.worker import encode_backtest_config
+
+    store = BacktestJobStore(tmp_path)
+    payload = {
+        "source": "v1", "meta": {"asset_types": ["etf"]},
+        "overrides": {}, "signals": {},
+    }
+    PerformanceCatalog(store).reconcile(
+        [("strategy", "p230", "P230", True, payload)], kind="strategy",
+    )
+    jobs = PerformanceStrategyJobs(store)
+    kwargs = {
+        "earliest": date(2020, 1, 1), "latest": date(2025, 12, 31),
+        "data_revisions": {"stock": "r1", "etf": "r1"},
+        "asset_type": "etf",
+    }
+    first = jobs.assess("p230", **kwargs)
+    job = store.get(first["job_id"])
+    assert job["config"]["asset_type"] == "etf"
+
+    # 旧版本已生成股票配置时，手动初检必须改成 ETF 配置而不是复用错误配置。
+    row, = PerformanceCatalog(store).list_current()
+    old_config = encode_backtest_config(StrategyBacktestConfig(
+        strategy_id="p230", symbols=None, start=date(2020, 1, 1), end=date(2025, 12, 31),
+        matching="open_t+1", mode="full", price_basis="qfq", asset_type="stock",
+    ))
+    with store.connection() as db:
+        db.execute("UPDATE jobs SET state='failed', config=? WHERE id=?",
+                   (json.dumps(old_config), first["job_id"]))
+        db.execute("UPDATE performance_versions SET check_baseline='legacy-stock' WHERE sequence=?",
+                   (row["version"],))
+        db.commit()
+
+    second = jobs.assess("p230", **kwargs)
+    assert second["reused"] is False and second["job_id"] != first["job_id"]
+    retried = store.get(second["job_id"])
+    assert retried["config"]["asset_type"] == "etf"
