@@ -14,7 +14,7 @@ import stat
 import threading
 import time
 from collections.abc import Callable
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
@@ -33,6 +33,19 @@ SYNC_TABLE_ROOTS: tuple[str, ...] = (
     "financials",
     "kline_index_daily",
 )
+
+# 研究基准快照：云端构建的 local-*.parquet 必须能同步到 worker，否则远程执行的
+# 初检任务无法通过锁定依赖校验。内容寻址，只收 parquet，不含索引 json。
+SYNC_RESEARCH_BASELINES_ROOT = "backtest_jobs/research_baselines"
+SYNC_EXTRA_ROOTS: tuple[str, ...] = (SYNC_RESEARCH_BASELINES_ROOT,)
+SYNC_ALL_ROOTS: tuple[str, ...] = (*SYNC_TABLE_ROOTS, *SYNC_EXTRA_ROOTS)
+
+
+def _sync_table_of(rel: str) -> str:
+    for prefix in SYNC_EXTRA_ROOTS:
+        if rel.startswith(prefix + "/"):
+            return prefix
+    return rel.split("/", 1)[0]
 
 _MANIFEST_TTL_SECONDS = 30.0
 _MANIFEST_CACHE_VERSION = 1
@@ -84,7 +97,7 @@ def _sync_state_path(data_dir: Path) -> Path:
 def _iter_parquet_files(data_dir: Path) -> list[tuple[str, Path, os.stat_result]]:
     root = Path(data_dir).resolve()
     out: list[tuple[str, Path, os.stat_result]] = []
-    for table in SYNC_TABLE_ROOTS:
+    for table in SYNC_ALL_ROOTS:
         base = root / table
         if not base.is_dir() or base.is_symlink():
             continue
@@ -123,11 +136,11 @@ def _compute_revision(tables: dict[str, Any]) -> str:
 
 def revision_from_files(files: dict[str, Any]) -> str:
     """Compute a manifest revision from {relpath: {size, sha256}} entries."""
-    tables: dict[str, list[dict[str, Any]]] = {table: [] for table in SYNC_TABLE_ROOTS}
+    tables: dict[str, list[dict[str, Any]]] = {table: [] for table in SYNC_ALL_ROOTS}
     for rel, entry in files.items():
         if not isinstance(rel, str) or not isinstance(entry, dict):
             continue
-        table = rel.split("/", 1)[0]
+        table = _sync_table_of(rel)
         if table not in tables:
             continue
         size = entry.get("size")
@@ -167,9 +180,9 @@ def build_manifest(data_dir: Path | str | None = None) -> dict[str, Any]:
         cache = _load_cache(root)
         cached_files = cache.get("files") if isinstance(cache.get("files"), dict) else {}
         new_files: dict[str, dict[str, Any]] = {}
-        tables: dict[str, list[dict[str, Any]]] = {table: [] for table in SYNC_TABLE_ROOTS}
+        tables: dict[str, list[dict[str, Any]]] = {table: [] for table in SYNC_ALL_ROOTS}
         for rel, path, st in _iter_parquet_files(root):
-            table = rel.split("/", 1)[0]
+            table = _sync_table_of(rel)
             old = cached_files.get(rel)
             sha = None
             if isinstance(old, dict) and old.get("size") == st.st_size and old.get("mtime_ns") == st.st_mtime_ns:
@@ -181,7 +194,7 @@ def build_manifest(data_dir: Path | str | None = None) -> dict[str, Any]:
             new_files[rel] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": sha}
             tables.setdefault(table, []).append({"path": rel, "size": st.st_size, "sha256": sha})
         table_payload = {}
-        for table in SYNC_TABLE_ROOTS:
+        for table in SYNC_ALL_ROOTS:
             files = sorted(tables.get(table, []), key=lambda item: item["path"])
             table_payload[table] = {"files": files}
         revision = _compute_revision(table_payload)
@@ -258,8 +271,7 @@ def _manifest_local_path(root: Path, rel: str) -> Path:
     """清单内 parquet 相对路径校验后直接拼到已解析 root，避免逐条 Path.resolve。"""
     if not isinstance(rel, str) or not rel or rel.startswith("/") or rel.startswith("\\") or ".." in Path(rel).parts:
         raise WorkerSyncError("非法同步路径")
-    parts = PurePosixPath(rel).parts
-    if not parts or parts[0] not in SYNC_TABLE_ROOTS:
+    if not any(rel == table or rel.startswith(table + "/") for table in SYNC_ALL_ROOTS):
         raise WorkerSyncError("非法同步路径")
     return root / rel
 
@@ -272,7 +284,7 @@ def _scan_local_parquet_sizes(root: Path) -> dict[str, int]:
     缺失或大小变化都会在结果中体现。
     """
     sizes: dict[str, int] = {}
-    for table in SYNC_TABLE_ROOTS:
+    for table in SYNC_ALL_ROOTS:
         base = root / table
         try:
             base_stat = os.lstat(base)

@@ -221,9 +221,19 @@ def test_manifest_and_sync_state(tmp_path):
     f = data / "kline_daily" / "date=2024-01-02" / "part.parquet"
     f.parent.mkdir(parents=True)
     f.write_bytes(b"abc")
+    baseline = data / "backtest_jobs" / "research_baselines" / "local-4c5d.parquet"
+    baseline.parent.mkdir(parents=True)
+    baseline.write_bytes(b"baseline")
+    (data / "backtest_jobs" / "research_baselines" / "local-current.json").write_text("{}", encoding="utf-8")
     m = build_manifest(data)
     assert m["tables"]["kline_daily"]["files"][0]["path"] == "kline_daily/date=2024-01-02/part.parquet"
     assert len(m["revision"]) == 64
+    research = m["tables"]["backtest_jobs/research_baselines"]["files"]
+    assert [entry["path"] for entry in research] == [
+        "backtest_jobs/research_baselines/local-4c5d.parquet",
+    ]
+    all_paths = {entry["path"] for table in m["tables"].values() for entry in table["files"]}
+    assert "backtest_jobs/research_baselines/local-current.json" not in all_paths
     m2 = build_manifest(data)
     assert m2["revision"] == m["revision"]
 
@@ -555,6 +565,58 @@ def test_worker_incremental_sync(client, tmp_path, monkeypatch):
     second = sync_worker_data(cloud_url="http://testserver", token=token, data_dir=worker_data)
     assert second["downloaded"] == 0 and second["skipped"] >= 1
     assert (worker_data / "worker" / "sync_state.json").exists()
+
+
+def test_worker_sync_downloads_research_baselines(client, tmp_path, monkeypatch):
+    """云端构建的研究基准必须能同步到 worker，否则远程初检无法通过锁定依赖校验。"""
+    import contextlib
+
+    import httpx
+
+    from app.services.worker_data_sync import sync_worker_data
+
+    rel = "backtest_jobs/research_baselines/local-4c5d.parquet"
+    f = tmp_path / rel
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"baseline-parquet")
+
+    reg = client.post("/api/workers/register", json={
+        "name": "desktop", "app_version": "1", "protocol_version": "1", "platform": "linux",
+    }).json()
+    token = reg["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    client.post(f"/api/backtest-workers/nodes/{reg['node_id']}/approve")
+
+    class FakeResp:
+        def __init__(self, resp):
+            self._resp = resp
+        def raise_for_status(self):
+            return self._resp.raise_for_status()
+        def iter_bytes(self, chunk_size=1024):
+            yield self._resp.content
+        def json(self):
+            return self._resp.json()
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        def get(self, url, headers=None, **kwargs):
+            path = url.replace("http://testserver", "")
+            return FakeResp(client.get(path, headers=headers))
+        @contextlib.contextmanager
+        def stream(self, method, url, headers=None, **kwargs):
+            path = url.replace("http://testserver", "")
+            yield FakeResp(client.get(path, headers=headers))
+        def close(self):
+            pass
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    worker_data = tmp_path / "worker-data"
+    result = sync_worker_data(
+        cloud_url="http://testserver", token=token, data_dir=worker_data,
+    )
+    assert result["downloaded"] >= 1
+    assert (worker_data / rel).read_bytes() == b"baseline-parquet"
 
 
 def test_worker_claim_requires_fresh_data_revision_when_task_waiting(client, tmp_path):

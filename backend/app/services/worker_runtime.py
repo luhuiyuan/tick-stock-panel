@@ -966,9 +966,9 @@ def _worker_loop(data_dir: Path) -> None:
 
 def _cleanup_sync_temps(data_dir: Path) -> None:
     """Remove interrupted sync staging files inside managed table roots only."""
-    from app.services.worker_data_sync import SYNC_TABLE_ROOTS
+    from app.services.worker_data_sync import SYNC_ALL_ROOTS
 
-    for table in SYNC_TABLE_ROOTS:
+    for table in SYNC_ALL_ROOTS:
         base = data_dir / table
         if not base.is_dir():
             continue
