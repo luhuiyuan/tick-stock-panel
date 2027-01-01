@@ -1076,3 +1076,56 @@ def filter_backtest(df, params):
         (str(friday), str(monday), "max_hold"),
     ]
     assert result.trades[0]["exit_price"] == pytest.approx(11.0)
+
+
+def test_full_candidate_report_samples_trades_but_keeps_full_stats(monkeypatch):
+    from app.backtest import trade_sampling
+
+    monkeypatch.setattr(trade_sampling, "PER_STRATUM", 1)
+    monkeypatch.setattr(trade_sampling, "RETURN_BINS", 1)
+    monkeypatch.setattr(trade_sampling, "EXTREME_EACH", 0)
+    monkeypatch.setattr(trade_sampling, "PER_SYMBOL_MIN", 0)
+
+    start = date(2024, 1, 1)
+    symbols = ("A", "B", "C", "D")
+    panel = pl.DataFrame([
+        {"symbol": symbol, "name": symbol, "date": start + timedelta(days=offset),
+         "open": price, "high": price, "low": price, "close": price,
+         "volume": 1, "amount": 1000.0,
+         "signal_limit_up": False, "signal_limit_down": False}
+        for symbol in symbols
+        for offset, price in ((0, 10.0), (1, 11.0), (2, 13.0))
+    ]).sort(["symbol", "date"])
+    engine = BacktestEngine(repo=None)  # type: ignore[arg-type]
+    engine.load_panel_for_backtest = lambda *args, **kwargs: panel  # type: ignore[method-assign]
+    strategy = _strategy(filter_fn=lambda df, params: pl.col("date") == start, max_hold_days=1)
+    service = StrategyBacktestService(engine=engine, strategy_engine=_StrategyEngineStub(strategy))
+
+    full = service.run(StrategyBacktestConfig(
+        strategy_id="test", symbols=None, start=start, end=start + timedelta(days=2), mode="full",
+        matching="open_t+1", fees_pct=0, slippage_bps=0, holding_days=1,
+    ))
+
+    assert full.error is None
+    assert full.stats["full_kind"] == "candidate_execution"
+    assert full.stats["n_trades"] == 4
+    assert len(full.trades) == 1
+    assert full.trades_sampling == {
+        "method": "exit_reason_x_return_bin",
+        "population": 4,
+        "kept": 1,
+        "stratum_rule": "exit_reason x return_bin",
+        "per_stratum": 1,
+        "return_bins": 1,
+        "extreme_each": 0,
+        "per_symbol_min": 0,
+    }
+
+    position = service.run(StrategyBacktestConfig(
+        strategy_id="test", symbols=None, start=start, end=start + timedelta(days=2), mode="position",
+        matching="open_t+1", fees_pct=0, slippage_bps=0, max_positions=10,
+    ))
+
+    assert position.error is None
+    assert position.trades_sampling is None
+    assert len(position.trades) == position.stats["n_trades"]

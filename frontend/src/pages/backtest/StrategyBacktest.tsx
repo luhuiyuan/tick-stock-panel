@@ -1353,7 +1353,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     if (backtestTask && !backtestTask.isPending && backtestTask.result) {
       setResult(backtestTask.result)
       setCandidateFilterVersion(current => current === null ? undefined : current)
-      setResultTab('daily')
+      setResultTab(backtestTask.result.stats?.full_kind === 'candidate_execution' ? 'trades' : 'daily')
       setDailyPage(0)
       setTradePage(0)
       if (snapshotInput) return
@@ -1582,7 +1582,11 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
       lines.push(`时间检查状态,${result.evidence.lookahead.status}`)
     }
     lines.push(`净值曲线天数,${result.equity_curve?.length ?? 0}`)
-    lines.push(`完成交易数,${result.trades?.length ?? 0}`)
+    lines.push(`完成交易数,${s.n_trades ?? result.trades?.length ?? 0}`)
+    if (result.trades_sampling) {
+      const sampling = result.trades_sampling
+      lines.push(`交易明细抽样,"抽样 ${sampling.kept} / 全量 ${sampling.population}；按退出原因×收益区间分层，每组 ${sampling.per_stratum} 条，保留全局最高/最低各 ${sampling.extreme_each} 条，每只标的保底 ${sampling.per_symbol_min} 条；统计指标基于全量计算"`)
+    }
     lines.push(`总收益,${pct(strategyReturn)}`)
     lines.push(`年化收益,${pct(s.annual_return)}`)
     lines.push(`同期基准,${pct(benchmarkReturn)}`)
@@ -1705,6 +1709,11 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     : 'text-muted hover:bg-elevated/70 hover:text-secondary'
   }`
 
+  const tradesSampling = result?.trades_sampling ?? null
+  const isCandidateExecution = result?.stats?.full_kind === 'candidate_execution'
+  // 全量独立执行没有组合级每日成交, 明细抽样模式下不提供「每日交易」页签
+  const activeResultTab = isCandidateExecution && resultTab === 'daily' ? 'trades' : resultTab
+
   const sortedTrades = useMemo(() => {
     return [...(result?.trades ?? [])].sort((a, b) => {
       const exitCmp = String(b.exit_date).localeCompare(String(a.exit_date))
@@ -1714,6 +1723,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   }, [result?.trades])
 
   const dailyTradeRows = useMemo<DailyTradeRow[]>(() => {
+    if (isCandidateExecution) return []
     const rows = new Map<string, Omit<DailyTradeRow, 'cumulativePnl'>>()
     const ensure = (date: string) => {
       if (!rows.has(date)) {
@@ -1743,7 +1753,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
         return { ...row, cumulativePnl }
       })
       .reverse()
-  }, [result?.trades])
+  }, [result?.trades, isCandidateExecution])
 
   const tradePageCount = sortedTrades.length
     ? Math.ceil(sortedTrades.length / tradePageSize)
@@ -3287,12 +3297,13 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                   {(['daily', 'trades', 'picks', 'attribution'] as const).map(t => {
                     const attributionCount = result.factor_attribution?.factors.length ?? 0
                     if (t === 'attribution' && attributionCount === 0) return null
+                    if (t === 'daily' && isCandidateExecution) return null
                     return (
                       <button
                         key={t}
                         onClick={() => setResultTab(t)}
                         className={`px-3 py-1.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
-                          resultTab === t
+                          activeResultTab === t
                             ? 'border-accent text-accent'
                             : 'border-transparent text-secondary hover:text-foreground'
                         }`}
@@ -3300,7 +3311,9 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                         {t === 'daily'
                           ? `每日交易 (${dailyTradeRows.length})`
                           : t === 'trades'
-                          ? `交易明细 (${sortedTrades.length})`
+                          ? tradesSampling
+                            ? `交易明细 (样本 ${tradesSampling.kept} / 全量 ${tradesSampling.population})`
+                            : `交易明细 (${sortedTrades.length})`
                           : t === 'picks'
                           ? `策略分析 (${result.per_symbol_stats.length})`
                           : `因子归因 (${attributionCount})`}
@@ -3309,7 +3322,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                   })}
                 </div>
 
-                {resultTab === 'daily' && (
+                {activeResultTab === 'daily' && (
                   <div>
                     <div className="overflow-x-auto">
                     <table className="w-full min-w-[960px] text-sm text-foreground">
@@ -3395,7 +3408,13 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                   </div>
                 )}
 
-                {resultTab === 'trades' && (
+                {activeResultTab === 'trades' && (
+                  <div>
+                    {tradesSampling && (
+                      <div className="border-b border-border bg-base/40 px-4 py-2 text-[11px] leading-5 text-secondary">
+                        交易明细为展示用抽样：按退出原因 × 收益区间分层，每组最多 {tradesSampling.per_stratum} 条，保留全局最高/最低各 {tradesSampling.extreme_each} 条，并保证每只标的至少 {tradesSampling.per_symbol_min} 条；当前展示 {tradesSampling.kept} 条样本，全量 {tradesSampling.population} 条。收益、胜率、回撤等统计指标均基于全量计算，不受抽样影响。
+                      </div>
+                    )}
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[960px] text-sm text-foreground">
                       <thead className="bg-elevated">
@@ -3463,6 +3482,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-2 text-xs text-muted">
                         <span>
                           显示 {tradeStart + 1}-{tradeEnd} 条 / 共 {sortedTrades.length} 条
+                          {tradesSampling ? `（展示样本，全量 ${tradesSampling.population} 条）` : ''}
                         </span>
                         <div className="flex flex-wrap items-center gap-2">
                           <label className="flex items-center gap-1.5">
@@ -3504,9 +3524,10 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                       </div>
                     )}
                   </div>
+                  </div>
                 )}
 
-                {resultTab === 'picks' && (
+                {activeResultTab === 'picks' && (
                   <table className="w-full text-sm">
                     <thead className="bg-elevated">
                       <tr className="text-left text-secondary">
@@ -3556,7 +3577,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 )}
 
                 {/* 因子归因: 入场信号日因子值 × 成交盈亏 */}
-                {resultTab === 'attribution' && result.factor_attribution && (
+                {activeResultTab === 'attribution' && result.factor_attribution && (
                   <div className="px-4 py-3">
                     <div className="mb-1 flex items-center justify-between">
                       <span className="text-xs font-medium text-secondary">入场信号日因子均值</span>

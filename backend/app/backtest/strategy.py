@@ -851,6 +851,7 @@ class StrategyBacktestResult:
     drawdown_curve: list[dict] = field(default_factory=list)
     benchmark_curve: list[dict] = field(default_factory=list)
     trades: list[dict] = field(default_factory=list)
+    trades_sampling: dict | None = None
     per_symbol_stats: list[dict] = field(default_factory=list)
     strategy_info: dict = field(default_factory=dict)
     factor_attribution: dict | None = None
@@ -2920,6 +2921,16 @@ class StrategyBacktestService:
             except Exception as exc:  # noqa: BLE001 — 记录可选分析或用户表达式失败
                 logger.warning("factor attribution failed: %s", exc)
 
+        # 全量候选报告的 trades 只保留展示用样本; 统计指标已按全量算完, 不受影响。
+        trades_source = result.trades
+        trades_sampling = None
+        if trades_source and result_policy.include_trades:
+            from app.backtest.performance_selection import is_full_candidate_report
+            from app.backtest.trade_sampling import sample_candidate_trades
+
+            if is_full_candidate_report(result.stats):
+                trades_source, trades_sampling = sample_candidate_trades(trades_source)
+
         elapsed = (time.perf_counter() - t0) * 1000
 
         return StrategyBacktestResult(
@@ -2930,10 +2941,11 @@ class StrategyBacktestService:
             drawdown_curve=result.drawdown_curve if result_policy.include_curves else [],
             benchmark_curve=benchmark_curve,
             trades=(
-                [self._trade_to_dict(t, opening=opening if opening_order else None) for t in result.trades]
+                [self._trade_to_dict(t, opening=opening if opening_order else None) for t in trades_source]
                 if result_policy.include_trades
                 else []
             ),
+            trades_sampling=trades_sampling,
             per_symbol_stats=(
                 result.per_symbol_stats
                 if result_policy.include_per_symbol_stats
@@ -3348,15 +3360,25 @@ class StrategyBacktestService:
             "execution_backend": s.execution_backend,
         } if result_policy.include_strategy_info else {}
 
-        trades = (
-            [self._trade_to_dict(t) for t in result.trades]
-            if result_policy.include_trades
-            else []
-        )
+        # 全量候选报告的 trades 只保留展示用样本; 统计指标已按全量算完, 不受影响。
+        source_trades = result.trades
+        chosen_indices: list[int] = []
+        trades_sampling = None
+        if result_policy.include_trades and source_trades:
+            from app.backtest.performance_selection import is_full_candidate_report
+
+            if is_full_candidate_report(result.stats):
+                from app.backtest.trade_sampling import sample_candidate_trade_indices
+
+                chosen_indices, trades_sampling = sample_candidate_trade_indices(source_trades)
+            else:
+                chosen_indices = list(range(len(source_trades)))
+        trades = [self._trade_to_dict(source_trades[i]) for i in chosen_indices]
         # 入场时间戳补分钟: 交易记录携带触发分钟 (HH:MM), 与日线回测的纯日期区分。
-        for i, trade in enumerate(trades):
+        for pos, source_index in enumerate(chosen_indices):
+            trade = trades[pos]
             if etf:
-                trade.update(details[i])
+                trade.update(details[source_index])
                 continue
             entry_text = str(trade.get("entry_date") or "")
             try:
@@ -3389,6 +3411,7 @@ class StrategyBacktestService:
             drawdown_curve=result.drawdown_curve if result_policy.include_curves else [],
             benchmark_curve=benchmark_curve,
             trades=trades,
+            trades_sampling=trades_sampling,
             per_symbol_stats=(
                 result.per_symbol_stats
                 if result_policy.include_per_symbol_stats

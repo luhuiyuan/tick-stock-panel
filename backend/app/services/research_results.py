@@ -140,10 +140,13 @@ def read_strategy_research_result(
             if isinstance(item, dict)
         ]
     total = len(items)
-    return {
+    payload = {
         "job_id": job_id,
         "section": section,
         "items": items[offset:offset + limit],
         "total": total,
         "next_offset": offset + limit if offset + limit < total else None,
     }
+    if section == "trades":
+        payload["sampling"] = archive.get("trades_sampling")
+    return payload

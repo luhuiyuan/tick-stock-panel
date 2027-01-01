@@ -2489,6 +2489,17 @@ export interface EtfOpenPosition extends Pick<StrategyBacktestTrade, 'symbol' | 
   queue_remaining: number | null
 }
 
+export interface TradesSampling {
+  method: string
+  population: number
+  kept: number
+  stratum_rule: string
+  per_stratum: number
+  return_bins: number
+  extreme_each: number
+  per_symbol_min: number
+}
+
 export interface StrategyBacktestResult {
   run_id: string
   config: Record<string, any>
@@ -2507,6 +2518,8 @@ export interface StrategyBacktestResult {
   drawdown_curve: { date: string; value: number }[]
   benchmark_curve?: { date: string; value: number; close?: number; name?: string; symbol?: string }[]
   trades: StrategyBacktestTrade[]
+  /** 全量候选报告的交易明细为展示用抽样时存在; 统计指标仍基于全量 */
+  trades_sampling?: TradesSampling | null
   /** v1 因子归因: 入场信号日因子值快照 × 成交盈亏 (胜/败单均值对比); 无评分因子或分钟路径时为 null */
   factor_attribution?: {
     factors: { factor: string; win_mean: number | null; lose_mean: number | null; win_n: number; lose_n: number }[]
