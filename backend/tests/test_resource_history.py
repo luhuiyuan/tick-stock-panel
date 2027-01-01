@@ -69,6 +69,26 @@ def test_collect_and_record(monkeypatch):
     assert hist.latest_cpu_percent() == 50.0
 
 
+def test_fallback_cpu_first_sample_only_builds_baseline(monkeypatch):
+    """非 cgroup 环境回退 psutil: 首点只建基线 (首调恒 0.0 不入库), 次点起才记录。"""
+    monkeypatch.setattr(rh, "_read_cpu_usage_usec", lambda: None)
+    calls = []
+    monkeypatch.setattr(rh, "sample_cpu_percent_fallback", lambda: calls.append(1) or 12.0)
+    monkeypatch.setattr(rh, "sample_memory_percent", lambda: (30.0, 0.0))
+    hist = ResourceHistory(interval_seconds=5, window_seconds=30)
+
+    assert hist.collect_and_record(mono=10.0, wall=1000.0) is False
+    assert calls == [1]
+    assert hist.snapshot()["t"] == []
+
+    assert hist.collect_and_record(mono=15.0, wall=1005.0) is True
+    snap = hist.snapshot()
+    assert snap["t"] == [1005]
+    assert snap["cpu"] == [12.0]
+    assert snap["mem"] == [30.0]
+    assert calls == [1, 1]
+
+
 def test_start_stop_is_idempotent(monkeypatch):
     hist = ResourceHistory(interval_seconds=0.5, window_seconds=2)
     monkeypatch.setattr(rh, "_read_cpu_usage_usec", lambda: None)
@@ -78,7 +98,8 @@ def test_start_stop_is_idempotent(monkeypatch):
     first = hist._thread
     hist.start()
     assert hist._thread is first
-    time.sleep(0.8)
+    # 第 1 个 tick (0.5s) 只建 psutil 基线, 第 2 个 tick (1.0s) 才记录
+    time.sleep(1.3)
     hist.stop()
     assert hist._thread is None
     assert len(hist.snapshot()["t"]) >= 1

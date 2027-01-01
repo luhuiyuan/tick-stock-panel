@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 
+import pytest
 from fastapi import FastAPI
 
 from app.bootstrap.lifespan import _bootstrap_storage_and_seeds
@@ -51,3 +53,56 @@ def test_worker_mode_does_not_block_startup_on_enriched_refresh(tmp_path, monkey
     )
 
     assert calls == [{"background": True, "warm_enriched": True}]
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("worker", ["resource_history", "worker_background"]),
+        ("cloud", ["resource_history"]),
+    ],
+)
+def test_lifespan_starts_resource_history_in_both_modes(tmp_path, monkeypatch, mode, expected):
+    """回归: worker 模式也提供运行状态页, 资源历史采样必须与面板模式一样启动。"""
+    from app.bootstrap import lifespan as lifespan_mod
+    from app.services import resource_history, worker_data_sync
+
+    worker_runtime.save_runtime_config(
+        mode=mode, cloud_url="https://example.com", data_dir=tmp_path,
+    )
+    app = FastAPI()
+    store = type("Store", (), {"data_dir": tmp_path})()
+    repo = object()
+    events: list[str] = []
+
+    monkeypatch.setattr(lifespan_mod, "_bootstrap_storage_and_seeds", lambda *a, **k: (store, repo, []))
+    monkeypatch.setattr(lifespan_mod, "_bootstrap_providers_and_extensions", lambda *a, **k: None)
+
+    async def _fake_market(*a, **k):
+        return None
+
+    async def _fake_shutdown(*a, **k):
+        return None
+
+    monkeypatch.setattr(lifespan_mod, "_bootstrap_market_and_schedulers", _fake_market)
+    monkeypatch.setattr(lifespan_mod, "_bootstrap_strategies_and_monitors", lambda *a, **k: object())
+    monkeypatch.setattr(lifespan_mod, "_shutdown_runtime", _fake_shutdown)
+    monkeypatch.setattr(resource_history, "start_resource_history", lambda: events.append("resource_history"))
+    monkeypatch.setattr(
+        worker_runtime, "start_worker_background",
+        lambda data_dir=None: events.append("worker_background") or True,
+    )
+    monkeypatch.setattr(worker_data_sync, "build_manifest", lambda *a, **k: {})
+
+    async def _run():
+        async with lifespan_mod.run_application_lifespan(
+            app,
+            data_store_cls=lambda: store,
+            repository_cls=lambda s: repo,
+            quote_service_cls=lambda *a, **k: None,
+            log=logging.getLogger("test"),
+        ):
+            pass
+
+    asyncio.run(_run())
+    assert events == expected

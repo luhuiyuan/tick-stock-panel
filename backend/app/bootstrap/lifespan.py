@@ -709,15 +709,15 @@ async def run_application_lifespan(
         seeded_signals,
         log=log,
     )
+    from app.services.resource_history import start_resource_history
     from app.services.worker_runtime import is_worker_mode, start_worker_background
 
+    # 运行状态卡片的历史曲线采样 (每 5s, 环形缓冲 30 分钟), 与业务互不阻塞。
+    # 运行状态页在面板模式和 worker 模式下都可访问, 采样必须无条件启动。
+    start_resource_history()
     if is_worker_mode(store.data_dir):
         start_worker_background(store.data_dir)
     else:
-        # 运行状态卡片的历史曲线采样 (每 5s, 环形缓冲 30 分钟), 与业务互不阻塞。
-        from app.services.resource_history import start_resource_history
-
-        start_resource_history()
         # 后台预热 manifest 摘要缓存，避免首个 worker 请求触发全量哈希。
         try:
             import threading

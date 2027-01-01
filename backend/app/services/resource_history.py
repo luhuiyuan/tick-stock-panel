@@ -239,6 +239,7 @@ class ResourceHistory:
         self._thread: threading.Thread | None = None
         self._last_cpu_usec: int | None = None
         self._last_cpu_mono: float | None = None
+        self._fallback_cpu_baseline = False
 
     # ---- 生命周期 ----
     def start(self) -> None:
@@ -248,6 +249,7 @@ class ResourceHistory:
             self._stop.clear()
             self._last_cpu_usec = _read_cpu_usage_usec()
             self._last_cpu_mono = time.monotonic() if self._last_cpu_usec is not None else None
+            self._fallback_cpu_baseline = False
             self._thread = threading.Thread(
                 target=self._run,
                 name="resource-history",
@@ -273,6 +275,12 @@ class ResourceHistory:
     # ---- 采样 ----
     def _consume_cpu_sample(self, usage_usec: int | None, mono: float) -> float | None:
         if usage_usec is None:
+            # 非 cgroup 环境回退 psutil: cpu_percent(interval=None) 首次调用只建立
+            # 基线、返回值恒为 0.0 无意义; 与 cgroup 分支一致, 首点只建基线不入库。
+            if not self._fallback_cpu_baseline:
+                self._fallback_cpu_baseline = True
+                sample_cpu_percent_fallback()
+                return None
             return sample_cpu_percent_fallback()
         last_usec = self._last_cpu_usec
         last_mono = self._last_cpu_mono
