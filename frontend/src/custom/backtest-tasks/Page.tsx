@@ -467,15 +467,16 @@ function LegacyBacktestTasks({ readOnly = false }: { readOnly?: boolean }) {
         <div className="min-h-0 flex-1 overflow-auto rounded-btn border border-border bg-surface">
           <table className="w-full table-fixed text-sm">
             <colgroup>
-              <col className="w-[4%]" />
-              <col className="w-[9%]" />
-              <col className="w-[14%]" />
-              <col className="w-[13%]" />
+              <col className="w-[3%]" />
+              <col className="w-[8%]" />
               <col className="w-[12%]" />
-              <col className="w-[13%]" />
-              <col className="w-[6%]" />
+              <col className="w-[12%]" />
+              <col className="w-[11%]" />
+              <col className="w-[12%]" />
+              <col className="w-[5%]" />
               <col className="w-[10%]" />
-              <col className="w-[19%]" />
+              <col className="w-[10%]" />
+              <col className="w-[17%]" />
             </colgroup>
             <thead className="sticky top-0 z-10 border-b border-border bg-elevated text-left text-xs text-muted">
               <tr>
@@ -499,12 +500,13 @@ function LegacyBacktestTasks({ readOnly = false }: { readOnly?: boolean }) {
                 <th className="px-3 py-2 font-medium">指标</th>
                 <th className="px-3 py-2 font-medium">耗时</th>
                 <th className="px-3 py-2 font-medium">提交时间</th>
+                <th className="px-3 py-2 font-medium">完成时间</th>
                 <th className="px-3 py-2 text-right font-medium">操作</th>
               </tr>
             </thead>
             <tbody>
               {jobs.length === 0 && (
-                <tr><td colSpan={9} className="px-3 py-10 text-center text-muted">
+                <tr><td colSpan={10} className="px-3 py-10 text-center text-muted">
                   {loading ? '加载中…'
                     : strategy || status || dateFrom || dateTo
                       ? '没有符合条件的任务，试试调整关键词或筛选条件'
@@ -573,6 +575,9 @@ function LegacyBacktestTasks({ readOnly = false }: { readOnly?: boolean }) {
                   <td className="px-3 py-2.5 text-xs text-secondary">{fmtDuration(job.duration_ms)}</td>
                   <td className="px-3 py-2.5 text-xs text-muted">
                     {job.created_at ? new Date(job.created_at).toLocaleString('zh-CN', { hour12: false }) : '—'}
+                  </td>
+                  <td className="px-3 py-2.5 text-xs text-muted">
+                    {job.finished_at ? new Date(job.finished_at).toLocaleString('zh-CN', { hour12: false }) : '—'}
                   </td>
                   <td className="px-3 py-2.5">
                     <div className="flex flex-wrap items-center justify-end gap-1">
