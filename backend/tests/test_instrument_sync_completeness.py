@@ -297,3 +297,69 @@ def test_postmarket_keeps_search_and_universe_and_reports_failure(
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(repo=repo)))
     results = search_instruments(request, q="300996", limit=10, asset_types="stock")["results"]
     assert results[0]["symbol"] == "300996.SZ" and results[0]["name"] == "旧名称"
+
+
+# ---------- 数据源自身不覆盖北交所（qatdx/pytdx） ----------
+
+
+def _provider_declaring(markets, rows_by_call):
+    calls = []
+
+    def get_instruments(asset_type="stock"):
+        calls.append(asset_type)
+        reply = rows_by_call.pop(0) if rows_by_call else []
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    provider = SimpleNamespace(
+        name="qatdx", instrument_exchanges=markets, get_instruments=get_instruments,
+    )
+    return provider, calls
+
+
+def _custom_provider(monkeypatch, provider):
+    monkeypatch.setattr(preferences, "get_daily_data_provider", lambda: provider.name)
+    monkeypatch.setattr(custom, "is_custom_provider", lambda name: True)
+    monkeypatch.setattr(custom, "get_provider", lambda name: provider)
+    monkeypatch.setattr(instrument_sync, "sleep", Mock())
+
+
+def test_declared_exchanges_without_beijing_syncs(tmp_path, monkeypatch):
+    """qatdx 只覆盖沪深时，不再要求 BJ，也不再白等北交所重试。"""
+    rows = [
+        {"symbol": s, "name": "新名称", "code": s[:6], "exchange": s[-2:], "type": "stock"}
+        for s in ("600312.SH", "000001.SZ", "300996.SZ")
+    ]
+    provider, calls = _provider_declaring(("SH", "SZ"), [rows])
+    _custom_provider(monkeypatch, provider)
+
+    assert instrument_sync.sync_instruments(tmp_path) == 3
+    assert calls == ["stock"]
+    updated = pl.read_parquet(tmp_path / "instruments" / "instruments.parquet")
+    assert updated["symbol"].to_list() == ["600312.SH", "000001.SZ", "300996.SZ"]
+
+
+def test_declared_exchanges_still_require_shenzhen_ranges(tmp_path, monkeypatch):
+    """放宽北交所要求不等于放行残缺名单：声明沪深就仍必须有沪市与两个深市代码段。"""
+    rows = [{"symbol": s, "name": "新名称"} for s in ("600312.SH", "000001.SZ")]
+    provider, _ = _provider_declaring(("SH", "SZ"), [rows, rows, rows])
+    _custom_provider(monkeypatch, provider)
+
+    with pytest.raises(instrument_sync.InstrumentSyncError, match=r"深市.*30"):
+        instrument_sync.sync_instruments(tmp_path)
+    assert not (tmp_path / "instruments" / "instruments.parquet").exists()
+
+
+def test_declared_exchanges_can_reuse_existing_sh_sz_table(tmp_path, monkeypatch):
+    """本地原表只有沪深（之前成功同步的结果）时，失败应保留原表而不是判定无完整名单。"""
+    target = _seed(tmp_path, ["SH", "SZ"])
+    before = target.read_bytes()
+    provider, _ = _provider_declaring(
+        ("SH", "SZ"), [TimeoutError("boom"), TimeoutError("boom"), TimeoutError("boom")],
+    )
+    _custom_provider(monkeypatch, provider)
+
+    with pytest.raises(instrument_sync.InstrumentSyncError, match="已保留原名单"):
+        instrument_sync.sync_instruments(tmp_path)
+    assert target.read_bytes() == before

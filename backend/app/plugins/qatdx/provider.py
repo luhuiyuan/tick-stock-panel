@@ -164,7 +164,7 @@ def _as_date(value: Any) -> date | None:
 # 实测 6 主站并行约 7.7ms/只 (全市场 5228 只约 40s), 远快于逐只建连的 40~60ms。
 _INTRADAY_CHUNK = 100
 _INTRADAY_WORKERS = 6
-# 全市场标的缓存: get_instruments 要拉 3 个市场的证券列表(market=2 还常失败重试),
+# 全市场标的缓存: get_instruments 要拉沪深两个市场的证券列表,
 # 每轮都拉会白等十几秒; 证券列表一天内几乎不变, 缓存一小时。
 _UNIVERSE_TTL_S = 3600
 _universe_cache: dict[str, Any] = {"at": 0.0, "symbols": []}
@@ -518,6 +518,9 @@ def _symbol_of_block_code(code: str) -> str | None:
 class QatdxProvider:
     name = "qatdx"
     minute_history_days = 60
+    # pytdx 这批主站不提供北交所（market=2 一律抛 TdxFunctionCallError），
+    # 该源的股票名单只覆盖沪深两市；维表同步按此范围校验，不要求 BJ。
+    instrument_exchanges = ("SH", "SZ")
 
     def __init__(self) -> None:
         self.builtin = True
@@ -532,7 +535,8 @@ class QatdxProvider:
 
     def get_instruments(self, asset_type: str = "stock") -> list[dict]:
         rows: list[dict] = []
-        markets = (0, 1, 2) if asset_type in {"stock", "bond"} else (0, 1)
+        # market=2（北交所）主站不支持，不请求，避免每次同步白等重试。
+        markets = (0, 1)
         for market in markets:
             try:
                 listed = client.security_list(market)

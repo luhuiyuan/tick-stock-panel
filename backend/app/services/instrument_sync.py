@@ -40,15 +40,33 @@ def _market_names(markets: Iterable[str]) -> str:
     return "、".join(f"{_EXCHANGES[ex]}（{ex}）" for ex in markets)
 
 
-def _coverage_error(symbols: Iterable[str | None], expected: tuple[str, ...]) -> str | None:
+def _provider_exchanges(provider) -> tuple[str, ...]:
+    """数据源声明的股票市场覆盖范围；未声明或无效时按三市要求。
+
+    qatdx 等基于 pytdx 的源不提供北交所（market=2 直接报错），硬要求 BJ 会让
+    维表同步永远失败，这类源需声明 ``instrument_exchanges``。
+    """
+    declared = getattr(provider, "instrument_exchanges", None)
+    if isinstance(declared, (tuple, list, set, frozenset)):
+        markets = tuple(ex for ex in _EXCHANGES if ex in declared)
+        if markets:
+            return markets
+    return tuple(_EXCHANGES)
+
+
+def _coverage_error(symbols: Iterable[str | None], expected: tuple[str, ...],
+                    *, allow_extra: bool = False) -> str | None:
     # 首次同步和修复残缺名单也要校验两个深市板块，不能以旧文件的覆盖范围为准。
+    # allow_extra: 既有名单里可以有数据源不覆盖的市场（例如切到 qatdx 前留下的 BJ），
+    # 只要 expected 覆盖完整即可沿用。
+    allowed = tuple(_EXCHANGES) if allow_extra else expected
     markets = set()
     sz_ranges = set()
     seen = set()
     for symbol in symbols:
         code, _, market = (symbol or "").rpartition(".")
-        if market not in expected or len(code) != 6 or not code.isascii() or not code.isdigit():
-            return f"{_market_names(expected)}股票代码或市场异常"
+        if market not in allowed or len(code) != 6 or not code.isascii() or not code.isdigit():
+            return f"{_market_names(allowed)}股票代码或市场异常"
         if symbol in seen:
             return f"{_market_names([market])}股票代码重复"
         seen.add(symbol)
@@ -63,12 +81,12 @@ def _coverage_error(symbols: Iterable[str | None], expected: tuple[str, ...]) ->
     return None
 
 
-def _can_reuse(path: Path) -> bool:
+def _can_reuse(path: Path, expected: tuple[str, ...] = tuple(_EXCHANGES)) -> bool:
     if not path.is_file():
         return False
     try:
         symbols = pl.read_parquet(path, columns=["symbol"], glob=False)["symbol"]
-        return _coverage_error(symbols, tuple(_EXCHANGES)) is None
+        return _coverage_error(symbols, expected, allow_extra=True) is None
     except Exception as exc:  # noqa: BLE001
         logger.warning("原股票名单无法读取: %s", type(exc).__name__)
         return False
@@ -122,6 +140,8 @@ def _custom_instrument_fetcher() -> Callable[[], list[dict]] | None:
     if not callable(fetch):
         return None
 
+    expected = _provider_exchanges(provider)
+
     def fetch_rows() -> list[dict]:
         items = fetch("stock")
         if isinstance(items, pl.DataFrame):
@@ -131,6 +151,8 @@ def _custom_instrument_fetcher() -> Callable[[], list[dict]] | None:
             return []
         return _enrich_shares_via_provider(provider, rows)
 
+    # 供 _fetch_complete_snapshot 读取该源要求的市场范围，不改变调用契约。
+    fetch_rows.instrument_exchanges = expected  # type: ignore[attr-defined]
     return fetch_rows
 
 
@@ -244,7 +266,9 @@ def _fetch_complete_snapshot(path: Path) -> list[dict]:
     custom_fetch = _custom_instrument_fetcher()
     requests: dict[tuple[str, ...], Callable[[], list[dict]]]
     if custom_fetch is not None:
-        requests = {tuple(_EXCHANGES): custom_fetch}
+        # 自定义源按自身声明的市场范围校验；未声明时仍要求三市齐全。
+        markets = getattr(custom_fetch, "instrument_exchanges", None)
+        requests = {(tuple(markets) if markets else tuple(_EXCHANGES)): custom_fetch}
         current_limits = True
     else:
         tf = get_client()
@@ -280,8 +304,9 @@ def _fetch_complete_snapshot(path: Path) -> list[dict]:
         summary = "，".join(failures)
         logger.warning("股票名单第 %d 次同步未完成: %s", attempt, summary)
 
+    required = tuple(ex for key in requests for ex in key)
     raise InstrumentSyncError(
-        f"{summary}，已重试 {len(_RETRY_DELAYS)} 次", can_reuse=_can_reuse(path),
+        f"{summary}，已重试 {len(_RETRY_DELAYS)} 次", can_reuse=_can_reuse(path, required),
     )
 
 

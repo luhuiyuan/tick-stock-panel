@@ -55,11 +55,16 @@ def test_get_instruments_skips_shanghai_indices(monkeypatch: pytest.MonkeyPatch)
     }
 
     def fake_list(market: int):
+        seen.append(market)
         return listed.get(market, [])
 
+    seen: list[int] = []
     monkeypatch.setattr(qclient, "security_list", fake_list)
-    rows = qprovider.QatdxProvider().get_instruments("stock")
-    # 市场遍历顺序是 深(0) → 沪(1) → 北(2), 与"沪市指数被剔除"无关
+    provider = qprovider.QatdxProvider()
+    rows = provider.get_instruments("stock")
+    # 市场遍历顺序是 深(0) → 沪(1), 不请求主站不支持的北交所(2)
+    assert seen == [0, 1]
+    assert provider.instrument_exchanges == ("SH", "SZ")
     assert sorted(r["symbol"] for r in rows) == ["000001.SZ", "600000.SH"]
 
 
