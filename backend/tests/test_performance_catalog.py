@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app.api import performance_research
 from app.services.backtest_job_store import BacktestJobStore
 from app.services.performance_catalog import PerformanceCatalog, collect_objects
+from app.services.performance_queue import PerformanceQueue
 from app.strategy import custom_signals
 
 
@@ -49,6 +50,34 @@ def test_api_exposes_real_objects_but_does_not_dispatch_without_baseline(tmp_pat
     assert store.list() == []
     assert client.get("/api/performance-research/versions/signal/signal_a").json()["versions"][0]["current"]
     assert client.get("/api/performance-research/versions/signal/unknown").status_code == 404
+
+
+def test_legacy_research_tables_are_rebuilt(tmp_path):
+    store = BacktestJobStore(tmp_path)
+    with store.connection() as db:
+        db.execute("DROP TABLE IF EXISTS performance_versions")
+        db.execute(
+            "CREATE TABLE performance_versions (sequence INTEGER PRIMARY KEY, kind TEXT NOT NULL, "
+            "object_id TEXT NOT NULL, fingerprint TEXT NOT NULL, created_at TEXT NOT NULL, daily INTEGER NOT NULL)"
+        )
+        db.execute(
+            "INSERT INTO performance_versions (kind, object_id, fingerprint, created_at, daily) "
+            "VALUES ('signal', 'old', 'f', '2026-01-01', 1)"
+        )
+        db.execute(
+            "CREATE TABLE performance_plans (id TEXT PRIMARY KEY, payload TEXT NOT NULL, "
+            "job_id TEXT UNIQUE, created_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execute(
+            "INSERT INTO performance_plans (id, payload, created_at, attempts) "
+            "VALUES ('plan_old', '{}', '2026-01-01', 0)"
+        )
+    store = BacktestJobStore(tmp_path)
+    catalog = PerformanceCatalog(store)
+    assert catalog.list_current() == []
+    assert PerformanceQueue(store).candidates() == []
+    catalog.reconcile([("signal", "s", "Signal", True, {"threshold": 1})])
+    assert [row["id"] for row in catalog.list_current()] == ["s"]
 
 
 def test_background_strategy_registration_preserves_signal_versions(tmp_path):

@@ -151,6 +151,12 @@ class BacktestJobStore:
                 "research_batches",
             ):
                 conn.execute(f"DROP TABLE IF EXISTS {table}")
+            version_cols = {r[1] for r in conn.execute("PRAGMA table_info(performance_versions)").fetchall()}
+            if version_cols and "is_current" not in version_cols:
+                conn.execute("DROP TABLE IF EXISTS performance_versions")
+            plan_cols = {r[1] for r in conn.execute("PRAGMA table_info(performance_plans)").fetchall()}
+            if plan_cols and "state" not in plan_cols:
+                conn.execute("DROP TABLE IF EXISTS performance_plans")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS jobs ("
                 "id TEXT PRIMARY KEY, "
