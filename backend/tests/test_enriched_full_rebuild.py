@@ -196,15 +196,22 @@ def test_stale_staging_swept_on_full_rebuild(tmp_path, monkeypatch):
 
 
 def test_adaptive_sym_batch_shrinks_only_on_small_ram(monkeypatch):
-    """小内存: 按目标行数收缩; 大内存: 保持用户设置 (#208)。"""
+    """小内存: 按目标行数收缩; 大内存且可用充裕: 保持用户设置 (#208)。"""
     monkeypatch.setattr(pipeline, "_total_ram_bytes", lambda: 2 * 1024 ** 3)
+    monkeypatch.setattr(pipeline, "_memory_available_bytes", lambda: 2 * 1024 ** 3)
     got = pipeline._adaptive_sym_batch(1000, 1500)
     assert got == max(pipeline._BATCH_MIN_SYMBOLS, min(1000, 150_000 // 1500))
     # 行数极少时不低于下限
     assert pipeline._adaptive_sym_batch(1000, 1) == 1000
 
     monkeypatch.setattr(pipeline, "_total_ram_bytes", lambda: 16 * 1024 ** 3)
+    monkeypatch.setattr(pipeline, "_memory_available_bytes", lambda: 8 * 1024 ** 3)
     assert pipeline._adaptive_sym_batch(1000, 1500) == 1000
+    # 大内存但真实可用紧张 (同容器兄弟进程占用): 批次仍收窄削峰
+    monkeypatch.setattr(pipeline, "_memory_available_bytes", lambda: 1024 ** 3)
+    assert pipeline._adaptive_sym_batch(1000, 1500) == max(
+        pipeline._BATCH_MIN_SYMBOLS, min(1000, 75_000 // 1500),
+    )
 
 
 def test_history_window_batched_equals_direct(tmp_path):

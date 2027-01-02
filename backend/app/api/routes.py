@@ -77,6 +77,104 @@ def health() -> dict:
     }
 
 
+@router.get("/api/system/gc-frames")
+def gc_frames(request: Request) -> dict:
+    """诊断: 扫描进程内 >50MB 的 polars DataFrame/Series, 报告形状与持有者。
+
+    用于 OOM 排查: cgroup 匿名内存高企时, 先看哪条缓存把宽帧拴在内存里。
+    """
+    import gc
+
+    import polars as pl
+
+    repo = getattr(request.app.state, "repo", None)
+    known: dict[int, str] = {}
+    for name in (
+        "_enriched_history_cache", "_enriched_cache", "_live_agg_cache",
+        "_instruments_cache", "_historical_shares_cache",
+    ):
+        obj = getattr(repo, name, None)
+        if obj is not None and isinstance(obj, pl.DataFrame):
+            known[id(obj)] = name
+    snap = getattr(repo, "_enriched_history_snapshot", None)
+    if isinstance(snap, tuple):
+        for part in snap:
+            if isinstance(part, pl.DataFrame):
+                known[id(part)] = f"_enriched_history_snapshot[{len(known)}]"
+
+    def _attr_chain(obj, depth: int = 4) -> list[str]:
+        """从对象出发沿 referrers 回溯到持有它的属性名。"""
+        import types
+
+        seen = {id(obj)}
+        frontier = [obj]
+        chains: list[str] = []
+        for _ in range(depth):
+            nxt: list = []
+            for cur in frontier:
+                for ref in gc.get_referrers(cur):
+                    if id(ref) in seen:
+                        continue
+                    seen.add(id(ref))
+                    desc = None
+                    if isinstance(ref, dict):
+                        for key, val in ref.items():
+                            try:
+                                if val is cur:
+                                    desc = f"dict[{key!r}]"
+                                    break
+                            except TypeError:
+                                continue
+                        if desc is None:
+                            nxt.append(ref)
+                    if desc is None:
+                        # 实例属性: 在 __dict__ 里找
+                        for attr_ref in gc.get_referrers(ref):
+                            if isinstance(attr_ref, dict):
+                                for key, val in attr_ref.items():
+                                    try:
+                                        if val is ref:
+                                            desc = f"{type(ref).__name__}.{key}"
+                                            break
+                                    except TypeError:
+                                        continue
+                                if desc is not None:
+                                    break
+                    if desc is not None:
+                        chains.append(desc)
+                    else:
+                        nxt.append(ref)
+                if len(chains) >= 8:
+                    return chains
+            frontier = nxt[:200]
+            if not frontier:
+                break
+        return chains
+
+    big: list[dict] = []
+    for obj in gc.get_objects():
+        if not isinstance(obj, (pl.DataFrame, pl.Series)):
+            continue
+        try:
+            if obj.is_empty():
+                continue
+            size = obj.estimated_size()
+        except Exception:  # noqa: BLE001
+            continue
+        if size < 50 * 1024 * 1024:
+            continue
+        big.append({
+            "kind": type(obj).__name__,
+            "size_mb": round(size / 1048576, 1),
+            "shape": list(obj.shape),
+            "columns": obj.columns if isinstance(obj, pl.DataFrame) else obj.name,
+            "repo_attr": known.get(id(obj)),
+            "attr_chain": _attr_chain(obj),
+        })
+    big.sort(key=lambda item: -item["size_mb"])
+    return {"big_frames": big[:20]}
+
+
 @router.get("/api/system/resources")
 def system_resources(request: Request) -> dict:
     """当前服务器资源使用情况 (CPU / 内存 / 磁盘), 前端运行状态展示用。"""
@@ -84,7 +182,7 @@ def system_resources(request: Request) -> dict:
 
     repo = getattr(request.app.state, "repo", None)
     data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
-    return system_resources_snapshot(data_dir)
+    return system_resources_snapshot(data_dir, repo=repo)
 
 
 @router.get("/api/capabilities")

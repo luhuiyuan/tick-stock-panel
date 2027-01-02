@@ -410,6 +410,51 @@ def _resolve_needed(needed: set[str] | None) -> set[str]:
     return want
 
 
+# 历史宽表常驻内存的兜底指标列: rps_rotation 直接消费 change_pct,
+# prev_close 是涨跌幅/振幅等展示列的依赖。
+_HISTORY_CACHE_BASE_INDICATORS: frozenset[str] = frozenset({"prev_close", "change_pct"})
+
+# 历史宽表白名单保留的非信号/非指标列: 偏离展示列、涨跌停事实与维表元数据。
+_HISTORY_CACHE_KEEP_COLUMNS: frozenset[str] = frozenset({
+    "deviate_3d", "deviate_10d", "deviate_30d",
+    "limit_up_price", "limit_down_price",
+    "turnover_rate", "consecutive_limit_ups", "consecutive_limit_downs",
+    "name", "total_shares", "float_shares",
+    "prev_close", "change_pct",
+})
+
+
+def _indicator_closure_for_signals(needed: set[str]) -> set[str]:
+    """推导 `needed` 信号列依赖的指标列闭包, 供 compute_indicators 按需计算。
+
+    历史宽表此前对全帧计算全部 62 个指标列 (399MB Float64), 其中绝大多数
+    只被未注入的信号引用。这里取 needed 信号表达式的 root_names 与指标列
+    求交集, 再展开依赖闭包; 读取方对缺列本就按需重算 (get_daily 的列投影
+    快路径回退), 因此漏列只会走慢路径, 不会错值。
+    """
+    want: set[str] = set(_HISTORY_CACHE_BASE_INDICATORS)
+    want |= {name for name in needed if name in _ALL_INDICATOR_COLS}
+    exprs = _get_custom_signal_exprs()
+    # 组合信号 (csg_) 的表达式可能引用其它信号列, 传递展开其指标依赖。
+    pending = [name for name in needed if name in exprs]
+    visited: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        try:
+            roots = exprs[name].meta.root_names()
+        except Exception:  # noqa: BLE001 — 表达式不可解析时保底为全量指标
+            return set(_ALL_INDICATOR_COLS)
+        for root in roots:
+            if root in _ALL_INDICATOR_COLS:
+                want.add(root)
+            elif root in exprs and root not in visited:
+                pending.append(root)
+    return _resolve_needed(want)
+
+
 def compute_indicators(
     df: pl.DataFrame,
     needed: set[str] | None = None,
@@ -1702,6 +1747,7 @@ def attach_deviation_columns_today(
 _STAGING_ROOT = Path(".staging") / "enriched_rebuild"
 _STALE_STAGING_MAX_AGE_S = 24 * 3600
 _RAM_LARGE_BYTES = 8 * 1024 ** 3      # ≥8GB 视为内存充裕, 批次保持用户设置
+_RAM_TIGHT_AVAILABLE_BYTES = 2 * 1024 ** 3  # 真实可用 <2GiB 时批次再减半
 _BATCH_TARGET_ROWS = 150_000          # 小内存单批目标行数 (宽表 ~60-80MB)
 _BATCH_MIN_SYMBOLS = 50
 _MERGE_DATE_CHUNKS = 15               # 最终合并按日期切 15 块流式执行
@@ -1715,9 +1761,29 @@ def _total_ram_bytes() -> int | None:
         return None
 
 
+def _memory_available_bytes() -> int | None:
+    """cgroup 感知的真实可用内存 (含同容器内沙箱等兄弟进程占用)。"""
+    try:
+        from app.services.memory_budget import memory_budget
+        return memory_budget().available_bytes
+    except Exception:
+        return None
+
+
 def _adaptive_sym_batch(default_batch: int, rows_per_symbol: int) -> int:
-    """小内存机器按单批目标行数收缩批次; 大内存机器保持原值 (#208)。"""
+    """按机器总内存与真实可用内存收缩批次 (#208)。
+
+    容器/桌面机总内存 ≥8GB 时批次保持用户设置; 但同容器跑着沙箱、远程
+    worker 等兄弟进程时真实可用可能只剩 1-2GiB — 此时单批目标行数减半,
+    降低全市场重计算的中间副本峰值, 避免 OOM。
+    """
     if (_total_ram_bytes() or 0) >= _RAM_LARGE_BYTES:
+        available = _memory_available_bytes()
+        if available is not None and available < _RAM_TIGHT_AVAILABLE_BYTES:
+            return max(
+                _BATCH_MIN_SYMBOLS,
+                min(default_batch, _BATCH_TARGET_ROWS // 2 // max(rows_per_symbol, 1)),
+            )
         return default_batch
     return max(
         _BATCH_MIN_SYMBOLS,
@@ -1794,15 +1860,24 @@ def compute_enriched_history_window(
 
         rows_per_sym = max(1, df_hist.height // max(len(symbols), 1))
         sym_batch = _adaptive_sym_batch(preferences.get_enriched_batch_size(), rows_per_sym)
+    materialized_extra: set[str] = set()
     if include_signals and len(symbols) > sym_batch:
         # 截面因子 (rps_* / 行业 RPS) 要全市场同日排名, 批内排名是错的 (被覆盖率守卫置空)。
         # 信号引用到的这类列在分批前对整帧物化一次, 批内 materialize 见列已存在即跳过。
+        # 物化闭包可达数百列 × 全市场行数 (GB 级), 仅作批内计算输入;
+        # 批计算完成后必须从宽表剔除, 否则全量透传会把常驻缓存撑大数倍。
+        pre_cols = set(df_hist.columns)
         df_hist = _materialize_cross_section_signal_factors(df_hist, needed)
+        materialized_extra = set(df_hist.columns) - pre_cols
     parts: list[pl.DataFrame] = []
+    indicator_needed = (
+        None if needed is None else _indicator_closure_for_signals(needed)
+    )
     for bs in range(0, len(symbols), sym_batch):
         batch = symbols[bs:bs + sym_batch]
         part = df_hist.filter(pl.col("symbol").is_in(batch)).sort(["symbol", "date"])
-        part = compute_indicators(part)
+        initial_cols = set(part.columns)
+        part = compute_indicators(part, needed=indicator_needed)
         part = attach_deviation_columns(part, data_dir)
         if include_signals:
             part = compute_signals(part, needed=needed)
@@ -1835,9 +1910,31 @@ def compute_enriched_history_window(
                         on="symbol", how="left",
                     )
         # 连续、互不重叠的已排序 symbol 批次, 拼接后天然有序。
+        # 信号/限价计算会为每个信号临时物化 uf_/cf_ 等注册表因子列 (跨批并集
+        # 可达 600+ 列 × 全市场行数 = GB 级), 它们只在 csg_ 求值期间有意义。
+        # needed=None 是全量语义, 保持旧契约不筛; 按需模式下白名单保留
+        # (初始列 + 请求的信号列 + 全部指标 + 涨跌停/元数据), 其余剔除。
+        # 缺失列由读取方按需重算 (get_daily 的列投影回退), 只慢不错。
+        if needed is not None:
+            keep = (
+                initial_cols
+                | needed
+                | set(_ALL_INDICATOR_COLS)
+                | set(_STORAGE_LIMIT_OUTPUTS)
+                | set(materialized_extra)
+                | _HISTORY_CACHE_KEEP_COLUMNS
+            )
+            drop_cols = [c for c in part.columns if c not in keep]
+            if drop_cols:
+                part = part.drop(drop_cols)
         parts.append(part.sort(["symbol", "date"]))
-    return parts[0] if len(parts) == 1 else pl.concat(parts, how="diagonal_relaxed", rechunk=False)
-
+    result = parts[0] if len(parts) == 1 else pl.concat(parts, how="diagonal_relaxed", rechunk=False)
+    logger.info(
+        "history window: symbols=%d batches=%d materialized=%d final_cols=%d",
+        len(symbols), (len(symbols) + sym_batch - 1) // sym_batch,
+        len(materialized_extra), result.width,
+    )
+    return result
 
 def _compute_storage_batches(
     raw: pl.DataFrame,

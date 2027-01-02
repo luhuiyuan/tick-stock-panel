@@ -119,7 +119,46 @@ def _disk_snapshot(data_dir: Path | None) -> dict[str, Any]:
         }
 
 
-def system_resources_snapshot(data_dir: Path | None = None) -> dict[str, Any]:
+def _cache_sizes(repo) -> dict[str, Any]:
+    """仓库常驻缓存体积 (MB), 用于定位 OOM 时的内存大户。"""
+    sizes: dict[str, Any] = {}
+
+    def _mb(frame) -> float | None:
+        if frame is None:
+            return None
+        try:
+            import polars as pl
+
+            if isinstance(frame, pl.DataFrame):
+                return round(frame.estimated_size() / 1048576, 1) if not frame.is_empty() else 0.0
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    for key, attr in (
+        ("history", "_enriched_history_cache"),
+        ("today_snapshot", "_enriched_cache"),
+        ("live_agg", "_live_agg_cache"),
+        ("instruments", "_instruments_cache"),
+        ("historical_shares", "_historical_shares_cache"),
+    ):
+        sizes[f"{key}_mb"] = _mb(getattr(repo, attr, None))
+    prepared = getattr(repo, "_prepared_daily", None)
+    if isinstance(prepared, dict):
+        try:
+            total = sum(
+                part.estimated_size()
+                for _, _, part in prepared.values()
+                if hasattr(part, "estimated_size")
+            )
+            sizes["prepared_daily_mb"] = round(total / 1048576, 1)
+            sizes["prepared_daily_entries"] = len(prepared)
+        except Exception:  # noqa: BLE001
+            pass
+    return sizes
+
+
+def system_resources_snapshot(data_dir: Path | None = None, repo=None) -> dict[str, Any]:
     """采集一份服务器资源快照; 任何单项读不到时该字段返回 None 而非报错。"""
     vm = psutil.virtual_memory()
     budget = memory_budget(vm)
@@ -181,6 +220,7 @@ def system_resources_snapshot(data_dir: Path | None = None) -> dict[str, Any]:
             "cgroup_oom_kill": _cgroup_oom_kill(),
         },
         "disk": _disk_snapshot(data_dir),
+        "caches": _cache_sizes(repo) if repo is not None else None,
         "history": history,
         "uptime_seconds": _process_uptime_seconds(),
         "pid": os.getpid(),

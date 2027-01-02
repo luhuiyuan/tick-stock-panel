@@ -31,6 +31,24 @@ logger = logging.getLogger(__name__)
 _HISTORY_SLICE_LOCK = threading.Lock()
 
 
+def _release_allocator_pages() -> None:
+    """预热类重计算结束后把分配器已释放的页归还给操作系统。
+
+    全市场宽表计算会产生数 GB 的中间副本; polars 侧 mimalloc 依赖
+    MIMALLOC_PURGE_DELAY=0 立即归还, Python 侧的 glibc 堆则需要显式
+    malloc_trim。失败静默 —— 归还只是削峰, 不影响正确性。
+    """
+    import gc as _gc
+
+    _gc.collect()
+    try:
+        import ctypes
+
+        ctypes.CDLL(None).malloc_trim(0)
+    except Exception:  # noqa: BLE001 — 非 glibc 平台没有 malloc_trim
+        pass
+
+
 def _history_cache_signal_needed(data_dir: Path) -> set[str]:
     """历史缓存按需注入的信号集合: 展示信号 + 涨跌停存储列 + 已加载策略引用的信号。
 
@@ -145,6 +163,7 @@ class CacheMixin:
             except Exception:
                 logger.exception("enriched warmup thread failed")
             finally:
+                _release_allocator_pages()
                 with self._warmup_lock:
                     self._enriched_warming = False
                 cb = self._on_warmup_done
