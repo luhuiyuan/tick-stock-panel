@@ -93,3 +93,31 @@ def test_background_strategy_registration_preserves_signal_versions(tmp_path):
     assert len(catalog.versions("signal", "s")) == 1
     catalog.reconcile([], kind="strategy")
     assert [row["id"] for row in catalog.list_current()] == ["s"]
+
+
+def test_catalog_restores_evidenced_version_when_fingerprint_returns(tmp_path, monkeypatch):
+    from app.services import preferences
+
+    active = {'version': 'baseline-a'}
+    monkeypatch.setattr(preferences, 'get_performance_signal_baseline', lambda: active['version'])
+    monkeypatch.setattr(preferences, 'set_performance_signal_baseline', lambda v: active.__setitem__('version', v))
+    store = BacktestJobStore(tmp_path)
+    catalog = PerformanceCatalog(store)
+    entry = ('signal', 's', 'Signal', True, {'threshold': 1})
+    catalog.reconcile([entry])
+    first = catalog.list_current()[0]
+    assert first['assessment_job_id'] is None
+    with store.connection() as db:
+        db.execute('UPDATE performance_versions SET check_job_id=? WHERE sequence=?', ('job1', int(first['version'])))
+
+    active['version'] = 'baseline-b'
+    catalog.reconcile([entry])
+    second = catalog.list_current()[0]
+    assert second['version'] != first['version']
+
+    active['version'] = 'baseline-a'
+    catalog.reconcile([entry])
+    restored = catalog.list_current()[0]
+    assert restored['version'] == first['version']
+    assert restored['assessment_job_id'] == 'job1'
+    assert len(catalog.versions('signal', 's')) == 2

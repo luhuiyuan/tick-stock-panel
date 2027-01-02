@@ -85,3 +85,29 @@ def test_local_baseline_index_roundtrip_and_reuse(tmp_path, monkeypatch):
     assert app.state.verified_signal_baseline is baseline2
     assert app.state.performance_baseline_key == (
         '2024-01-11', '2024-05-30', str(date(2024, 5, 30)))
+
+
+def test_ensure_baseline_syncs_signal_version_preference(tmp_path, monkeypatch):
+    _write_days(tmp_path, 200)
+    baseline, report = build_local_baseline_with_report(
+        tmp_path, start='2024-01-11', end='2024-05-30')
+    save_local_baseline_index(
+        tmp_path, baseline, report, start='2024-01-11', end='2024-05-30',
+        latest_daily_date=date(2024, 5, 30))
+    app = FastAPI()
+    app.state.performance_baseline = None
+    app.state.performance_baseline_key = None
+    app.state.performance_baseline_report = {}
+    app.state.verified_signal_baseline = None
+    app.state.repo = SimpleNamespace(
+        store=SimpleNamespace(data_dir=tmp_path),
+        latest_daily_date=lambda: date(2024, 5, 30),
+    )
+    monkeypatch.setattr(preferences, 'get_performance_baseline_range',
+                        lambda: ('2024-01-11', '2024-05-30'))
+    stored = {'value': 'stale-baseline'}
+    monkeypatch.setattr(preferences, 'get_performance_signal_baseline', lambda: stored['value'])
+    monkeypatch.setattr(preferences, 'set_performance_signal_baseline', lambda v: stored.__setitem__('value', v))
+
+    assert ensure_performance_baseline(app, build_timeout=0.1) is not None
+    assert stored['value'] == baseline.snapshot()[0]

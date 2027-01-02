@@ -143,11 +143,31 @@ def load_local_baseline_index(
     return baseline, report
 
 
+def sync_signal_baseline_preference(baseline) -> None:
+    """把当前生效的基准版本同步到偏好，供信号目录的版本指纹使用。
+
+    目录指纹依赖这份偏好；若只在手动初检时写入，重启后或基准换版后偏好可能
+    仍是旧值，导致所有信号被登记成另一批无证据的新版本，已完成初检不再显示。
+    """
+    from app.services import preferences
+
+    try:
+        version = baseline.snapshot()[0]
+    except Exception:  # noqa: BLE001 — 快照校验失败不应阻断列表或预热
+        return
+    if preferences.get_performance_signal_baseline() != version:
+        try:
+            preferences.set_performance_signal_baseline(version)
+        except Exception:  # noqa: BLE001 — 写盘失败仅影响本次同步，下次重试
+            log.warning("信号基准版本偏好同步失败", exc_info=True)
+
+
 def _install_local_baseline(app, baseline, report, key) -> None:
     app.state.performance_baseline = baseline
     app.state.performance_baseline_key = key
     app.state.performance_baseline_report = report
     app.state.verified_signal_baseline = baseline
+    sync_signal_baseline_preference(baseline)
 
 
 def ensure_performance_baseline(app, *, build_timeout: float = 1.0):
@@ -178,11 +198,13 @@ def ensure_performance_baseline(app, *, build_timeout: float = 1.0):
             state.formal_baseline_rejected = bool(getattr(formal_release, "rejected", False))
             if formal is not None:
                 state.verified_signal_baseline = formal
+                sync_signal_baseline_preference(formal)
                 return formal
         current = getattr(state, "verified_signal_baseline", None)
         if current is not None and not current.local:
             return current
         if (current is not None and getattr(state, "performance_baseline_key", None) == key):
+            sync_signal_baseline_preference(current)
             return current
 
         loaded = load_local_baseline_index(
@@ -217,6 +239,7 @@ def ensure_performance_baseline(app, *, build_timeout: float = 1.0):
         state.performance_baseline_report = report
         if built is not None:
             state.verified_signal_baseline = built
+            sync_signal_baseline_preference(built)
             save_local_baseline_index(
                 data_dir, built, report, start=start, end=end, latest_daily_date=latest)
             log.info("本机研究基准就绪: %s ~ %s, %s 个交易日, 有价覆盖 %s",

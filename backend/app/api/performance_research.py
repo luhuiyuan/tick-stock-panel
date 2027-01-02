@@ -81,10 +81,14 @@ def list_objects(request: Request):
     engine = getattr(request.app.state, "strategy_engine", None)
     if engine is None:
         raise HTTPException(503, "策略引擎未初始化")
+    baseline = getattr(request.app.state, "verified_signal_baseline", None)
+    if baseline is not None:
+        from app.services.performance_baseline_state import sync_signal_baseline_preference
+
+        sync_signal_baseline_preference(baseline)
     catalog = PerformanceCatalog(get_store())
     catalog.reconcile(collect_objects(request.app.state.repo.store.data_dir, engine))
     objects = catalog.list_current()
-    baseline = getattr(request.app.state, "verified_signal_baseline", None)
     active = baseline.snapshot()[0] if baseline is not None else None
     states = get_store().strategy_research_summaries(
         [str(row["id"]) for row in objects if row.get("kind") == "strategy"])
@@ -467,6 +471,10 @@ def _require_assessment_context(request: Request):
     if engine is None:
         raise HTTPException(503, "策略引擎未初始化")
     baseline = getattr(request.app.state, "verified_signal_baseline", None)
+    if baseline is not None:
+        from app.services.performance_baseline_state import sync_signal_baseline_preference
+
+        sync_signal_baseline_preference(baseline)
     if baseline is None:
         # 启动预热未赶上或 owner 线程被锁/长任务占用时，按需补建一次并缓存；
         # 仍失败才返回 409，同时带上可展示的原因。

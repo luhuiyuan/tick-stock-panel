@@ -189,6 +189,21 @@ class PerformanceCatalog:
                 "UPDATE performance_versions SET is_current=0 WHERE kind=? AND object_id=? AND is_current=1",
                 (kind, key),
             )
+        # 同指纹的历史版本仍保留着完成/运行中的初检或正式校验证据时，优先恢复该版本，
+        # 避免因基准偏好短暂漂移或行情修订来回切换而新建无证据版本，让已完成的结果“消失”。
+        prior = db.execute(
+            """SELECT sequence FROM performance_versions
+               WHERE kind=? AND object_id=? AND fingerprint=? AND is_current=0
+                 AND (formal_job_id IS NOT NULL OR check_job_id IS NOT NULL)
+               ORDER BY sequence DESC LIMIT 1""",
+            (kind, key, digest),
+        ).fetchone()
+        if prior is not None:
+            db.execute(
+                "UPDATE performance_versions SET is_current=1, name=? WHERE sequence=?",
+                (name, prior[0]),
+            )
+            return prior[0]
         sequence = db.execute(
             """INSERT INTO performance_versions
                (kind,object_id,name,fingerprint,created_at,daily,is_current)
