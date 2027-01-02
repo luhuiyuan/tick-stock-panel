@@ -189,7 +189,7 @@ def test_succeeded_strategy_assessment_can_be_rerun_repeatedly(tmp_path, monkeyp
     assert PerformanceCatalog(store).list_current()[0]["assessment_job_id"] == again["job_id"]
 
 
-def test_failed_strategy_assessment_retry_stays_capped_at_one(tmp_path, monkeypatch):
+def test_failed_strategy_assessment_can_be_retried_repeatedly(tmp_path, monkeypatch):
     revisions = {"daily": "rev-1"}
     store, jobs, first = _dispatch_one(tmp_path, monkeypatch, revisions)
     with store.transaction(first["id"]) as data:
@@ -200,8 +200,14 @@ def test_failed_strategy_assessment_retry_stays_capped_at_one(tmp_path, monkeypa
     assert ":retry:" in retried_job["request_key"]
     with store.transaction(retried["job_id"]) as data:
         data.update(state="failed")
-    with pytest.raises(ValueError, match="已达到初检重试上限"):
-        jobs.retry(retried["job_id"], data_revisions=revisions)
+
+    again = jobs.retry(retried["job_id"], data_revisions=revisions)
+    assert again["job_id"] != retried["job_id"]
+    assert again["status"] == "queued"
+    again_job = store.get(again["job_id"])
+    assert ":retry:" in again_job["request_key"]
+    assert again_job["config"] == retried_job["config"]
+    assert PerformanceCatalog(store).list_current()[0]["assessment_job_id"] == again["job_id"]
 
 
 def test_running_strategy_assessment_still_rejects_retry(tmp_path, monkeypatch):

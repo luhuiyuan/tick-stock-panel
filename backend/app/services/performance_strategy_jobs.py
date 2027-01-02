@@ -174,7 +174,8 @@ class PerformanceStrategyJobs:
             raise ValueError("不是策略自动初检任务")
         if job["state"] in ACTIVE:
             raise ValueError("任务正在运行，无法重试")
-        # 成功任务允许重跑: 新建任务并保留旧报告, 不受失败重试的一次上限约束。
+        # 失败与成功任务都允许手动重跑: 新建任务并保留旧报告, 不设次数上限;
+        # 自动对账只在 baseline 变化时派发, 不会因重跑产生自动重试风暴。
         rerun = job["state"] == "succeeded"
         sequence = strategy_assessment_sequence(job["request_key"])
         current = self._current_sequence_for_version(sequence)
@@ -195,15 +196,13 @@ class PerformanceStrategyJobs:
             raise ValueError("该初检已被更新的任务替代")
         if revision_payload != (job.get("data_revisions") or {}):
             raise ValueError("日线数据修订已变化，系统将自动登记新任务")
-        if not rerun and ":retry:" in job["request_key"]:
-            raise ValueError("已达到初检重试上限")
         baseline = self._baseline(sequence, self._fingerprint(sequence), payload, revision_payload)
-        if rerun:
-            from uuid import uuid4
+        from uuid import uuid4
 
+        if rerun:
             suffix = f"rerun:{uuid4().hex[:12]}"
         else:
-            suffix = f"retry:{job_id}"
+            suffix = f"retry:{job_id}:{uuid4().hex[:12]}"
         retried = self.store.create(
             request_key=f"{self.request_key(sequence, baseline)}:{suffix}",
             kind="strategy", config=payload, data_revisions=revision_payload,
