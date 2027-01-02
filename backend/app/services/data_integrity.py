@@ -357,9 +357,9 @@ def _candidate_days(today: date, lookback_days: int) -> list[date]:
     for offset in range(1, lookback_days + 1):
         d = today - timedelta(days=offset)
         if calendar is not None:
-            if d in calendar:
+            if d in calendar and not trading_day.fixed_market_closure(d):
                 days.append(d)
-        elif d.weekday() < 5:
+        elif d.weekday() < 5 and not trading_day.fixed_market_closure(d):
             days.append(d)
     return sorted(days)
 
@@ -377,6 +377,30 @@ def _trading_calendar() -> set[date] | None:
     return trading_day.trading_calendar()
 
 
+def _prune_fixed_closure_entries(data_dir: Path) -> None:
+    """清掉历史上因工作日近似误登记在法定休市日的待修/待重算状态。"""
+    try:
+        from app.services import daily_health
+
+        entries = daily_health.snapshot(Path(data_dir)).get("entries", [])
+    except Exception:  # noqa: BLE001 — 状态文件损坏不应阻断扫描
+        return
+    seen: set[tuple[object, str]] = set()
+    for entry in entries:
+        try:
+            day = date.fromisoformat(entry["day"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not trading_day.fixed_market_closure(day):
+            continue
+        key = (entry.get("asset_type"), entry["day"])
+        if key in seen:
+            continue
+        seen.add(key)
+        with contextlib.suppress(Exception):
+            daily_health.complete(Path(data_dir), entry["asset_type"], start=day, symbols=None, days={day})
+
+
 def scan_recent_integrity(
     data_dir: Path,
     *,
@@ -392,6 +416,7 @@ def scan_recent_integrity(
     首次同步前的日期不推断为缺失, deep 模式下未知开市日期仅报告待核实。
     """
     data_dir = Path(data_dir)
+    _prune_fixed_closure_entries(data_dir)
     today = today or datetime.now(CN_TZ).date()
     window_start = today - timedelta(days=lookback_days)
     issues: list[IntegrityIssue] = []
@@ -421,13 +446,15 @@ def scan_recent_integrity(
         # 没有权威日历时, 其他资产的本地分区可以证明当天确实开市;
         # 其余工作日仅列为待核实, 不拿节假日假缺口反复重拉。
         weekdays = {window_start + timedelta(days=i) for i in range(lookback_days)
-                    if (window_start + timedelta(days=i)).weekday() < 5}
+                    if (window_start + timedelta(days=i)).weekday() < 5
+                    and not trading_day.fixed_market_closure(window_start + timedelta(days=i))}
         if calendar:
             unconfirmed = {d for d in weekdays if d < min(calendar) or d > max(calendar)} - known_days
         else:
             unconfirmed = weekdays - known_days
             candidates = weekdays & known_days
-        candidates |= {d for d in known_days if window_start <= d < today}
+        candidates |= {d for d in known_days
+                       if window_start <= d < today and not trading_day.fixed_market_closure(d)}
         candidates |= unconfirmed
 
     total = max(1, len(selected) * len(candidates))

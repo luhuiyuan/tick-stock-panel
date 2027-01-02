@@ -759,6 +759,9 @@ def _recent_trading_day_before(day: date) -> date:
     cal = trading_day.trading_calendar()
     d = day - timedelta(days=1)
     while True:
+        if trading_day.fixed_market_closure(d):
+            d -= timedelta(days=1)
+            continue
         if cal is not None:
             if d in cal:
                 return d
@@ -810,3 +813,37 @@ def test_scan_no_false_missing_when_etf_lags_over_holiday(tmp_path, monkeypatch)
     for day in (date(2026, 9, 22), date(2026, 9, 23), date(2026, 9, 24)):
         _write_daily_partition(tmp_path, "kline_etf_daily", day, None)
     assert scan_recent_integrity(tmp_path, today=date(2026, 9, 28)) == []
+
+
+def test_candidate_days_excludes_fixed_statutory_closure_without_calendar(monkeypatch):
+    """元旦等法定固定休市日即使日历不可用也不能被当成交易日候选。"""
+    import app.services.data_integrity as di
+
+    monkeypatch.setattr(di, "_trading_calendar", lambda: None)
+    got = di._candidate_days(date(2027, 1, 4), 7)
+    assert date(2027, 1, 1) not in got
+    assert date(2026, 12, 31) in got
+
+
+def test_deep_scan_ignores_fixed_closure_missing_etf_even_with_stock_rows(tmp_path, monkeypatch):
+    import app.services.data_integrity as di
+
+    monkeypatch.setattr(di, "_trading_calendar", lambda: None)
+    _write_daily_partition(tmp_path, "kline_daily", date(2026, 12, 31), None)
+    _write_daily_partition(tmp_path, "kline_etf_daily", date(2026, 12, 31), None)
+    _write_daily_partition(tmp_path, "kline_daily", date(2027, 1, 1), _ts_ms(date(2027, 1, 1), time(15, 30)))
+    _write_daily_partition(tmp_path, "kline_index_daily", date(2027, 1, 1), _ts_ms(date(2027, 1, 1), time(15, 30)))
+    issues = scan_recent_integrity(tmp_path, today=date(2027, 1, 2), deep=True)
+    assert issues == []
+
+
+def test_scan_prunes_stale_closure_state(tmp_path, monkeypatch):
+    from app.services import daily_health
+    import app.services.data_integrity as di
+
+    monkeypatch.setattr(di, "_trading_calendar", lambda: None)
+    _write_daily_partition(tmp_path, "kline_etf_daily", date(2026, 12, 31), None)
+    daily_health.record_issues(tmp_path, [IntegrityIssue(date(2027, 1, 1), "kline_etf_daily", "missing")])
+    assert daily_health.snapshot(tmp_path)["entries"]
+    scan_recent_integrity(tmp_path, today=date(2027, 1, 2), deep=True, tables=("kline_etf_daily",))
+    assert daily_health.snapshot(tmp_path)["entries"] == []

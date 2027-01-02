@@ -133,10 +133,13 @@ def _known_issues(root: Path, assets: list[str], end: date) -> list[data_integri
             grouped.setdefault((entry["asset_type"], entry["day"]), []).append(entry)
     issues = []
     for (asset, day), entries in grouped.items():
+        parsed_day = date.fromisoformat(day)
+        if data_integrity.trading_day.fixed_market_closure(parsed_day):
+            continue
         raw = [e for e in entries if e["needs_raw"]]
         symbols = {e["symbol"] for e in (raw or entries)}
         issues.append(data_integrity.IntegrityIssue(
-            date.fromisoformat(day), ASSET_TABLES[asset], raw[0]["kind"] if raw else "recompute",
+            parsed_day, ASSET_TABLES[asset], raw[0]["kind"] if raw else "recompute",
             symbols=tuple(sorted(symbols)) if None not in symbols else (),
             reason=raw[0]["reason"] if raw else "日K已校验，受影响指标或共享统计尚未完成重算",
         ))

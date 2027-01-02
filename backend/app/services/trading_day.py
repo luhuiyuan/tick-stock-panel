@@ -176,6 +176,19 @@ def announced_weekday_closures() -> frozenset[date]:
     return frozenset(closures)
 
 
+_FIXED_MARKET_CLOSURES = frozenset({(1, 1), (5, 1), (10, 1), (10, 2), (10, 3)})
+
+
+def fixed_market_closure(day: date) -> bool:
+    """法律固定休市日（法定节假日当天），不依赖年度公告包。
+
+    元旦、劳动节、国庆节当天即使落在工作日，沪深交易所也必然休市。交易日历
+    缺失（未配置 fuyao 或年度公告尚未入库）时，工作日近似会把这些日期误报为
+    交易日；数据完整性与自动修复需要据此排除，避免对休市日反复拉取和告警。
+    """
+    return day.weekday() < 5 and (day.month, day.day) in _FIXED_MARKET_CLOSURES
+
+
 def cached_verdict(now: datetime | None = None) -> bool | None:
     """Read the current day's verdict without starting network work in API readers."""
     now = now or cn_now()

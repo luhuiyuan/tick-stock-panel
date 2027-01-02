@@ -22,7 +22,7 @@ def _recent_trading_day_before(today: date, n: int = 1) -> date:
     d = today
     for _ in range(n * 3):
         d = date.fromordinal(d.toordinal() - 1)
-        if d.weekday() < 5:
+        if d.weekday() < 5 and not data_integrity.trading_day.fixed_market_closure(d):
             n -= 1
             if n == 0:
                 return d
