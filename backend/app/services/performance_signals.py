@@ -417,6 +417,7 @@ def _dependency_closure(roots: set[str]) -> set[str]:
 def local_feature_warmup(roots, extra: int = 0) -> int:
     """该信号在本机基准上需要的预热根数 (行情窗口 + 指标窗口 + 契约窗口)。"""
     from app.factors.registry import factor_warmup_bars
+    from app.services.timeframe_data import MTF_ALIGNED_COLUMNS, MTF_DAILY_HISTORY_BARS
 
     bars = 1
     for name in roots:
@@ -424,7 +425,12 @@ def local_feature_warmup(roots, extra: int = 0) -> int:
             bars = max(bars, factor_warmup_bars({name}))
         except (ValueError, KeyError):
             continue
-    return max(_FEATURE_WARMUP_MIN, min(_FEATURE_WARMUP_MAX, bars + extra))
+    # 跨周期因子 (uf_mtf_*) 依赖周/月线重采样列, 需要先聚合出 60 周/12 月窗口;
+    # 预热根数与回测策略共用 MTF_DAILY_HISTORY_BARS, 不受默认预热带宽截断。
+    if _dependency_closure(roots) & MTF_ALIGNED_COLUMNS:
+        bars = max(bars, MTF_DAILY_HISTORY_BARS)
+    limit = max(_FEATURE_WARMUP_MAX, bars)
+    return max(_FEATURE_WARMUP_MIN, min(limit, bars + extra))
 
 
 def extend_panel_with_history(panel, data_dir, calendar, signals):
@@ -493,6 +499,7 @@ def attach_previous_signal(panel, expr, first_day: date):
 def local_signal_features(panel, signals, *, trading_dates=None):
     from app.factors.registry import factor_dependencies, get_factor
     from app.indicators.pipeline import INDICATOR_COLUMNS, compute_indicators
+    from app.services.timeframe_data import MTF_ALIGNED_COLUMNS
     from app.strategy.scoring import materialize_scoring_columns
     from app.strategy.strict_signal_data import MARKET_FIELDS, MARKET_INDEX, attach_calendar
 
@@ -504,6 +511,14 @@ def local_signal_features(panel, signals, *, trading_dates=None):
     factors = {name for name in roots - columns
                if (spec := get_factor(name)) is not None and spec.kind != 'base'}
     inputs = roots | factor_dependencies(factors)
+    # 跨周期因子读取的是由日线重采样并只用已结束周期的 w_/m_ 列, 与回测同源补算;
+    # 否则依赖缺口会让因子被判定为不可物化, 后续求信号值时缺列报错。
+    if inputs & MTF_ALIGNED_COLUMNS:
+        from app.services.timeframe_data import attach_higher_timeframe_features
+
+        panel = attach_higher_timeframe_features(panel)
+        if {'symbol', 'date'} <= set(panel.columns):
+            panel = panel.sort(['symbol', 'date'])
     if MARKET_INDEX in inputs:
         panel = attach_calendar(panel, trading_dates)
     needed = (inputs & INDICATOR_COLUMNS) - set(panel.columns)

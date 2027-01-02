@@ -163,3 +163,55 @@ def test_previous_signal_carries_the_bar_before_the_window(tmp_path):
                                                        expr, calendar[0]).columns
 
 
+
+
+def test_local_signal_features_materializes_higher_timeframe_factors():
+    """引用 uf_mtf_* 的信号要先重采样周/月线并补足历史, 否则信号表达式缺列。"""
+    from app.factors.registry import unregister_factor
+    from app.factors.store import register_definition
+    from app.services.performance_signals import (
+        attach_previous_signal,
+        local_feature_warmup,
+        local_signal_features,
+    )
+    from app.services.timeframe_data import MTF_DAILY_HISTORY_BARS
+
+    fid = 'uf_mtf_test_trend'
+    definition = {
+        'id': fid, 'label': '测试跨周期周线多头', 'kind': 'custom', 'lang': 'python',
+        'status': 'active', 'version': 1,
+        'formula': (
+            'w_ma5 = ctx.col("w_ma5")\n'
+            'w_ma20 = ctx.col("w_ma20")\n'
+            'w_ma20_up = ctx.col("w_ma20_up")\n'
+            'trend = (w_ma5 > w_ma20) & w_ma20_up\n'
+            'pl.when(trend.fill_null(False)).then(1.0).otherwise(0.0)'
+        ),
+    }
+    register_definition(definition)
+    try:
+        days = []
+        cursor = date(2024, 1, 1)
+        while len(days) < 160:
+            if cursor.weekday() < 5:
+                days.append(cursor)
+            cursor += timedelta(days=1)
+        closes = [10. + i * 0.05 for i in range(len(days))]
+        panel = pl.DataFrame({
+            'symbol': ['A'] * len(days), 'date': days,
+            'open': closes, 'high': [c * 1.01 for c in closes],
+            'low': [c * 0.99 for c in closes], 'close': closes,
+            'volume': [100.] * len(days), 'amount': [100. * c for c in closes],
+        })
+        signal = {'id': 'mtf_test', 'name': 'mtf', 'kind': 'entry',
+                  'conditions': [{'left': fid, 'op': '>=', 'right': 1}]}
+        assert local_feature_warmup({fid}) >= MTF_DAILY_HISTORY_BARS
+
+        featured = local_signal_features(panel, [signal], trading_dates=days)
+        assert fid in featured.columns
+        assert featured[fid][-1] == pytest.approx(1.0)
+
+        carried = attach_previous_signal(featured, pl.col(fid) >= 1, days[140])
+        assert 'signal_prev' in carried.columns
+    finally:
+        unregister_factor(fid)
