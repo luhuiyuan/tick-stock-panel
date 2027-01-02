@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
@@ -22,7 +22,7 @@ import {
 } from 'lucide-react'
 import { Link, useLocation } from 'react-router-dom'
 import { EndpointTestDialog } from '@/components/EndpointTestDialog'
-import { api, type ExtDataConfig } from '@/lib/api'
+import { api, type AssessmentStorage, type ExtDataConfig } from '@/lib/api'
 import {
   useCapabilities,
   useCapabilityMatrix,
@@ -38,6 +38,8 @@ import { QK, DAILY_DATA_QUERY_PREFIXES } from '@/lib/queryKeys'
 import { PageHeader } from '@/components/PageHeader'
 import { useAdjFactorSyncGate } from '@/components/AdjFactorSyncGate'
 import { formatScheduleDatePart, formatScheduleTimePart, isToday } from '@/lib/format'
+import { formatBytes } from '@/components/ServerResources'
+import { InfoHint } from '@/components/InfoHint'
 import { findDataSource } from '@/lib/dataSources'
 
 // 拆分出的子组件
@@ -66,6 +68,18 @@ import { ExtDataStatCard } from '@/components/ext-data/ExtDataStatCard'
 import { CreateExtDialog } from '@/components/ext-data/CreateExtDialog'
 import { EditExtDialog } from '@/components/ext-data/EditExtDialog'
 import { ExtConfigImportDialog } from '@/components/ext-data/ExtConfigTransfer'
+
+/** 初检结果存储说明（存储卡片「初检结果」旁感叹号悬浮显示）。 */
+function AssessmentStorageHint({ a }: { a: AssessmentStorage }) {
+  const pruned = a.signal.detail_pruned + a.strategy.detail_pruned
+  return <>
+    <div>信号 {a.signal.results} 份（统计 {formatBytes(a.signal.statistics_bytes)} / 明细 {formatBytes(a.signal.detail_bytes)}）</div>
+    <div>策略 {a.strategy.results} 份（结果文件 {formatBytes(a.strategy.result_bytes)}，含统计与抽样明细）</div>
+    <div className="mt-1 text-muted">
+      {pruned > 0 && `已清理明细 ${pruned} 份 · `}每对象保留最近 {a.keep_results} 份明细（统计结果永久保留）
+    </div>
+  </>
+}
 
 export function Data() {
   const qc = useQueryClient()
@@ -966,7 +980,7 @@ export function Data() {
                     </div>
                   </div>
                 ))
-              ) : [
+              ) : ([
                 { label: '个股维表', files: storage?.instruments_files, size: storage?.instruments_size_mb },
                 { label: '日 K',     files: storage?.daily_files,       size: storage?.daily_size_mb },
                 { label: '除权因子', files: storage?.adj_factor_files,  size: storage?.adj_factor_size_mb },
@@ -977,9 +991,14 @@ export function Data() {
                 { label: 'ETF 除权因子', files: storage?.etf_adj_factor_files, size: storage?.etf_adj_factor_size_mb },
                 { label: 'ETF 分钟 K', files: storage?.etf_minute_files, size: storage?.etf_minute_size_mb },
                 { label: '财务数据', files: storage?.financials_files,   size: storage?.financials_size_mb },
-              ].map((item) => (
+                { label: '初检结果', files: storage?.assessment_files,   size: storage?.assessment_size_mb,
+                  hint: storage?.assessment ? <AssessmentStorageHint a={storage.assessment} /> : null },
+              ] as { label: string; files?: number; size?: number; hint?: ReactNode }[]).map((item) => (
                 <div key={item.label} className="flex items-center justify-between text-[11px]">
-                  <span className="text-muted">{item.label}</span>
+                  <span className="flex items-center gap-1 text-muted">
+                    {item.label}
+                    {item.hint && <InfoHint content={item.hint} label={`${item.label}存储说明`} width={248} />}
+                  </span>
                   <div className="flex items-center gap-3">
                     <span className="font-mono text-secondary">{item.files ?? 0} 文件</span>
                     <span className="font-mono text-muted w-16 text-right">{(item.size ?? 0).toFixed(1)} MB</span>

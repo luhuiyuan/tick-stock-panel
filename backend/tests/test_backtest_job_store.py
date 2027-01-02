@@ -132,6 +132,18 @@ def test_cleanup_by_count_and_age(store: BacktestJobStore):
     assert store.cleanup() == 1
 
 
+def test_cleanup_removes_signal_detail_file(store: BacktestJobStore):
+    jobs = [store.create(request_key=f"k{i}", kind="strategy", config=_cfg()) for i in range(7)]
+    evicted, kept = jobs[0]["id"], jobs[2]["id"]
+    for jid in (evicted, kept):
+        store.write_result(jid, {"x": 1})
+        store.signal_detail_path(jid).write_bytes(b"events")
+    assert store.cleanup() == 2
+    assert not store.result_path(evicted).exists()
+    assert not store.signal_detail_path(evicted).exists()
+    assert store.signal_detail_path(kept).exists(), "保留任务的明细不能被误删"
+
+
 def test_result_corrupt_returns_none(store: BacktestJobStore):
     job = store.create(request_key="k", kind="strategy", config=_cfg())
     jid = job["id"]

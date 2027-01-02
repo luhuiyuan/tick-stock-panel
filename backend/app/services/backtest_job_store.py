@@ -1347,6 +1347,16 @@ class BacktestJobStore:
             conn.commit()
         for job_id in remove:
             self.result_path(job_id).unlink(missing_ok=True)
+            self.signal_detail_path(job_id).unlink(missing_ok=True)
+        # 初检结果不随任务淘汰，但逐条明细按对象保留最近 N 份，其余只保留统计结果。
+        try:
+            from app.services.assessment_storage import prune_assessment_details
+
+            prune_assessment_details(self)
+        except Exception:  # noqa: BLE001 — 明细清理失败不能阻塞任务清理
+            import logging
+
+            logging.getLogger(__name__).exception("初检明细清理失败")
         return len(remove)
 
     def pending_count(self) -> int:

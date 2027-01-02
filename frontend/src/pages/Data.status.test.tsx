@@ -263,3 +263,36 @@ it('ETF 五档与分红保存范围后再手动补齐，提示真实分钟缺口
   expect(api.runEtfSync).toHaveBeenCalledWith('history', expect.any(String), expect.any(String))
   expect(host.textContent).toContain('当前五档插件不支持历史查询')
 })
+
+it('存储卡片「初检结果」旁的感叹号悬浮显示细分占用', async () => {
+  const { api } = await import('@/lib/api')
+  const assessment = {
+    signal: { results: 41, statistics_bytes: 31000, detail_bytes: 28232118, detail_files: 41, detail_pruned: 0, total_bytes: 28263118 },
+    strategy: { results: 165, result_bytes: 17208858, detail_pruned: 164, total_bytes: 17208858 },
+    total_bytes: 45471976, keep_results: 3,
+  }
+  vi.mocked(api.dataStatus).mockResolvedValue({
+    ...busyStatus, stats_pending: false,
+    storage: {
+      daily_files: 0, daily_size_mb: 0, enriched_files: 0, enriched_size_mb: 0,
+      minute_files: 0, minute_size_mb: 0, adj_factor_files: 0, adj_factor_size_mb: 0,
+      instruments_files: 0, instruments_size_mb: 0, total_size_mb: 43.4,
+      assessment_files: 247, assessment_size_mb: 43.4, assessment,
+    },
+  } as unknown as DataStatus)
+
+  await renderPage()
+  expect(host.textContent).toContain('初检结果')
+  // 细分信息不再常驻卡片正文，仅悬浮显示
+  expect(host.textContent).not.toContain('已清理明细 164 份')
+
+  const trigger = host.querySelector<HTMLElement>('[aria-label="初检结果存储说明"]')
+  expect(trigger).toBeTruthy()
+  await act(async () => { trigger!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+  await act(async () => { await new Promise(r => setTimeout(r, 30)) })
+  const tip = document.querySelector('[role="tooltip"]')
+  expect(tip?.textContent).toContain('信号 41 份')
+  expect(tip?.textContent).toContain('策略 165 份')
+  expect(tip?.textContent).toContain('已清理明细 164 份')
+  expect(tip?.textContent).toContain('每对象保留最近 3 份明细')
+})

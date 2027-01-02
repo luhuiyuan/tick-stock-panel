@@ -102,6 +102,14 @@ def list_objects(request: Request):
             "baseline_gap": notice, "baseline": baseline_summary(request)}
 
 
+@router.get("/storage")
+def assessment_storage():
+    """初检结果存储占用统计：信号统计/明细分开，策略为结果文件。"""
+    from app.services.assessment_storage import assessment_storage_stats
+
+    return assessment_storage_stats(get_store())
+
+
 class StrategyLockIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(min_length=1, max_length=500)
@@ -337,11 +345,17 @@ def list_signal_events(
         raise HTTPException(404, "找不到信号初检任务")
     if job["state"] != "succeeded":
         raise HTTPException(409, "初检尚未完成")
-    total = (job.get("metrics") or {}).get("trigger_detail_rows")
+    metrics = job.get("metrics") or {}
+    total = metrics.get("trigger_detail_rows")
     if total is None:
         return {"available": False, "total": 0, "events": []}
+    detail_path = store.signal_detail_path(job_id)
+    if metrics.get("detail_pruned"):
+        return {"available": False, "total": total, "events": [], "pruned": True}
+    if not detail_path.exists():
+        return {"available": False, "total": total, "events": [], "pruned": False}
     try:
-        events = pl.scan_parquet(store.signal_detail_path(job_id), glob=False, parallel="none").slice(
+        events = pl.scan_parquet(detail_path, glob=False, parallel="none").slice(
             offset, limit,
         ).collect(engine="streaming").to_dicts()
     except (OSError, pl.exceptions.PolarsError) as exc:

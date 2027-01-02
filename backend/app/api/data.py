@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from app.enriched_generation import EnrichedPublication
 from app.indicators.pipeline import ENRICHED_COLUMNS
 from app.services import etf_sync
+from app.services.assessment_storage import assessment_storage_stats_for_dir
 from app.services.data_status_cache import DataStatusCache
 from app.services.pipeline_jobs import job_store
 
@@ -666,6 +667,16 @@ def _compute_storage(data_dir: Path) -> dict:
                 total_size += entry.stat().st_size / 1048576
             except OSError:
                 pass
+    # 初检结果 (信号统计/明细 + 策略结果) 单独统计并计入总占用
+    assessment = assessment_storage_stats_for_dir(data_dir)
+    stats["assessment"] = assessment
+    stats["assessment_files"] = (
+        assessment["signal"]["results"]
+        + assessment["signal"]["detail_files"]
+        + assessment["strategy"]["results"]
+    )
+    stats["assessment_size_mb"] = round(assessment["total_bytes"] / 1048576, 2)
+    total_size += assessment["total_bytes"] / 1048576
     stats["total_size_mb"] = round(total_size, 2)
     return stats
 

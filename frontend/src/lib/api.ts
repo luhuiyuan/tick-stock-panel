@@ -7195,6 +7195,25 @@ export interface MinuteMigrateResult {
   marked: boolean
 }
 
+export interface AssessmentStorage {
+  signal: {
+    results: number
+    statistics_bytes: number
+    detail_bytes: number
+    detail_files: number
+    detail_pruned: number
+    total_bytes: number
+  }
+  strategy: {
+    results: number
+    result_bytes: number
+    detail_pruned: number
+    total_bytes: number
+  }
+  total_bytes: number
+  keep_results: number
+}
+
 export interface DataStatus {
   daily: TableStats | null
   enriched: TableStats | null
@@ -7240,6 +7259,9 @@ export interface DataStatus {
     financials_size_mb?: number
     ext_data_files?: number
     ext_data_size_mb?: number
+    assessment_files?: number
+    assessment_size_mb?: number
+    assessment?: AssessmentStorage | null
     total_size_mb: number
   } | null  // 后台统计尚未生成快照时为 null, 不代表无数据
   next_pipeline_run: string | null

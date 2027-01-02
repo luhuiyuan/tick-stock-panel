@@ -199,7 +199,7 @@ function SignalEvents({ jobId }: { jobId: string }) {
   const [zoom, setZoom] = useState<TriggerEvent | null>(null)
   const [zoomBars, setZoomBars] = useState<{ bars: Bar[]; lead: number } | null>(null)
   const modal = useRef<HTMLDialogElement>(null)
-  const { data, loading, error } = useRead<{ available: boolean; total: number; events: TriggerEvent[] }>(
+  const { data, loading, error } = useRead<{ available: boolean; total: number; events: TriggerEvent[]; pruned?: boolean }>(
     `${API}/signal-events/${encodeURIComponent(jobId)}?offset=${page * EVENT_PAGE_SIZE}&limit=${EVENT_PAGE_SIZE}`,
   )
   useEffect(() => {
@@ -226,7 +226,8 @@ function SignalEvents({ jobId }: { jobId: string }) {
 
   if (loading) return <p role="status" className="py-6 text-center text-xs text-muted">正在读取本页 K 线…</p>
   if (error) return <p role="alert" className="py-2 text-xs text-danger">{error}</p>
-  if (!data?.available) return <p className="py-2 text-xs text-muted">此初检报告没有保存逐条触发明细。</p>
+  if (!data?.available) return <p className="py-2 text-xs text-muted">
+    {data?.pruned ? `逐条触发明细已按保留策略清理，统计结果仍保留（共 ${data.total} 条触发记录）。` : '此初检报告没有保存逐条触发明细。'}</p>
   if (data.total === 0) return <p className="py-2 text-xs text-muted">统计区间内没有合资格的触发。</p>
   const pages = Math.max(1, Math.ceil(data.total / EVENT_PAGE_SIZE))
   return <div className="space-y-3">
